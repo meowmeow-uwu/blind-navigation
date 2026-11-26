@@ -181,6 +181,7 @@ HTML_PAGE = """<!DOCTYPE html>
                 }
                 u.lang = 'vi-VN';
                 u.rate = 1.05;
+                u.volume = 1.0; // Đặt âm lượng tối đa (100%) trên trình duyệt
                 // Giữ reference toàn cục tránh Garbage Collector giải phóng sớm trên Chrome
                 activeUtterance = u;
                 u.onend = () => { activeUtterance = null; };
@@ -328,10 +329,15 @@ class AudioManager:
     Quản lý phản hồi thích ứng đa giác quan & chống chồng chéo âm thanh (Zero Audio Overlap).
     """
 
-    def __init__(self, port: int = 8080, guidance_cooldown_s: float = 2.5, enable_local_audio: bool = True):
+    def __init__(self, port: int = 8080, guidance_cooldown_s: float = 2.5, enable_local_audio: bool = True, volume: int = 200):
         self.port = port
         self.guidance_cooldown_s = guidance_cooldown_s
         self.enable_local_audio = enable_local_audio
+        # Biên độ âm lượng giọng đọc (espeak-ng: 0 đến 200, mặc định 200 = cực đại)
+        self.volume = max(0, min(200, volume))
+
+        # Tự động kích hoạt âm lượng ALSA hệ thống lên 100% nếu chạy trên Linux / Pi 4
+        self._boost_system_volume()
 
         # Quản lý vòng đời âm thanh và trạng thái khẩn cấp
         self.is_emergency = False
@@ -517,6 +523,29 @@ class AudioManager:
 
         threading.Thread(target=_worker, daemon=True).start()
 
+    def _boost_system_volume(self):
+        """Tự động kích hoạt âm lượng ALSA lên 100% trên Raspberry Pi / Linux."""
+        if not (platform.system() == "Linux") or not shutil.which("amixer"):
+            return
+
+        def _worker():
+            controls = ["Master", "Headphone", "PCM", "Speaker"]
+            for ctrl in controls:
+                try:
+                    subprocess.run(["amixer", "sset", ctrl, "100%", "unmute"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                except Exception:
+                    pass
+            # Quét card rời (ví dụ USB Audio tại card 1, 2)
+            for card_idx in [1, 2]:
+                for ctrl in controls:
+                    try:
+                        subprocess.run(["amixer", "-c", str(card_idx), "sset", ctrl, "100%", "unmute"],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                    except Exception:
+                        pass
+        threading.Thread(target=_worker, daemon=True, name="AlsaBoostWorker").start()
+
     def _preempt_speech(self):
         """Ngắt ngay tiến trình nói khi có sự kiện khẩn cấp."""
         with self._proc_lock:
@@ -547,12 +576,12 @@ class AudioManager:
                         )
                     elif shutil.which("espeak-ng"):
                         self._current_proc = subprocess.Popen(
-                            ["espeak-ng", "-v", "vi", "-s", "175", text],
+                            ["espeak-ng", "-v", "vi", "-a", str(self.volume), "-s", "175", text],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                     elif shutil.which("espeak"):
                         self._current_proc = subprocess.Popen(
-                            ["espeak", "-v", "vi", "-s", "175", text],
+                            ["espeak", "-v", "vi", "-a", str(self.volume), "-s", "175", text],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                 except Exception:

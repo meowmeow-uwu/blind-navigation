@@ -65,15 +65,24 @@ def unmute_and_boost_volume():
     if not IS_LINUX or not shutil.which("amixer"):
         return
 
-    print("  -> Đang kiểm tra & kích hoạt âm lượng ALSA...")
-    # Thử các kênh phổ biến trên Pi: Headphone, Master, PCM
-    controls = ["Headphone", "Master", "PCM"]
+    print("  -> Đang kiểm tra & kích hoạt âm lượng ALSA lên tối đa (100%)...")
+    # Thử các kênh phổ biến trên Pi: Headphone, Master, PCM, Speaker
+    controls = ["Headphone", "Master", "PCM", "Speaker"]
     for ctrl in controls:
         try:
-            subprocess.run(["amixer", "sset", ctrl, "90%", "unmute"],
+            subprocess.run(["amixer", "sset", ctrl, "100%", "unmute"],
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         except Exception:
             pass
+
+    # Kích hoạt trên cả các card USB rời (card 1, card 2)
+    for card_idx in [1, 2]:
+        for ctrl in controls:
+            try:
+                subprocess.run(["amixer", "-c", str(card_idx), "sset", ctrl, "100%", "unmute"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            except Exception:
+                pass
 
     # Lệnh ép ngõ ra jack 3.5mm trên một số bản Pi OS cũ (numid=3: 1=3.5mm jack, 2=HDMI, 0=auto)
     try:
@@ -100,16 +109,16 @@ def speak_vietnamese(text: str, device: str = None):
     if IS_MAC:
         subprocess.run(["say", "-v", "Linh", text], check=False)
     elif shutil.which("espeak-ng"):
-        # espeak-ng tiếng Việt
+        # espeak-ng tiếng Việt với âm lượng cực đại (-a 200)
         if device and shutil.which("aplay"):
-            p1 = subprocess.Popen(["espeak-ng", "-v", "vi", "-s", "155", "--stdout", text], stdout=subprocess.PIPE)
+            p1 = subprocess.Popen(["espeak-ng", "-v", "vi", "-a", "200", "-s", "155", "--stdout", text], stdout=subprocess.PIPE)
             subprocess.run(["aplay", "-q", "-D", device], stdin=p1.stdout, check=False)
             p1.stdout.close()
             p1.wait()
         else:
-            subprocess.run(["espeak-ng", "-v", "vi", "-s", "155", text], check=False)
+            subprocess.run(["espeak-ng", "-v", "vi", "-a", "200", "-s", "155", text], check=False)
     elif shutil.which("espeak"):
-        subprocess.run(["espeak", "-v", "vi", "-s", "155", text], check=False)
+        subprocess.run(["espeak", "-v", "vi", "-a", "200", "-s", "155", text], check=False)
     else:
         print("  ⚠️ Không tìm thấy espeak-ng hoặc espeak.")
 
