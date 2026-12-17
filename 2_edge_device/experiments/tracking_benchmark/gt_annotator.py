@@ -57,7 +57,8 @@ def prefill_proposals(video_path: Path) -> Tuple[List, Dict[int, List[dict]]]:
     bin_path = EDGE_ROOT / "modules/vision_local/models/yolov8n.bin"
     detector = YoloNcnnRunner(str(param_path), str(bin_path), target_size=320, conf_thresh=0.20)
     TrackedItem.reset_counter(0)
-    tracker = LightweightTracker(max_age=12, min_hits=1, iou_threshold=0.25)
+    # Nới ngưỡng gợi ý (high_thresh=0.28, iou=0.10, max_age=20) để giữ ID liên tục hơn ở đầu/cuối video
+    tracker = LightweightTracker(max_age=20, min_hits=1, iou_threshold=0.10, high_thresh=0.28, low_thresh=0.15)
 
     cap = cv2.VideoCapture(str(video_path))
     frames = []
@@ -77,6 +78,56 @@ def prefill_proposals(video_path: Path) -> Tuple[List, Dict[int, List[dict]]]:
         fid += 1
     cap.release()
     return frames, proposals
+
+
+def _box_iou(a: List[int], b: List[int]) -> float:
+    x1, y1 = max(a[0], b[0]), max(a[1], b[1])
+    x2, y2 = min(a[2], b[2]), min(a[3], b[3])
+    inter = max(0, x2 - x1) * max(0, y2 - y1)
+    area_a = max(1, (a[2] - a[0]) * (a[3] - a[1]))
+    area_b = max(1, (b[2] - b[0]) * (b[3] - b[1]))
+    return inter / float(area_a + area_b - inter)
+
+
+def _center_dist_norm(a: List[int], b: List[int]) -> float:
+    cx1, cy1 = (a[0] + a[2]) * 0.5, (a[1] + a[3]) * 0.5
+    cx2, cy2 = (b[0] + b[2]) * 0.5, (b[1] + b[3]) * 0.5
+    diag = max(20.0, ((a[2] - a[0]) ** 2 + (a[3] - a[1]) ** 2) ** 0.5)
+    return (((cx1 - cx2) ** 2 + (cy1 - cy2) ** 2) ** 0.5) / diag
+
+
+def propagate_id_by_motion(proposals: Dict[int, List[dict]], start_fid: int, total_frames: int, seed_box: dict) -> int:
+    """
+    Nối tiếp gt_id từ frame `start_fid` sang các frame tiếp theo dựa theo vị trí (IoU hoặc tâm gần nhất),
+    giúp sửa hàng loạt lỗi nhảy ID từng frame (ví dụ GT#13, #14, ... -> GT#1) chỉ với 1 phím bấm.
+    """
+    target_id = seed_box["gt_id"]
+    ref_bbox = list(seed_box["bbox"])
+    updated_count = 0
+    missed_streak = 0
+
+    for fid in range(start_fid + 1, total_frames):
+        boxes = proposals.get(fid, [])
+        best_idx = -1
+        best_score = -1.0
+        for idx, b in enumerate(boxes):
+            iou = _box_iou(ref_bbox, b["bbox"])
+            dist_norm = _center_dist_norm(ref_bbox, b["bbox"])
+            if iou >= 0.08 or dist_norm <= 0.75:
+                score = iou * 2.0 + max(0.0, 1.0 - dist_norm)
+                if score > best_score:
+                    best_score = score
+                    best_idx = idx
+        if best_idx != -1:
+            boxes[best_idx]["gt_id"] = target_id
+            ref_bbox = list(boxes[best_idx]["bbox"])
+            updated_count += 1
+            missed_streak = 0
+        else:
+            missed_streak += 1
+            if missed_streak > 15:
+                break
+    return updated_count
 
 
 def annotate_interactive(video_path: Path, gt_path: Path):
@@ -146,8 +197,9 @@ def annotate_interactive(video_path: Path, gt_path: Path):
     cv2.setMouseCallback(win_name, mouse_cb)
 
     print("\nHƯỚNG DẪN PHÍM TẮT:")
-    print("  [SPACE] / [N]: Frame kế | [P]: Frame trước")
-    print("  Click hộp + [1..9]: Đổi gt_id (tự đồng bộ các frame sau!)")
+    print("  [SPACE] / [N]: Frame kế | [P]: Frame trước | [ ] ] / [ [ ]: Nhảy +10 / -10 frames")
+    print("  Click hộp + [1..9]: Đổi gt_id (tự đồng bộ theo ID cũ)")
+    print("  Click hộp + [A]: Nối liền mạch gt_id đó sang các frame sau theo vị trí (trị lỗi nhảy ID liên tục!)")
     print("  Click hộp + [D] (hoặc Chuột phải): Xóa hộp nhiễu")
     print("  Kéo chuột trái: Vẽ hộp bị thiếu (khi vật bị che khuất)")
     print("  [S]: Lưu ngay | [Q]: Lưu & Thoát\n")
@@ -170,8 +222,8 @@ def annotate_interactive(video_path: Path, gt_path: Path):
         cv2.rectangle(vis, (0, 0), (640, 28), (20, 20, 20), -1)
         cv2.putText(
             vis,
-            f"Frame {cur_fid}/{total - 1} | Objects: {len(boxes)} | [SPACE] Next [P] Prev [1-9] SetID [D] Del [Q] Save&Quit",
-            (8, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.43, (255, 255, 255), 1
+            f"Frame {cur_fid}/{total - 1} | Obj: {len(boxes)} | [SPACE] +1 []] +10 [1-9] ID [A] AutoLink [D] Del [Q] Save",
+            (8, 19), cv2.FONT_HERSHEY_SIMPLEX, 0.40, (255, 255, 255), 1
         )
         cv2.imshow(win_name, vis)
 
@@ -187,9 +239,18 @@ def annotate_interactive(video_path: Path, gt_path: Path):
         elif key == ord("p"):
             selected_idx = -1
             cur_fid = max(0, cur_fid - 1)
+        elif key in [ord("]"), ord(".")]:
+            selected_idx = -1
+            cur_fid = min(total - 1, cur_fid + 10)
+        elif key in [ord("["), ord(",")]:
+            selected_idx = -1
+            cur_fid = max(0, cur_fid - 10)
         elif key in [ord("d"), 8, 127] and 0 <= selected_idx < len(boxes):
             boxes.pop(selected_idx)
             selected_idx = -1
+        elif key == ord("a") and 0 <= selected_idx < len(boxes):
+            cnt = propagate_id_by_motion(proposals, cur_fid, total, boxes[selected_idx])
+            print(f"🔗 Frame {cur_fid}: Tự động nối liền GT#{boxes[selected_idx]['gt_id']} cho {cnt} frames tiếp theo!")
         elif ord("1") <= key <= ord("9") and 0 <= selected_idx < len(boxes):
             new_id = key - ord("0")
             old_id = boxes[selected_idx]["gt_id"]
