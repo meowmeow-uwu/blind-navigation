@@ -68,6 +68,10 @@ class DistanceModeRequest(BaseModel):
     mode: str = Field(..., pattern="^(ultrasonic_only|camera_only|auto_fusion)$")
 
 
+class SosSimulateRequest(BaseModel):
+    action: str = Field("fall", pattern="^(fall|trigger|head_shake)$")
+
+
 class SettingsUpdateRequest(BaseModel):
     device_name: Optional[str] = None
     conf_threshold: Optional[float] = Field(None, ge=0.05, le=0.95)
@@ -242,9 +246,44 @@ async def hardware_status():
         "camera": engine.camera.get_status(),
         "ultrasonic": engine.ultrasonic.get_status(),
         "gps": engine.gps.get_status(),
+        "mpu6050": (
+            engine._mpu.get_status()
+            if engine._mpu is not None
+            else {"name": "IMU MPU-6050 (GY-521)", "status": "warning", "available": False, "simulated": True}
+        ),
         "system": engine.sys_mon.get_metrics(),
         "warnings": engine.events.get_warnings(),
     }
+
+
+@app.get("/api/sos/status")
+async def sos_status():
+    return {"ok": True, **engine.get_sos_status()}
+
+
+@app.post("/api/sos/cancel")
+async def sos_cancel():
+    return engine.cancel_sos(reason="manual_dashboard")
+
+
+@app.post("/api/sos/simulate")
+async def sos_simulate(req: SosSimulateRequest):
+    try:
+        return engine.simulate_sos(req.action)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/sos/latest_image")
+async def sos_latest_image():
+    p = engine.get_sos_latest_image_path()
+    if p is not None and p.exists():
+        return FileResponse(str(p), media_type="image/jpeg")
+    # Fallback to latest live snapshot if no SOS image saved yet
+    jpg, _fid = engine.get_latest_jpeg()
+    if jpg:
+        return Response(content=jpg, media_type="image/jpeg")
+    return JSONResponse(status_code=404, content={"ok": False, "code": "NO_SOS_IMAGE", "error": "Chưa có ảnh SOS."})
 
 
 @app.post("/api/hardware/reconnect")

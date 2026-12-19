@@ -507,6 +507,72 @@ function updateUI(d) {
 		}
 	}
 
+	// Task 1: 3-Zone Free Path & TTC Bar
+	const fp = d.free_path || {};
+	const zd = fp.zone_distances || {};
+	const zc = fp.zone_clear || {};
+	[["LEFT", "fp_left", "fp_left_d"], ["CENTER", "fp_center", "fp_center_d"], ["RIGHT", "fp_right", "fp_right_d"]].forEach(([z, boxId, valId]) => {
+		const isClr = zc[z] !== false;
+		const distZ = zd[z];
+		el(boxId).className = `fp-z ${isClr ? "clear" : "blocked"}`;
+		el(valId).textContent = distZ != null ? `${fmt(distZ, 1)}m` : "5.0m";
+	});
+	const dirMap = {
+		CENTER: ["Hướng trống: ĐI THẲNG", "ok"],
+		RIGHT: ["Gợi ý: RẼ PHẢI", "wrn"],
+		LEFT: ["Gợi ý: RẼ TRÁI", "wrn"],
+		STOP_OR_SLOW: ["Cả 3 hướng hẹp: ĐI CHẬM / DỪNG", "dng"],
+	};
+	const [dirTxt, dirCls] = dirMap[fp.free_direction] || dirMap.CENTER;
+	el("fp_dir").textContent = dirTxt;
+	el("fp_dir").className = `tag ${dirCls}`;
+	const prio = fp.priority || "NONE";
+	el("fp_prio").textContent = `Mức: ${prio}`;
+	el("fp_prio").className = `tag ${prio === "P0" ? "dng" : (prio === "P1" ? "wrn" : (prio === "P2" ? "inf" : ""))}`;
+	el("fp_ttc").textContent = (fp.top_ttc_sec != null && Number.isFinite(fp.top_ttc_sec)) ? `TTC: ${fmt(fp.top_ttc_sec, 1)}s` : "TTC: ∞";
+
+	// Task 1: IMU MPU-6050 & Fall Detection FSM + Red SOS Popup
+	const imu = d.imu || {};
+	el("imu_p").textContent = `${fmt(imu.pitch_deg, 1)}°`;
+	el("imu_r").textContent = `${fmt(imu.roll_deg, 1)}°`;
+	el("imu_g").textContent = `${fmt(imu.svm_g, 2)}g`;
+	const fall = d.fall || {};
+	const fState = fall.state || "NORMAL";
+	el("fall_st").textContent = fState;
+	el("fall_st").className = "tag " + (fState === "NORMAL" ? "ok" : (fState === "FREE_FALL" || fState === "POST_FALL_CHECK" ? "wrn" : "dng"));
+
+	const sosModal = el("sos-modal");
+	const showSos = Boolean(fall.is_countdown || fall.sos_active);
+	sosModal.classList.toggle("hid", !showSos);
+	if (showSos) {
+		if (fall.is_countdown) {
+			el("sos_title").textContent = "PHÁT HIỆN TÉ NGÃ — ĐẾM NGƯỢC SOS";
+			el("sos_sub").textContent = "Lắc đầu nhanh 2 lần hoặc bấm nút Hủy bên dưới nếu không sao.";
+			el("sos_badge").textContent = `${Math.ceil(fall.countdown_remaining_s || 0)}s`;
+			el("sos_body").classList.add("hid");
+			el("sos_maps_link").classList.add("hid");
+		} else {
+			const ev = fall.sos_event || {};
+			const gp = ev.gps || {};
+			const im = ev.imu || {};
+			el("sos_title").textContent = "ĐÃ KÍCH HOẠT CẢNH BÁO SOS KHẨN CẤP!";
+			el("sos_sub").textContent = `Ghi nhận lúc ${ev.timestamp || "--"} · ${gp.fix ? "GPS FIX" : "Tọa độ gần nhất (chưa fix)"}`;
+			el("sos_badge").textContent = "SOS";
+			el("sos_body").classList.remove("hid");
+			const imgEl = el("sos_img");
+			const snapUrl = apiUrl(`${ev.snapshot_path || "/api/sos/latest_image"}?t=${encodeURIComponent(ev.timestamp || Date.now())}`);
+			if (imgEl.dataset.ts !== (ev.timestamp || "1")) {
+				imgEl.dataset.ts = ev.timestamp || "1";
+				imgEl.src = snapUrl;
+			}
+			el("sos_meta").textContent = `GPS: ${fmt(gp.lat, 6)}, ${fmt(gp.lon, 6)} | Va đập: ${fmt(im.impact_g, 2)}g | Nghiêng: ${fmt(im.tilt_change_deg, 1)}°`;
+			if (gp.maps_url) {
+				el("sos_maps_link").href = gp.maps_url;
+				el("sos_maps_link").classList.remove("hid");
+			}
+		}
+	}
+
 	// Hardware tab
 	if (St.tab === "hw") renderHardwareTab(d.hardware, warnings);
 
@@ -611,7 +677,7 @@ function updateGpsUI(g, breach) {
 }
 
 function renderHardwareTab(hw = {}, warnings = []) {
-	const items = [hw.camera, hw.ultrasonic, hw.gps].filter(Boolean);
+	const items = [hw.camera, hw.ultrasonic, hw.gps, hw.mpu6050].filter(Boolean);
 	el("hw_cards").innerHTML = items.map((c) => {
 		const cls = c.status === "ok" ? "ok" : (c.status === "error" ? "error" : "warning");
 		const badge = c.available && !c.simulated ? `<span class="tag ok">PHẦN CỨNG THẬT</span>` : `<span class="tag wrn">WARNING / DỰ PHÒNG</span>`;
@@ -833,6 +899,24 @@ function init() {
 			toast(`Đã kích hoạt kịch bản: ${b.dataset.scn}`, b.dataset.scn === "normal" ? "ok" : "wrn");
 		} catch (err) { toast(err.message, "err"); }
 	}));
+
+	// Task 1: Fall Detection SOS actions
+	const simSos = async (action) => {
+		try {
+			await apiFetch("/api/sos/simulate", { method: "POST", body: JSON.stringify({ action }) });
+			toast(action === "head_shake" ? "Đã mô phỏng lắc đầu hủy SOS." : "Đã kích hoạt mô phỏng té ngã (đếm ngược 10s).", action === "head_shake" ? "ok" : "wrn");
+		} catch (err) { toast(err.message, "err"); }
+	};
+	el("b_sim_fall").addEventListener("click", () => simSos("fall"));
+	el("b_imu_fall").addEventListener("click", () => simSos("fall"));
+	el("b_imu_shake").addEventListener("click", () => simSos("head_shake"));
+	el("b_sos_cancel").addEventListener("click", async () => {
+		try {
+			await apiFetch("/api/sos/cancel", { method: "POST" });
+			el("sos-modal").classList.add("hid");
+			toast("Đã hủy cảnh báo SOS.", "ok");
+		} catch (err) { toast(err.message, "err"); }
+	});
 
 	// TTS + Browser Audio
 	const updateVoiceBtn = () => {

@@ -22,6 +22,7 @@ import threading
 import time
 import wave
 from collections import deque
+from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import cv2
@@ -29,6 +30,7 @@ import numpy as np
 import yaml
 
 from .config import (
+    BLIND_NAV_ROOT,
     DEFAULT_CLASS_DANGER_WEIGHTS,
     EDGE_DEVICE_DIR,
     MODEL_DEV_DIR,
@@ -56,15 +58,27 @@ if str(EDGE_DEVICE_DIR) not in sys.path:
 
 try:
     from core.fusion_engine import SensorFusionEngine
+    from core.free_path_advisor import FreePathAdvisor, compute_ttc, map_corridor_zone
     from modules.decision.track_state_manager import TrackStateManager
     from modules.tracking.byte_tracker import TrackedItem
+    from modules.sensors.mpu6050_driver import MPU6050Driver
+    from modules.safety.fall_detector import FallDetector, STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED
     HAS_EDGE_DECISION = True
 except Exception as exc:
     SensorFusionEngine = None
+    FreePathAdvisor = None
+    compute_ttc = None
+    map_corridor_zone = None
     TrackStateManager = None
     TrackedItem = None
+    MPU6050Driver = None
+    FallDetector = None
+    STATE_COUNTDOWN_SOS = "COUNTDOWN_SOS"
+    STATE_SOS_TRIGGERED = "SOS_TRIGGERED"
     HAS_EDGE_DECISION = False
     logger.warning("Could not import edge_device decision modules (%s); using built-in fallback.", exc)
+
+SOS_EVENTS_DIR: Path = BLIND_NAV_ROOT / "logs" / "sos_events"
 
 BEEP_WAV_PATH = "/tmp/blindnav_short_beep.wav"
 
@@ -333,6 +347,59 @@ class EdgePipelineEngine:
         self._last_valid_us_dist: Optional[float] = None
         self._last_valid_us_ts: float = 0.0
         self._cam_emg_streak: int = 0
+        # Track previous smoothed distance to estimate closing speed (v_close = -d_dot) for TTC
+        self._track_dist_hist: Dict[int, Tuple[float, float]] = {}
+
+        # Task 1: FreePathAdvisor (LEFT < 0.35W, CENTER, RIGHT > 0.65W) & TTC priority
+        fp_cfg = self._edge_fusion_cfg.get("free_path", {})
+        self._free_path_advisor = FreePathAdvisor(fp_cfg) if FreePathAdvisor is not None else None
+        self._last_cue: Dict[str, Any] = {
+            "priority": "NONE",
+            "text": "",
+            "beep_pattern": "none",
+            "free_direction": "CENTER",
+            "should_speak": False,
+            "zone_distances": {"LEFT": 5.0, "CENTER": 5.0, "RIGHT": 5.0},
+            "zone_clear": {"LEFT": True, "CENTER": True, "RIGHT": True},
+            "top_ttc_sec": None,
+        }
+
+        # Task 1: MPU-6050 (I2C1 0x68, INT GPIO4) & 4-stage Fall Detection FSM + SOS
+        mpu_cfg = self._edge_fusion_cfg.get("mpu6050", {})
+        self._mpu = (
+            MPU6050Driver(
+                i2c_bus=int(mpu_cfg.get("i2c_bus", 1)),
+                address=int(mpu_cfg.get("address", 0x68)),
+                int_pin=int(mpu_cfg.get("int_pin", 4)),
+                sample_rate_hz=int(mpu_cfg.get("sample_rate_hz", 50)),
+                alpha=float(mpu_cfg.get("alpha", 0.96)),
+                calibrate_seconds=float(mpu_cfg.get("calibrate_seconds", 2.0)),
+                allow_simulation=True,
+            )
+            if MPU6050Driver is not None
+            else None
+        )
+        self._fall_detector = (
+            FallDetector(
+                mpu_cfg,
+                on_state_change=self._on_fall_state_change,
+                on_sos_triggered=self._on_sos_triggered,
+                on_sos_cancelled=self._on_sos_cancelled,
+            )
+            if FallDetector is not None
+            else None
+        )
+        self._sos_event: Optional[Dict[str, Any]] = None
+        self._sos_latest_image_path: Optional[Path] = None
+        self._last_sos_alarm_ts: float = 0.0
+        self._last_countdown_spoken_s: int = -1
+        self._last_known_gps: Dict[str, Any] = {
+            "lat": float(cfg["home_lat"]),
+            "lon": float(cfg["home_lng"]),
+            "fix": False,
+        }
+        if self._mpu is not None and self._fall_detector is not None:
+            self._mpu.set_callback(self._on_imu_sample)
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -353,6 +420,7 @@ class EdgePipelineEngine:
         self.camera.start()
         self.ultrasonic.start()
         self.gps.start()
+        self._start_mpu()
 
         self._running = True
         self._tts_thread = threading.Thread(target=self._tts_worker, name="TtsWorker", daemon=True)
@@ -360,6 +428,169 @@ class EdgePipelineEngine:
         self._thread = threading.Thread(target=self._loop, name="InferenceEngine", daemon=True)
         self._thread.start()
         self.events.log("SYSTEM", "INFO", "Pipeline AI & phần cứng đã sẵn sàng.")
+
+    def _start_mpu(self) -> None:
+        if self._mpu is None:
+            self.events.set_warning(
+                "hw.mpu6050",
+                "IMU",
+                "MPU6050_DRIVER_MISSING",
+                "Thiếu driver MPU-6050. Tính năng phát hiện té ngã chạy chế độ mô phỏng.",
+                degraded_mode="simulated",
+            )
+            return
+        try:
+            self._mpu.start()
+            if self._mpu.available and not self._mpu.simulated:
+                self.events.clear_warning("hw.mpu6050", resolved_msg=self._mpu.message)
+            else:
+                self.events.set_warning(
+                    "hw.mpu6050",
+                    "IMU",
+                    "MPU6050_MISSING",
+                    self._mpu.message,
+                    degraded_mode="simulated",
+                )
+        except Exception as exc:
+            self.events.set_warning(
+                "hw.mpu6050",
+                "IMU",
+                "MPU6050_ERROR",
+                f"Lỗi khởi tạo MPU-6050 ({exc}). Hệ thống vẫn chạy bình thường.",
+                degraded_mode="simulated",
+            )
+
+    def _on_imu_sample(self, sample) -> None:
+        if self._fall_detector is not None:
+            self._fall_detector.update(
+                svm_g=sample.svm_g,
+                gyro_mag_dps=sample.gyro_mag_dps,
+                pitch_deg=sample.pitch_deg,
+                roll_deg=sample.roll_deg,
+                gz_dps=sample.gz,
+            )
+
+    def _on_fall_state_change(self, old_state: str, new_state: str, info: Dict[str, Any]) -> None:
+        self.events.log("IMU", "WARN" if new_state != "NORMAL" else "INFO", f"Fall FSM: {old_state} -> {new_state}")
+        if new_state == STATE_COUNTDOWN_SOS:
+            secs = int(round(self._fall_detector.sos_countdown_s)) if self._fall_detector else 10
+            self._last_countdown_spoken_s = secs
+            self.speak_tts(f"Phát hiện té ngã! Lắc đầu để hủy trong {secs} giây.", priority="emergency", auto=True)
+
+    def _on_sos_cancelled(self, reason: str) -> None:
+        with self._state_lock:
+            self._sos_event = None
+            self._last_countdown_spoken_s = -1
+        msg = "Đã hủy cảnh báo"
+        self.events.log("IMU", "INFO", f"Đã hủy SOS té ngã (reason={reason}).")
+        self.speak_tts(msg, priority="priority", auto=True)
+
+    def _on_sos_triggered(self, info: Dict[str, Any]) -> None:
+        # 1. Capture latest frame & save locally to logs/sos_events/sos_<timestamp>.jpg
+        snapshot_path_str = ""
+        try:
+            SOS_EVENTS_DIR.mkdir(parents=True, exist_ok=True)
+            ts_slug = time.strftime("%Y%m%d_%H%M%S")
+            out_file = SOS_EVENTS_DIR / f"sos_{ts_slug}.jpg"
+            raw_frame, _fid, _fts = self.camera.read_latest()
+            if raw_frame is not None:
+                h, w = raw_frame.shape[:2]
+                if w > 640 or h > 480:
+                    scale = min(640.0 / w, 480.0 / h)
+                    raw_frame = cv2.resize(raw_frame, (max(1, int(w * scale)), max(1, int(h * scale))))
+                ok, buf = cv2.imencode(".jpg", raw_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+                if ok:
+                    out_file.write_bytes(buf.tobytes())
+                    self._sos_latest_image_path = out_file
+                    snapshot_path_str = "/api/sos/latest_image"
+            else:
+                jpg, _jid = self.get_latest_jpeg()
+                if jpg:
+                    out_file.write_bytes(jpg)
+                    self._sos_latest_image_path = out_file
+                    snapshot_path_str = "/api/sos/latest_image"
+        except Exception as exc:
+            self.events.log("IMU", "ERR", f"Không lưu được ảnh SOS: {exc}")
+
+        # 2. Gather GPS (or last known GPS if no fix indoors)
+        gps_data = self.gps.get_data()
+        if gps_data.get("has_fix"):
+            lat = float(gps_data["lat"])
+            lon = float(gps_data["lng"])
+            fix = True
+            self._last_known_gps = {"lat": lat, "lon": lon, "fix": True}
+        else:
+            lat = float(self._last_known_gps["lat"])
+            lon = float(self._last_known_gps["lon"])
+            fix = False
+
+        # 3. Package exact Task 1 FALL_SOS JSON payload
+        iso_ts = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        if len(iso_ts) >= 5 and (iso_ts[-5] in ("+", "-")):
+            iso_ts = iso_ts[:-2] + ":" + iso_ts[-2:]
+        sos_payload: Dict[str, Any] = {
+            "event": "FALL_SOS",
+            "timestamp": iso_ts,
+            "gps": {
+                "lat": round(lat, 6),
+                "lon": round(lon, 6),
+                "fix": fix,
+                "maps_url": f"https://maps.google.com/?q={lat:.6f},{lon:.6f}",
+            },
+            "imu": {
+                "impact_g": float(info.get("impact_g", 0.0)),
+                "tilt_change_deg": float(info.get("tilt_change_deg", 0.0)),
+            },
+            "snapshot_path": snapshot_path_str or "/api/sos/latest_image",
+        }
+        with self._state_lock:
+            self._sos_event = sos_payload
+            self._last_sos_alarm_ts = time.time()
+
+        self.events.log(
+            "IMU",
+            "ERR",
+            f"FALL_SOS KÍCH HOẠT! GPS=({lat:.6f},{lon:.6f}, fix={fix}) impact={sos_payload['imu']['impact_g']}g tilt={sos_payload['imu']['tilt_change_deg']}°",
+            code="FALL_SOS",
+        )
+        self.speak_tts("Đã gửi tín hiệu cấp cứu", priority="emergency", auto=True)
+        self._play_local_beep()
+
+    def get_sos_status(self) -> Dict[str, Any]:
+        fall_st = self._fall_detector.get_status() if self._fall_detector is not None else {"state": "NORMAL", "sos_active": False, "is_countdown": False, "countdown_remaining_s": 0.0}
+        with self._state_lock:
+            ev = dict(self._sos_event) if self._sos_event is not None else None
+        return {
+            **fall_st,
+            "sos_event": ev,
+            "has_snapshot": self._sos_latest_image_path is not None and self._sos_latest_image_path.exists(),
+        }
+
+    def cancel_sos(self, reason: str = "manual_dashboard") -> Dict[str, Any]:
+        cancelled = self._fall_detector.cancel(reason=reason) if self._fall_detector is not None else False
+        return {"ok": True, "cancelled": cancelled, **self.get_sos_status()}
+
+    def simulate_sos(self, action: str) -> Dict[str, Any]:
+        if self._fall_detector is None:
+            return {"ok": False, "error": "FallDetector chưa sẵn sàng."}
+        act = (action or "fall").lower()
+        if act == "fall":
+            self._fall_detector.trigger_simulated_fall()
+        elif act == "trigger":
+            self._fall_detector.trigger_immediate_sos()
+        elif act == "head_shake":
+            # Simulate 2 rapid opposite-sign yaw shakes (>110 deg/s)
+            t0 = time.monotonic()
+            for dt, gz in ((0.0, 150.0), (0.2, -160.0), (0.4, 155.0)):
+                self._fall_detector.update(1.0, abs(gz), 0.0, 0.0, gz_dps=gz, now=t0 + dt)
+        else:
+            raise ValueError(f"Hành động mô phỏng SOS không hợp lệ: {action}")
+        return {"ok": True, "action": act, **self.get_sos_status()}
+
+    def get_sos_latest_image_path(self) -> Optional[Path]:
+        if self._sos_latest_image_path and self._sos_latest_image_path.exists():
+            return self._sos_latest_image_path
+        return None
 
     def stop(self) -> None:
         self._running = False
@@ -370,6 +601,8 @@ class EdgePipelineEngine:
         self.camera.stop()
         self.ultrasonic.stop()
         self.gps.stop()
+        if self._mpu is not None:
+            self._mpu.stop()
         self.events.log("SYSTEM", "SYS", "Đã dừng BlindNav Edge Backend an toàn.")
 
     def _load_initial_model(self, cfg: Dict[str, Any]) -> None:
@@ -556,11 +789,13 @@ class EdgePipelineEngine:
     # Hardware Actions / Simulation / TTS
     # ------------------------------------------------------------------
     def reconnect_hardware(self) -> Dict[str, Any]:
-        self.events.log("SYSTEM", "INFO", "Đang thử kết nối lại toàn bộ phần cứng (Camera, HC-SR04, GPS)...")
+        self.events.log("SYSTEM", "INFO", "Đang thử kết nối lại toàn bộ phần cứng (Camera, HC-SR04, GPS, MPU-6050)...")
         cam = self.camera.reconnect()
         us = self.ultrasonic.reconnect()
         gps = self.gps.reconnect()
-        return {"camera": cam, "ultrasonic": us, "gps": gps, "warnings": self.events.get_warnings()}
+        self._start_mpu()
+        mpu_st = self._mpu.get_status() if self._mpu is not None else {"name": "IMU MPU-6050", "status": "warning", "available": False, "simulated": True, "message": "Không có driver"}
+        return {"camera": cam, "ultrasonic": us, "gps": gps, "mpu6050": mpu_st, "warnings": self.events.get_warnings()}
 
     def set_scenario(self, scenario: str, distance_m: Optional[float] = None) -> Dict[str, Any]:
         scn = (scenario or "normal").lower()
@@ -1092,7 +1327,7 @@ class EdgePipelineEngine:
                     spec=spec,
                     fps=self._fps_ema,
                     inf_ms=det.last_inference_ms,
-                    us_dist=us_dist,
+                    us_dist=raw_us_dist,
                     is_emergency=any_emg,
                 )
 
@@ -1115,9 +1350,71 @@ class EdgePipelineEngine:
                     self._emergency_reason = emg_reason
                 self.events.clear_warning("engine.loop")
 
-                # 6. Exact 2_edge_device 3-tier Silent-Tracking Audio Policy
-                us_for_audio = None if dmode == "camera_only" else raw_us_dist
-                self._run_edge_audio_policy(obstacles, tracked_items, any_emg, us_for_audio, emg_thresh)
+                # Update cached last known GPS fix for indoor SOS fallback
+                g_now = self.gps.get_data()
+                if g_now.get("has_fix"):
+                    self._last_known_gps = {"lat": float(g_now["lat"]), "lon": float(g_now["lng"]), "fix": True}
+
+                # Advance FallDetector countdown even without new IMU hardware samples
+                if self._fall_detector is not None:
+                    f_state = self._fall_detector.tick()
+                    if f_state == STATE_SOS_TRIGGERED and (time.time() - self._last_sos_alarm_ts >= 3.0):
+                        self._last_sos_alarm_ts = time.time()
+                        self._play_local_beep()
+
+                # Compute per-track closing speed & TTC + 3-zone FreePathAdvisor cue
+                now_mono = time.monotonic()
+                if len(self._track_dist_hist) > 100:
+                    self._track_dist_hist = {k: v for k, v in self._track_dist_hist.items() if now_mono - v[0] < 10.0}
+                for o in obstacles:
+                    tid = int(o.get("track_id", -1))
+                    dm = o.get("distance_m")
+                    o["zone"] = (
+                        map_corridor_zone(o["bbox"], img_w)
+                        if (map_corridor_zone is not None and o.get("bbox"))
+                        else {"left": "LEFT", "right": "RIGHT"}.get(o.get("lane", "center"), "CENTER")
+                    )
+                    closing_spd = 0.0
+                    if tid >= 0 and dm is not None:
+                        prev = self._track_dist_hist.get(tid)
+                        if prev is not None:
+                            dt_d = now_mono - prev[0]
+                            if dt_d >= 0.05:
+                                closing_spd = (prev[1] - float(dm)) / dt_d
+                                self._track_dist_hist[tid] = (now_mono, float(dm))
+                        else:
+                            self._track_dist_hist[tid] = (now_mono, float(dm))
+                    o["closing_speed_mps"] = round(closing_spd, 2)
+                    ttc_val = compute_ttc(dm, closing_spd) if compute_ttc is not None else math.inf
+                    o["ttc_sec"] = ttc_val if math.isfinite(ttc_val) else None
+
+                us_for_fp = None if dmode == "camera_only" else raw_us_dist
+                if self._free_path_advisor is not None:
+                    cue = self._free_path_advisor.advise(obstacles, frame_width=img_w, us_distance_m=us_for_fp)
+                    with self._state_lock:
+                        self._last_cue = cue.to_dict()
+                    # Prioritize Fall SOS speech over obstacle guidance while in countdown/SOS
+                    fall_state_now = self._fall_detector.state if self._fall_detector is not None else "NORMAL"
+                    if fall_state_now not in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
+                        if bool(self.config_store.get("tts_enabled", True)):
+                            if cue.priority == "P0":
+                                self._audio_mode = "emergency"
+                                self._beep_interval_s = cue.beep_interval_s or 0.25
+                                if cue.should_speak and cue.text:
+                                    self.speak_tts(cue.text, priority="emergency", auto=True)
+                                elif time.time() - self._last_beep_ts >= self._beep_interval_s:
+                                    self._last_beep_ts = time.time()
+                                    self._play_local_beep()
+                            elif cue.priority in ("P1", "P2"):
+                                self._audio_mode = "guidance"
+                                self._beep_interval_s = cue.beep_interval_s
+                                if cue.should_speak and cue.text:
+                                    self.speak_tts(cue.text, priority="guidance", auto=True)
+                            else:
+                                self._audio_mode = "safe"
+                                self._beep_interval_s = 0.0
+                else:
+                    self._run_edge_audio_policy(obstacles, tracked_items, any_emg, us_for_fp, emg_thresh)
 
             except Exception as exc:
                 self.events.set_warning(
@@ -1241,19 +1538,40 @@ class EdgePipelineEngine:
         cam_status = self.camera.get_status()
         us_status = self.ultrasonic.get_status()
         gps_status = self.gps.get_status()
+        mpu_status = (
+            self._mpu.get_status()
+            if self._mpu is not None
+            else {"name": "IMU MPU-6050 (GY-521)", "status": "warning", "available": False, "simulated": True, "message": "Chưa có driver"}
+        )
+        sos_info = self.get_sos_status()
         sys_metrics = self.sys_mon.get_metrics()
         warnings = self.events.get_warnings()
+        with self._state_lock:
+            fp_cue = dict(self._last_cue)
 
         return {
             "timestamp": time.time(),
             "device_name": self.config_store.get("device_name", "BlindNav-Pi4-01"),
             "scenario": self._active_scenario,
-            "emergency": emergency,
+            "emergency": emergency or bool(sos_info.get("sos_active")),
             "emergency_reason": emg_reason,
             "geofence_breach": gps_data["geofence_breach"],
             "unacked_alerts": unacked,
             "fps": round(self._fps_ema, 1),
             "distance_mode": self._distance_mode,
+            "free_path": fp_cue,
+            "top_ttc": fp_cue.get("top_ttc_sec"),
+            "imu": {
+                "pitch_deg": mpu_status.get("pitch_deg", 0.0),
+                "roll_deg": mpu_status.get("roll_deg", 0.0),
+                "svm_g": mpu_status.get("svm_g", 1.0),
+                "gyro_mag_dps": mpu_status.get("gyro_mag_dps", 0.0),
+                "available": mpu_status.get("available", False),
+                "simulated": mpu_status.get("simulated", True),
+            },
+            "fall": sos_info,
+            "sos_active": bool(sos_info.get("sos_active")),
+            "sos_event": sos_info.get("sos_event"),
             "model": self.get_active_model_info(),
             "tracker": self.tracker.get_active_info(),
             "ultrasonic": us_data,
@@ -1263,6 +1581,7 @@ class EdgePipelineEngine:
                 "camera": cam_status,
                 "ultrasonic": us_status,
                 "gps": gps_status,
+                "mpu6050": mpu_status,
             },
             "system": sys_metrics,
             "warnings": warnings,
