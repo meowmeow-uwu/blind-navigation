@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-11-11T08:44:06.519647Z",
-  "source_dataset": "/tmp/pytest-of-dutai/pytest-3/test_pipeline_on_synthetic_dat0/raw/ROD-Dataset",
-  "processed_dataset": "/tmp/pytest-of-dutai/pytest-3/test_pipeline_on_synthetic_dat0/processed/rod_detection_v1",
+  "generated_at": "2026-11-26T05:32:26.445587Z",
+  "source_dataset": "/tmp/pytest-of-dutai/pytest-9/test_pipeline_on_synthetic_dat0/raw/ROD-Dataset",
+  "processed_dataset": "/tmp/pytest-of-dutai/pytest-9/test_pipeline_on_synthetic_dat0/processed/rod_detection_v1",
   "file_counts": {
     "detection_only": 1,
     "segmentation_only": 1,
@@ -92,6 +92,6 @@
       }
     ]
   },
-  "schema_audit_csv": "/tmp/pytest-of-dutai/pytest-3/test_pipeline_on_synthetic_dat0/manifests/rod_label_schema_audit.csv",
+  "schema_audit_csv": "/tmp/pytest-of-dutai/pytest-9/test_pipeline_on_synthetic_dat0/manifests/rod_label_schema_audit.csv",
   "status": "clean"
 }
