@@ -1,0 +1,198 @@
+"""
+config.py - Cấu hình trung tâm cho BlindNav Edge Backend (Raspberry Pi 4 & PC)
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+import os
+import threading
+from pathlib import Path
+from typing import Any, Dict, List
+
+logger = logging.getLogger("blindnav.config")
+
+BACKEND_DIR = Path(__file__).resolve().parent
+DASHBOARD_DIR = BACKEND_DIR.parent
+FRONTEND_DIR = DASHBOARD_DIR / "frontend"
+BLIND_NAV_ROOT = DASHBOARD_DIR.parent
+WORKSPACE_ROOT = BLIND_NAV_ROOT.parent
+
+MODEL_DEV_DIR = BLIND_NAV_ROOT / "1_model_development"
+EDGE_DEVICE_DIR = BLIND_NAV_ROOT / "2_edge_device"
+
+RUNTIME_CONFIG_PATH = BACKEND_DIR / "runtime_config.json"
+
+DEFAULT_FALLBACK_VIDEOS: List[Path] = [
+    MODEL_DEV_DIR / "assets" / "benchmark_video" / "walking_scene.mp4",
+    WORKSPACE_ROOT / "example.mp4",
+]
+
+ROD_CLASSES: List[str] = [
+    "Bike",
+    "Building",
+    "Car",
+    "Person",
+    "Stairs",
+    "Traffic sign",
+    "Electrical Pole",
+    "Road",
+    "Motorcycle",
+    "Dustbin",
+    "Dog",
+    "Manhole",
+    "Tree",
+    "Guard rail",
+    "Pedestrian crosswalk",
+    "Truck",
+    "Bus",
+    "Bench",
+    "Traffic Cone",
+    "Fire hydrant",
+    "Teraffic Barrel",
+    "Plant Pot",
+    "Electrical Box",
+    "Chair",
+    "Bicycle Rack",
+]
+
+COCO_CLASSES: List[str] = [
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat", "traffic light",
+    "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat", "dog", "horse", "sheep", "cow",
+    "elephant", "bear", "zebra", "giraffe", "backpack", "umbrella", "handbag", "tie", "suitcase", "frisbee",
+    "skis", "snowboard", "sports ball", "kite", "baseball bat", "baseball glove", "skateboard", "surfboard",
+    "tennis racket", "bottle", "wine glass", "cup", "fork", "knife", "spoon", "bowl", "banana", "apple",
+    "sandwich", "orange", "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair", "couch",
+    "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse", "remote", "keyboard", "cell phone",
+    "microwave", "oven", "toaster", "sink", "refrigerator", "book", "clock", "vase", "scissors", "teddy bear",
+    "hair drier", "toothbrush",
+]
+
+DEFAULT_CLASS_DANGER_WEIGHTS: Dict[str, float] = {
+    "stairs": 0.95,
+    "car": 0.95,
+    "bus": 0.95,
+    "truck": 0.95,
+    "motorcycle": 0.90,
+    "bicycle": 0.80,
+    "bike": 0.80,
+    "manhole": 0.88,
+    "guard rail": 0.72,
+    "electrical pole": 0.80,
+    "pole": 0.80,
+    "traffic cone": 0.65,
+    "teraffic barrel": 0.70,
+    "person": 0.75,
+    "dog": 0.70,
+    "fire hydrant": 0.65,
+    "dustbin": 0.55,
+    "bench": 0.55,
+    "chair": 0.50,
+    "couch": 0.50,
+    "dining table": 0.45,
+    "electrical box": 0.60,
+    "bicycle rack": 0.60,
+    "plant pot": 0.45,
+    "tree": 0.60,
+    "building": 0.25,
+    "road": 0.20,
+    "pedestrian crosswalk": 0.20,
+    "traffic sign": 0.35,
+    "default": 0.50,
+}
+
+DEFAULT_SETTINGS: Dict[str, Any] = {
+    "device_name": os.getenv("BLINDNAV_DEVICE_NAME", "BlindNav-Pi4-01"),
+    "model_id": os.getenv("BLINDNAV_MODEL_ID", "ncnn_yolov8n_rod_320_fp32"),
+    "tracker_id": os.getenv("BLINDNAV_TRACKER_ID", "edge_bytetrack"),
+    "conf_threshold": 0.30,
+    "nms_threshold": 0.45,
+    "num_threads": 4,
+    "tracker_max_age": 15,
+    "tracker_min_hits": 2,
+    "tracker_iou_threshold": 0.25,
+    "camera_device_id": int(os.getenv("BLINDNAV_CAMERA_ID", "0")),
+    "camera_width": 640,
+    "camera_height": 480,
+    "camera_fps": 30,
+    "camera_fallback_video": True,
+    "ultrasonic_trig_pin": int(os.getenv("BLINDNAV_US_TRIG", "23")),
+    "ultrasonic_echo_pin": int(os.getenv("BLINDNAV_US_ECHO", "24")),
+    "ultrasonic_beam_angle_deg": 30.0,
+    "ultrasonic_poll_rate_hz": 30,
+    "emergency_distance_m": 1.0,
+    "gps_port": os.getenv("BLINDNAV_GPS_PORT", "auto"),
+    "gps_baudrate": int(os.getenv("BLINDNAV_GPS_BAUD", "9600")),
+    "home_lat": 16.0738,
+    "home_lng": 108.1499,
+    "geofence_radius_m": 250.0,
+    "language": "vi",
+    "speaker_volume": 85,
+    "tts_enabled": True,
+    "target_stream_fps": 12,
+    "jpeg_quality": 72,
+    "log_retention_days": 30,
+    "alert_cooldown_s": 5.0,
+}
+
+
+class RuntimeConfigStore:
+    """Persists dashboard settings cleanly to runtime_config.json."""
+
+    def __init__(self, path: Path = RUNTIME_CONFIG_PATH):
+        self.path = path
+        self._lock = threading.RLock()
+        self._data: Dict[str, Any] = dict(DEFAULT_SETTINGS)
+        self.load()
+
+    def load(self) -> Dict[str, Any]:
+        with self._lock:
+            self._data = dict(DEFAULT_SETTINGS)
+            if self.path.exists():
+                try:
+                    loaded = json.loads(self.path.read_text(encoding="utf-8"))
+                    if isinstance(loaded, dict):
+                        self._data.update(loaded)
+                except Exception as exc:
+                    logger.warning("Failed to load runtime_config.json (%s); using defaults.", exc)
+            return dict(self._data)
+
+    def get_all(self) -> Dict[str, Any]:
+        with self._lock:
+            return dict(self._data)
+
+    def get(self, key: str, default: Any = None) -> Any:
+        with self._lock:
+            return self._data.get(key, default)
+
+    def update(self, patch: Dict[str, Any]) -> Dict[str, Any]:
+        with self._lock:
+            self._data.update(patch)
+            self._save_unlocked()
+            return dict(self._data)
+
+    def reset(self) -> Dict[str, Any]:
+        with self._lock:
+            self._data = dict(DEFAULT_SETTINGS)
+            self._save_unlocked()
+            return dict(self._data)
+
+    def _save_unlocked(self) -> None:
+        try:
+            self.path.write_text(
+                json.dumps(self._data, indent=2, ensure_ascii=False),
+                encoding="utf-8",
+            )
+        except Exception as exc:
+            logger.warning("Could not persist runtime_config.json: %s", exc)
+
+
+def get_fallback_video_path() -> str:
+    env_video = os.getenv("BLINDNAV_FALLBACK_VIDEO", "").strip()
+    if env_video and Path(env_video).exists():
+        return env_video
+    for p in DEFAULT_FALLBACK_VIDEOS:
+        if p.exists():
+            return str(p)
+    return ""

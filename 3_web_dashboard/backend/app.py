@@ -1,0 +1,387 @@
+"""
+app.py - FastAPI Backend cho BlindNav Care Dashboard (chạy trên Raspberry Pi 4 & PC)
+====================================================================================
+Chạy bằng:
+    uvicorn backend.app:app --host 0.0.0.0 --port 8080
+(từ thư mục `3_web_dashboard/`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from contextlib import asynccontextmanager
+from typing import Any, Dict, List, Optional
+
+from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+
+from .config import FRONTEND_DIR
+from .engine import EdgePipelineEngine
+from .exceptions import EdgeAppError
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
+)
+logger = logging.getLogger("blindnav.api")
+
+engine = EdgePipelineEngine()
+
+
+# ------------------------------------------------------------------
+# Pydantic Schemas
+# ------------------------------------------------------------------
+class SelectModelRequest(BaseModel):
+    model_id: str = Field(..., min_length=1)
+    conf_threshold: Optional[float] = Field(None, ge=0.05, le=0.95)
+    nms_threshold: Optional[float] = Field(None, ge=0.10, le=0.95)
+
+
+class SelectTrackerRequest(BaseModel):
+    tracker_id: str = Field(..., min_length=1)
+    max_age: Optional[int] = Field(None, ge=1, le=90)
+    min_hits: Optional[int] = Field(None, ge=1, le=10)
+    iou_threshold: Optional[float] = Field(None, ge=0.05, le=0.95)
+
+
+class CameraSourceRequest(BaseModel):
+    mode: str = Field(..., pattern="^(auto|camera|video|standby)$")
+    device_id: Optional[int] = Field(None, ge=0, le=16)
+
+
+class SimulateRequest(BaseModel):
+    scenario: str = Field("normal")
+    distance_m: Optional[float] = Field(None, ge=0.05, le=4.0)
+
+
+class TtsRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=300)
+
+
+class SettingsUpdateRequest(BaseModel):
+    device_name: Optional[str] = None
+    conf_threshold: Optional[float] = Field(None, ge=0.05, le=0.95)
+    nms_threshold: Optional[float] = Field(None, ge=0.10, le=0.95)
+    emergency_distance_m: Optional[float] = Field(None, ge=0.2, le=3.5)
+    home_lat: Optional[float] = None
+    home_lng: Optional[float] = None
+    geofence_radius_m: Optional[float] = Field(None, ge=10.0, le=10000.0)
+    language: Optional[str] = None
+    speaker_volume: Optional[int] = Field(None, ge=0, le=100)
+    target_stream_fps: Optional[int] = Field(None, ge=2, le=25)
+    jpeg_quality: Optional[int] = Field(None, ge=40, le=92)
+    alert_cooldown_s: Optional[float] = Field(None, ge=1.0, le=60.0)
+
+
+# ------------------------------------------------------------------
+# Lifespan & FastAPI App
+# ------------------------------------------------------------------
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    engine.start()
+    yield
+    engine.stop()
+
+
+app = FastAPI(
+    title="BlindNav Edge API",
+    description="Backend FastAPI chạy trên Raspberry Pi 4: model YOLO, tracking, camera, HC-SR04, GPS (chống crash).",
+    version="5.0.0",
+    lifespan=lifespan,
+)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+
+# ------------------------------------------------------------------
+# Global Exception Handlers (NEVER leak raw crashes)
+# ------------------------------------------------------------------
+@app.exception_handler(EdgeAppError)
+async def edge_error_handler(_request: Request, exc: EdgeAppError):
+    return JSONResponse(status_code=exc.http_status, content=exc.to_dict())
+
+
+@app.exception_handler(RequestValidationError)
+async def validation_error_handler(_request: Request, exc: RequestValidationError):
+    return JSONResponse(
+        status_code=422,
+        content={
+            "ok": False,
+            "code": "VALIDATION_ERROR",
+            "severity": "WARN",
+            "error": "Dữ liệu gửi lên không hợp lệ.",
+            "detail": str(exc.errors()),
+        },
+    )
+
+
+@app.exception_handler(HTTPException)
+async def http_error_handler(_request: Request, exc: HTTPException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={
+            "ok": False,
+            "code": f"HTTP_{exc.status_code}",
+            "severity": "WARN" if exc.status_code < 500 else "ERR",
+            "error": str(exc.detail),
+            "detail": "",
+        },
+    )
+
+
+@app.exception_handler(Exception)
+async def unhandled_error_handler(_request: Request, exc: Exception):
+    engine.events.log("API", "ERR", f"Unhandled exception: {exc}", code="INTERNAL_ERROR")
+    return JSONResponse(
+        status_code=500,
+        content={
+            "ok": False,
+            "code": "INTERNAL_ERROR",
+            "severity": "ERR",
+            "error": "Đã xảy ra lỗi nội bộ nhưng hệ thống vẫn đang hoạt động.",
+            "detail": str(exc),
+        },
+    )
+
+
+# ------------------------------------------------------------------
+# Core REST APIs
+# ------------------------------------------------------------------
+@app.get("/api/health")
+async def health():
+    warnings = engine.events.get_warnings()
+    return {
+        "ok": True,
+        "status": "degraded" if warnings else "healthy",
+        "warning_count": len(warnings),
+        "timestamp": time.time(),
+    }
+
+
+@app.get("/api/status")
+async def status():
+    return {"ok": True, "data": engine.get_telemetry()}
+
+
+@app.get("/api/models")
+async def list_models():
+    await asyncio.to_thread(engine.registry.refresh)
+    active = engine.get_active_model_info()
+    items = engine.registry.list_models()
+    for it in items:
+        it["active"] = (it["id"] == active["id"])
+    return {"ok": True, "active_model_id": active["id"], "active": active, "models": items}
+
+
+@app.post("/api/models/select")
+async def select_model(req: SelectModelRequest):
+    info = await asyncio.to_thread(
+        engine.select_model,
+        req.model_id,
+        conf_threshold=req.conf_threshold,
+        nms_threshold=req.nms_threshold,
+    )
+    return {"ok": True, "active": info, "message": f"Đã chuyển sang model: {info['name']}"}
+
+
+@app.get("/api/trackers")
+async def list_trackers():
+    active = engine.tracker.get_active_info()
+    return {"ok": True, "active_tracker_id": active["id"], "active": active, "trackers": engine.tracker.get_catalog()}
+
+
+@app.post("/api/trackers/select")
+async def select_tracker(req: SelectTrackerRequest):
+    info = engine.select_tracker(
+        req.tracker_id,
+        max_age=req.max_age,
+        min_hits=req.min_hits,
+        iou_threshold=req.iou_threshold,
+    )
+    return {"ok": True, "active": info, "message": f"Đã chuyển sang tracker: {info['name']}"}
+
+
+@app.get("/api/hardware")
+async def hardware_status():
+    return {
+        "ok": True,
+        "camera": engine.camera.get_status(),
+        "ultrasonic": engine.ultrasonic.get_status(),
+        "gps": engine.gps.get_status(),
+        "system": engine.sys_mon.get_metrics(),
+        "warnings": engine.events.get_warnings(),
+    }
+
+
+@app.post("/api/hardware/reconnect")
+async def hardware_reconnect():
+    result = await asyncio.to_thread(engine.reconnect_hardware)
+    return {"ok": True, "message": "Đã hoàn tất thử kết nối lại phần cứng.", **result}
+
+
+@app.post("/api/hardware/camera/source")
+async def camera_source(req: CameraSourceRequest):
+    try:
+        st = await asyncio.to_thread(engine.camera.set_source, req.mode, req.device_id)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, "camera": st, "warnings": engine.events.get_warnings()}
+
+
+@app.post("/api/hardware/simulate")
+async def hardware_simulate(req: SimulateRequest):
+    try:
+        res = engine.set_scenario(req.scenario, distance_m=req.distance_m)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, **res}
+
+
+@app.post("/api/gps/set_home")
+async def gps_set_home():
+    engine.gps.set_home()
+    data = engine.gps.get_data()
+    engine.config_store.update({"home_lat": data["home_lat"], "home_lng": data["home_lng"]})
+    engine.events.log("GPS", "INFO", f"Đã đặt Tâm An toàn tại {data['home_lat']}, {data['home_lng']}")
+    return {"ok": True, "gps": data}
+
+
+@app.get("/api/warnings")
+async def get_warnings():
+    warnings = engine.events.get_warnings()
+    return {"ok": True, "count": len(warnings), "warnings": warnings}
+
+
+@app.get("/api/logs")
+async def get_logs(
+    source: Optional[str] = Query(None),
+    level: Optional[str] = Query(None),
+    limit: int = Query(120, ge=1, le=400),
+):
+    return {"ok": True, "logs": engine.events.get_logs(source=source, level=level, limit=limit)}
+
+
+@app.delete("/api/logs")
+async def clear_logs():
+    engine.events.clear_logs()
+    return {"ok": True, "message": "Đã xóa nhật ký."}
+
+
+@app.get("/api/alerts")
+async def get_alerts():
+    return {"ok": True, **engine.get_alerts()}
+
+
+@app.post("/api/alerts/ack")
+async def ack_alerts():
+    unacked = engine.acknowledge_alerts()
+    return {"ok": True, "unacked": unacked}
+
+
+@app.get("/api/settings")
+async def get_settings():
+    return {"ok": True, "settings": engine.config_store.get_all()}
+
+
+@app.put("/api/settings")
+async def update_settings(req: SettingsUpdateRequest):
+    patch = req.model_dump(exclude_none=True)
+    updated = engine.update_settings(patch)
+    return {"ok": True, "settings": updated, "message": "Đã lưu & áp dụng cài đặt thành công."}
+
+
+@app.post("/api/settings/reset")
+async def reset_settings():
+    data = engine.config_store.reset()
+    engine.events.log("SYSTEM", "WARN", "Đã khôi phục cài đặt mặc định.")
+    return {"ok": True, "settings": data, "message": "Đã khôi phục cài đặt mặc định."}
+
+
+@app.post("/api/tts")
+async def tts_speak(req: TtsRequest):
+    res = engine.speak_tts(req.text)
+    return res
+
+
+# ------------------------------------------------------------------
+# Video Stream & Snapshot
+# ------------------------------------------------------------------
+@app.get("/api/snapshot")
+async def snapshot():
+    jpg, _fid = engine.get_latest_jpeg()
+    if not jpg:
+        return JSONResponse(
+            status_code=503,
+            content={"ok": False, "code": "NO_FRAME", "error": "Chưa có frame nào từ camera/fallback."},
+        )
+    return Response(content=jpg, media_type="image/jpeg")
+
+
+@app.get("/api/video_feed")
+async def video_feed():
+    async def frame_generator():
+        last_id = -1
+        while True:
+            jpg, fid = engine.get_latest_jpeg()
+            if jpg and fid != last_id:
+                last_id = fid
+                yield (
+                    b"--frame\r\n"
+                    b"Content-Type: image/jpeg\r\n"
+                    + f"Content-Length: {len(jpg)}\r\n\r\n".encode("ascii")
+                    + jpg
+                    + b"\r\n"
+                )
+            await asyncio.sleep(0.05)
+
+    return StreamingResponse(
+        frame_generator(),
+        media_type="multipart/x-mixed-replace; boundary=frame",
+    )
+
+
+# ------------------------------------------------------------------
+# Real-time WebSocket Telemetry
+# ------------------------------------------------------------------
+@app.websocket("/ws/telemetry")
+async def ws_telemetry(ws: WebSocket):
+    await ws.accept()
+    try:
+        while True:
+            payload = engine.get_telemetry()
+            await ws.send_json(payload)
+            await asyncio.sleep(0.30)
+    except WebSocketDisconnect:
+        return
+    except Exception as exc:
+        logger.debug("WebSocket telemetry closed: %s", exc)
+
+
+# ------------------------------------------------------------------
+# Static Frontend Hosting
+# ------------------------------------------------------------------
+if FRONTEND_DIR.exists():
+    app.mount("/static", StaticFiles(directory=str(FRONTEND_DIR)), name="static")
+
+
+@app.get("/")
+async def index():
+    idx = FRONTEND_DIR / "index.html"
+    if idx.exists():
+        return FileResponse(str(idx))
+    legacy = FRONTEND_DIR / "code.html"
+    if legacy.exists():
+        return FileResponse(str(legacy))
+    return JSONResponse({"ok": True, "message": "BlindNav Edge API running. Frontend not found."})

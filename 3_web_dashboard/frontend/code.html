@@ -1,0 +1,1040 @@
+<!doctype html>
+<html lang="vi" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BlindNav Care v5 — Commercial IoT Smart Assist Hub</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
+<style>
+:root,[data-theme="dark"]{
+	--bg:#060a14;
+	--sb-bg:rgba(8,13,26,.86);
+	--tb-bg:rgba(7,11,22,.80);
+	--srf:rgba(13,20,38,.78);
+	--srf-2:rgba(20,31,58,.70);
+	--srf-in:rgba(5,9,18,.84);
+	--bd:rgba(148,163,184,.16);
+	--bd-hi:rgba(34,211,238,.48);
+	--tx:#f8fafc;
+	--tx-2:#cbd5e1;
+	--mt:#8ba0bd;
+	--pri:#22d3ee;
+	--pri-2:#2563eb;
+	--pri-glow:rgba(34,211,238,.28);
+	--ok:#10b981;
+	--wrn:#f59e0b;
+	--dng:#ef4444;
+	--ind:#818cf8;
+	--shd:0 14px 40px rgba(0,0,0,.46),inset 0 1px 0 rgba(255,255,255,.06);
+	--rad:15px;
+	--mono:"JetBrains Mono",ui-monospace,monospace;
+	--sans:"Inter",system-ui,-apple-system,"Segoe UI",sans-serif;
+}
+[data-theme="light"]{
+	--bg:#eef4ff;
+	--sb-bg:rgba(255,255,255,.88);
+	--tb-bg:rgba(255,255,255,.82);
+	--srf:rgba(255,255,255,.86);
+	--srf-2:rgba(241,245,255,.92);
+	--srf-in:rgba(248,250,255,.96);
+	--bd:rgba(15,23,42,.11);
+	--bd-hi:rgba(2,132,199,.42);
+	--tx:#0f172a;
+	--tx-2:#334155;
+	--mt:#64748b;
+	--pri:#0284c7;
+	--pri-2:#2563eb;
+	--pri-glow:rgba(2,132,199,.18);
+	--ok:#059669;
+	--wrn:#d97706;
+	--dng:#dc2626;
+	--ind:#4f46e5;
+	--shd:0 12px 32px rgba(15,23,42,.08),inset 0 1px 0 rgba(255,255,255,.85);
+}
+
+*{box-sizing:border-box}
+html,body{margin:0;min-height:100%;background:var(--bg);color:var(--tx);font-family:var(--sans);font-size:14px;line-height:1.45;-webkit-font-smoothing:antialiased;transition:background .28s,color .28s}
+::-webkit-scrollbar{width:6px;height:6px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:rgba(148,163,184,.28);border-radius:99px}
+
+/* ===== 3D PLEXUS CANVAS BACKGROUND ===== */
+#bg-canvas{position:fixed;inset:0;z-index:0;width:100%;height:100%;pointer-events:none}
+#bg-static{position:fixed;inset:0;z-index:-1;pointer-events:none;background:radial-gradient(circle at 18% 12%,rgba(6,182,212,.10),transparent 42%),radial-gradient(circle at 82% 18%,rgba(99,102,241,.10),transparent 44%),var(--bg)}
+
+.hid{display:none!important}
+
+/* ===== AUTH GATE (LOGIN / REGISTER / FORGOT) ===== */
+#auth-gate{position:fixed;inset:0;z-index:200;display:grid;place-items:center;padding:18px;backdrop-filter:blur(10px);-webkit-backdrop-filter:blur(10px);background:rgba(6,10,20,.56)}
+.auth-card{width:100%;max-width:440px;background:var(--srf);backdrop-filter:blur(22px);border:1px solid var(--bd);border-radius:20px;padding:24px;box-shadow:var(--shd);display:flex;flex-direction:column;gap:14px}
+.auth-hd{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.auth-tabs{display:grid;grid-template-columns:repeat(3,1fr);gap:4px;padding:4px;border-radius:11px;background:var(--srf-in);border:1px solid var(--bd)}
+.atab{border:none;background:transparent;color:var(--mt);padding:7px 8px;border-radius:8px;font-size:12px;font-weight:700;cursor:pointer;font-family:inherit}
+.atab.act{background:linear-gradient(135deg,#0891b2,#2563eb);color:#fff}
+.role-pick{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.role-opt{padding:10px;border-radius:11px;border:1px solid var(--bd);background:var(--srf-in);cursor:pointer;text-align:left;color:var(--tx-2);font-family:inherit;transition:.15s}
+.role-opt strong{display:block;font-size:12.5px;color:var(--tx)}
+.role-opt span{font-size:11px;color:var(--mt)}
+.role-opt.act{border-color:var(--pri);background:rgba(34,211,238,.12);box-shadow:0 0 0 1px var(--pri)}
+.afrm{display:flex;flex-direction:column;gap:10px}
+.afrm label{display:flex;flex-direction:column;gap:4px;font-size:11.5px;font-weight:600;color:var(--mt)}
+.afrm input,.afrm select{padding:9px 11px;border:1px solid var(--bd);border-radius:9px;background:var(--srf-in);color:var(--tx);font-family:inherit;font-size:13px;outline:none}
+.afrm input:focus,.afrm select:focus{border-color:var(--pri)}
+.auth-msg{font-size:12px;padding:8px 10px;border-radius:9px;background:rgba(16,185,129,.14);color:#10b981;border:1px solid rgba(16,185,129,.35)}
+.auth-msg.err{background:rgba(239,68,68,.14);color:#ef4444;border-color:rgba(239,68,68,.35)}
+.auth-div{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--mt)}
+.auth-div::before,.auth-div::after{content:"";flex:1;height:1px;background:var(--bd)}
+
+/* ===== SHELL ===== */
+.shell{position:relative;z-index:1;display:flex;min-height:100vh}
+.sb{position:sticky;top:0;height:100vh;width:262px;flex-shrink:0;display:flex;flex-direction:column;gap:12px;padding:15px 12px;background:var(--sb-bg);backdrop-filter:blur(18px);-webkit-backdrop-filter:blur(18px);border-right:1px solid var(--bd);overflow-y:auto;transition:transform .25s ease}
+.brd{display:flex;align-items:center;gap:10px;padding:4px 6px}
+.lgo{width:38px;height:38px;border-radius:11px;background:linear-gradient(135deg,#06b6d4,#2563eb 60%,#6366f1);color:#fff;display:grid;place-items:center;box-shadow:0 0 22px var(--pri-glow);flex-shrink:0}
+.ttl{font-weight:800;font-size:15px;letter-spacing:-.02em;display:flex;align-items:center;gap:6px}
+.ver{font-size:9.5px;font-weight:700;padding:2px 6px;border-radius:6px;background:rgba(34,211,238,.16);color:var(--pri);border:1px solid rgba(34,211,238,.3)}
+.sub{font-size:11px;color:var(--mt)}
+
+.nav{display:flex;flex-direction:column;gap:3px}
+.nav-lbl{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.09em;color:var(--mt);padding:9px 10px 3px}
+.tab{display:flex;align-items:center;gap:10px;width:100%;border:1px solid transparent;background:transparent;color:var(--tx-2);padding:8.5px 11px;border-radius:10px;cursor:pointer;font-weight:600;font-size:12.8px;font-family:inherit;text-align:left;transition:.16s}
+.tab svg{width:17px;height:17px;opacity:.85;flex-shrink:0}
+.tab:hover{background:var(--srf-2);color:var(--tx)}
+.tab.act{color:#fff;background:linear-gradient(135deg,#0891b2,#2563eb);border-color:rgba(125,211,252,.38);box-shadow:0 6px 18px var(--pri-glow)}
+.tab .bdg{margin-left:auto;font-size:10px;font-family:var(--mono);font-weight:700;padding:1px 7px;border-radius:99px;background:rgba(255,255,255,.16);color:var(--tx)}
+.tab .bdg.dng{background:#ef4444;color:#fff}
+.tab .bdg.wrn{background:#f59e0b;color:#0f172a}
+.tab.act .bdg{background:rgba(255,255,255,.22);color:#fff}
+
+.sb-foot{margin-top:auto;display:flex;flex-direction:column;gap:8px}
+.sb-card{padding:10px 11px;border-radius:12px;background:var(--srf-2);border:1px solid var(--bd);display:flex;flex-direction:column;gap:5px;font-size:11.5px}
+.sb-row{display:flex;align-items:center;justify-content:space-between;gap:6px}
+.sb-mono{font-family:var(--mono);font-size:11px;color:var(--mt)}
+
+/* ===== HEADER ===== */
+.main{flex:1;min-width:0;display:flex;flex-direction:column}
+.hdr{position:sticky;top:0;z-index:40;display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px 20px;background:var(--tb-bg);backdrop-filter:blur(16px);border-bottom:1px solid var(--bd);flex-wrap:wrap}
+.hdr-l{display:flex;align-items:center;gap:10px}
+.m-tog{display:none;border:1px solid var(--bd);background:var(--srf);color:var(--tx);width:36px;height:36px;border-radius:9px;cursor:pointer;place-items:center}
+.pg-h{font-weight:800;font-size:16px;letter-spacing:-.02em}
+.sts{display:flex;align-items:center;gap:7px;flex-wrap:wrap;font-family:var(--mono);font-size:11.5px}
+.pil{display:inline-flex;align-items:center;gap:6px;padding:5px 10px;border-radius:999px;font-size:11.5px;font-weight:700;font-family:var(--sans);border:1px solid var(--bd);background:var(--srf-2);color:var(--tx-2)}
+.pil::before{content:"";width:7px;height:7px;border-radius:50%;background:currentColor;box-shadow:0 0 8px currentColor}
+.pil.ok{background:rgba(16,185,129,.14);color:#10b981;border-color:rgba(16,185,129,.35)}
+.pil.wrn{background:rgba(245,158,11,.15);color:#f59e0b;border-color:rgba(245,158,11,.35)}
+.pil.emg{background:rgba(239,68,68,.18);color:#ef4444;border-color:rgba(239,68,68,.45);animation:pls 1s infinite alternate}
+.met{padding:5px 9px;border-radius:8px;background:var(--srf);border:1px solid var(--bd);color:var(--mt)}
+.met strong{color:var(--tx)}
+
+.pill-btn{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--bd);background:var(--srf);color:var(--tx-2);padding:5.5px 10px;border-radius:999px;cursor:pointer;font-size:11.5px;font-weight:600;font-family:inherit;transition:.15s}
+.pill-btn:hover{border-color:var(--bd-hi);color:var(--tx)}
+.pill-btn.on{border-color:rgba(34,211,238,.45);color:var(--pri)}
+.pill-dot{width:7px;height:7px;border-radius:50%;background:var(--pri);box-shadow:0 0 8px var(--pri)}
+.pill-btn:not(.on) .pill-dot{background:#64748b;box-shadow:none}
+
+.alr{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:10px 20px;background:linear-gradient(90deg,#b91c1c,#ef4444,#b91c1c);color:#fff;font-weight:700;font-size:13px;animation:pls 1s infinite alternate}
+@keyframes pls{from{opacity:.88}to{opacity:1}}
+
+/* ===== LAYOUT ===== */
+.wrp{padding:18px 20px 38px;max-width:1480px;width:100%}
+.pg{display:none}
+.pg.act{display:block;animation:fadeUp .22s ease}
+@keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
+
+.kpi-top{display:grid;grid-template-columns:repeat(4,1fr);gap:13px;margin-bottom:16px}
+.k-box{background:var(--srf);backdrop-filter:blur(14px);border:1px solid var(--bd);border-radius:var(--rad);padding:13px 15px;box-shadow:var(--shd);display:flex;align-items:center;justify-content:space-between;gap:10px}
+.k-lbl{font-size:11.5px;color:var(--mt);font-weight:600;margin-bottom:2px}
+.k-val{font-size:20px;font-weight:800;font-family:var(--mono);letter-spacing:-.02em}
+.k-ico{width:38px;height:38px;border-radius:11px;display:grid;place-items:center;background:rgba(34,211,238,.13);color:var(--pri);border:1px solid rgba(34,211,238,.25);flex-shrink:0}
+.k-ico svg{width:18px;height:18px}
+
+.grd_l{display:grid;grid-template-columns:1.38fr .92fr;gap:16px;align-items:start}
+.grd_m{display:grid;grid-template-columns:1.45fr .75fr;gap:16px;align-items:start}
+.grd_2{display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start}
+.col_m,.col_s{display:flex;flex-direction:column;gap:16px}
+
+.crd{background:var(--srf);backdrop-filter:blur(16px);border:1px solid var(--bd);border-radius:var(--rad);padding:16px;box-shadow:var(--shd)}
+.c_hd{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:12px;flex-wrap:wrap}
+.c_tt{font-weight:700;font-size:14px;display:inline-flex;align-items:center;gap:8px}
+.c_ac{display:flex;align-items:center;gap:7px;flex-wrap:wrap}
+.mb{margin-bottom:12px}
+
+.tag{display:inline-flex;align-items:center;gap:4px;padding:3px 9px;border-radius:999px;background:var(--srf-2);border:1px solid var(--bd);color:var(--tx-2);font-size:11px;font-weight:600;font-family:var(--mono)}
+.tag.ok{background:rgba(16,185,129,.14);color:#10b981;border-color:rgba(16,185,129,.32)}
+.tag.wrn{background:rgba(245,158,11,.14);color:#f59e0b;border-color:rgba(245,158,11,.32)}
+.tag.dng{background:rgba(239,68,68,.16);color:#ef4444;border-color:rgba(239,68,68,.38)}
+.tag.inf{background:rgba(34,211,238,.14);color:var(--pri);border-color:rgba(34,211,238,.32)}
+
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;border:1px solid var(--bd);background:var(--srf-2);color:var(--tx);padding:7px 12px;border-radius:9px;cursor:pointer;font-weight:600;font-size:12.5px;font-family:inherit;transition:.15s}
+.btn:hover{border-color:var(--bd-hi);transform:translateY(-1px)}
+.btn:disabled{opacity:.42;cursor:not-allowed;transform:none}
+.btn.pri{background:linear-gradient(135deg,#0891b2,#2563eb);color:#fff;border-color:rgba(125,211,252,.42);box-shadow:0 6px 16px var(--pri-glow)}
+.btn.ok{background:rgba(16,185,129,.16);color:#10b981;border-color:rgba(16,185,129,.35)}
+.btn.dng{background:rgba(239,68,68,.14);color:#ef4444;border-color:rgba(239,68,68,.32)}
+.btn.wrn{background:rgba(245,158,11,.14);color:#f59e0b;border-color:rgba(245,158,11,.32)}
+.btn.sm{padding:5px 10px;font-size:11.5px;border-radius:8px}
+.btn.xs{padding:4px 9px;font-size:11.5px;border-radius:7px}
+
+.subtabs{display:inline-flex;gap:5px;padding:5px;border-radius:12px;background:var(--srf-in);border:1px solid var(--bd);margin-bottom:14px;flex-wrap:wrap}
+.stab{border:1px solid transparent;background:transparent;color:var(--mt);padding:7px 13px;border-radius:8px;cursor:pointer;font-size:12.5px;font-weight:600;font-family:inherit}
+.stab.act{background:linear-gradient(135deg,#0891b2,#2563eb);color:#fff;box-shadow:0 4px 12px var(--pri-glow)}
+
+/* Camera & PTT */
+.v_box{position:relative;border-radius:12px;overflow:hidden;background:radial-gradient(circle at 50% 45%,#0f1d3a 0%,#040711 100%);aspect-ratio:16/10;display:grid;place-items:center;border:1px solid var(--bd)}
+.v_ph{display:flex;flex-direction:column;align-items:center;gap:7px;color:#94a3b8;text-align:center;padding:24px}
+.v_ov{position:absolute;top:14px;left:14px;display:flex;align-items:center;gap:7px;padding:4px 10px;border-radius:999px;background:rgba(4,7,17,.78);border:1px solid rgba(255,255,255,.14);color:#fff;font-size:11px;font-weight:700}
+.dot{width:8px;height:8px;border-radius:50%;background:#10b981;box-shadow:0 0 10px #10b981}
+.v_emg{position:absolute;bottom:16px;left:50%;transform:translateX(-50%);padding:7px 16px;border-radius:999px;background:rgba(220,38,38,.94);color:#fff;font-weight:800;font-size:12.5px}
+.scn_b{display:flex;align-items:center;gap:7px;flex-wrap:wrap;margin-top:11px;padding-top:11px;border-top:1px solid var(--bd)}
+.lbl{font-size:11.5px;color:var(--mt);font-weight:600}
+
+.ptt_r{display:grid;grid-template-columns:185px 1fr;gap:14px}
+.ptt_b{user-select:none;min-height:130px;border:1px solid rgba(125,211,252,.45);border-radius:13px;background:linear-gradient(145deg,#0891b2,#2563eb 65%,#4f46e5);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:6px;cursor:pointer;padding:12px;box-shadow:0 8px 24px var(--pri-glow)}
+.ptt_b.on{background:linear-gradient(145deg,#ef4444,#b91c1c);box-shadow:0 0 0 6px rgba(239,68,68,.22)}
+.ptt_b.sm_p{width:100%;min-height:62px;flex-direction:row;gap:10px}
+.ptt_i{width:40px;height:40px;border-radius:50%;background:rgba(255,255,255,.2);display:grid;place-items:center}
+.ptt_i svg{width:20px;height:20px}
+.ptt_t{font-weight:800;font-size:12px;text-align:center}
+.ptt_m{display:flex;flex-direction:column;justify-content:space-between;gap:9px}
+.vu{display:grid;grid-template-columns:repeat(12,1fr);gap:4px;height:26px;align-items:end;padding:4px 7px;border-radius:9px;background:var(--srf-in);border:1px solid var(--bd)}
+.vu span{display:block;height:20%;border-radius:3px;background:rgba(148,163,184,.25)}
+.vu span.on{background:linear-gradient(180deg,#22d3ee,#3b82f6)}
+.vu span.pk{background:linear-gradient(180deg,#fb7185,#ef4444)}
+.tts_r{display:flex;gap:8px}
+.tts_r input{flex:1;min-width:0;padding:8px 11px;border:1px solid var(--bd);border-radius:9px;font-size:12.5px;font-family:inherit;background:var(--srf-in);color:var(--tx);outline:none}
+.chp_r{display:flex;flex-wrap:wrap;gap:6px}
+.chp{border:1px solid var(--bd);background:var(--srf-2);color:var(--tx-2);padding:4px 10px;border-radius:999px;font-size:11px;cursor:pointer;font-family:inherit}
+
+/* IMU, Ultrasonic, Pairing Code, Lists */
+.big{font-size:28px;font-weight:800;font-family:var(--mono)}
+.mut{font-size:12px;color:var(--mt)}
+.bar_w{margin:8px 0 4px}
+.bar_t{position:relative;height:11px;border-radius:999px;background:rgba(148,163,184,.18);overflow:hidden;border:1px solid var(--bd)}
+.bar_f{height:100%;width:50%;background:var(--ok);border-radius:999px;transition:width .18s}
+.bar_m{position:absolute;top:-2px;bottom:-2px;width:2px;background:#fff;left:25%}
+.bar_l{display:flex;justify-content:space-between;font-size:10.5px;color:var(--mt);margin-top:4px;font-family:var(--mono)}
+
+.imu-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin-top:8px}
+.imu-box{padding:9px;border-radius:10px;background:var(--srf-in);border:1px solid var(--bd);text-align:center}
+.imu-box span{display:block;font-size:10.5px;color:var(--mt)}
+.imu-box strong{font-family:var(--mono);font-size:15px}
+
+.pair-code{font-family:var(--mono);font-size:20px;font-weight:800;letter-spacing:.14em;padding:10px 14px;border-radius:11px;background:var(--srf-in);border:1px dashed var(--pri);color:var(--pri);text-align:center}
+.qr-box{width:118px;height:118px;border-radius:12px;background:#fff;padding:8px;display:grid;place-items:center;margin:0 auto;box-shadow:0 6px 20px rgba(0,0,0,.3)}
+
+.obs_l{display:flex;flex-direction:column;gap:7px;max-height:190px;overflow-y:auto}
+.obs_i{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 11px;border-radius:9px;background:var(--srf-in);border:1px solid var(--bd);font-size:12px}
+.obs_i.emg{background:rgba(239,68,68,.12);border-color:rgba(239,68,68,.38);color:#fca5a5}
+
+.tbl_w{overflow-x:auto}
+table.tbl{width:100%;border-collapse:collapse;font-size:12.5px}
+.tbl th,.tbl td{padding:9px 11px;text-align:left;border-bottom:1px solid var(--bd)}
+.tbl th{font-size:10.5px;text-transform:uppercase;letter-spacing:.05em;color:var(--mt);font-weight:700}
+
+.alr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(290px,1fr));gap:14px}
+.alr-card{border-radius:13px;background:var(--srf-in);border:1px solid var(--bd);overflow:hidden}
+.alr-thumb{position:relative;height:142px;background:#050b16;display:grid;place-items:center;border-bottom:1px solid var(--bd)}
+.alr-bbox{position:absolute;border:2px solid #ef4444;border-radius:4px}
+.alr-bbox span{position:absolute;top:-19px;left:-2px;background:#ef4444;color:#fff;font-size:10px;font-weight:700;font-family:var(--mono);padding:1px 6px;border-radius:3px 3px 0 0;white-space:nowrap}
+.alr-bbox.wrn{border-color:#f59e0b}.alr-bbox.wrn span{background:#f59e0b;color:#0f172a}
+.alr-body{padding:12px;display:flex;flex-direction:column;gap:5px}
+.alr-top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+
+.gal-hr{margin-bottom:16px}
+.gal-hr-hd{font-weight:700;font-size:13px;margin-bottom:8px;color:var(--pri);font-family:var(--mono)}
+.gal-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(185px,1fr));gap:11px}
+.gal-item{border-radius:11px;overflow:hidden;background:var(--srf-in);border:1px solid var(--bd)}
+.gal-img{height:105px;display:grid;place-items:center;background:linear-gradient(135deg,#0f172a,#1e293b);color:#94a3b8;font-family:var(--mono);font-size:11px}
+.gal-cap{padding:7px 9px;font-size:11px;display:flex;justify-content:space-between;align-items:center}
+
+.term{background:#030712;border:1px solid var(--bd);border-radius:12px;padding:12px 14px;font-family:var(--mono);font-size:12px;line-height:1.6;height:420px;overflow-y:auto;color:#cbd5e1}
+.term-ln{display:flex;gap:10px;padding:2px 0;border-bottom:1px dashed rgba(148,163,184,.08)}
+.term-ts{color:#64748b;flex-shrink:0}
+.term-src{color:#22d3ee;font-weight:700;min-width:86px;flex-shrink:0}
+.term-lv{min-width:52px;font-weight:700;flex-shrink:0}
+.term-lv.INFO{color:#10b981}.term-lv.WARN{color:#f59e0b}.term-lv.ERR{color:#ef4444}.term-lv.SYS{color:#818cf8}
+
+.ota-bar{height:12px;border-radius:999px;background:rgba(148,163,184,.18);overflow:hidden;border:1px solid var(--bd);margin:10px 0}
+.ota-fill{height:100%;width:0%;background:linear-gradient(90deg,#06b6d4,#3b82f6,#10b981);transition:width .25s ease}
+.ota-steps{display:grid;grid-template-columns:repeat(4,1fr);gap:8px;margin-top:10px}
+.ota-st{padding:8px 10px;border-radius:9px;background:var(--srf-in);border:1px solid var(--bd);font-size:11.5px;text-align:center;color:var(--mt)}
+.ota-st.done{border-color:rgba(16,185,129,.4);color:#10b981;background:rgba(16,185,129,.10)}
+.ota-st.act{border-color:var(--pri);color:var(--pri);background:rgba(34,211,238,.12);font-weight:700}
+
+.rad_w{display:grid;place-items:center;background:#040711;border-radius:12px;overflow:hidden;margin-bottom:8px;border:1px solid var(--bd)}
+.rad_w canvas{width:100%;height:auto;display:block}
+.m_box{position:relative;height:520px;border-radius:12px;overflow:hidden;border:1px solid var(--bd);background:#040711}
+#m_osm,#m_cvs{width:100%;height:100%;display:block}
+.m_ov{position:absolute;bottom:14px;left:14px;z-index:450;padding:7px 13px;border-radius:999px;background:rgba(4,7,17,.84);border:1px solid rgba(255,255,255,.15);color:#fff;font-size:12px;font-weight:700}
+.kpi_g{display:grid;grid-template-columns:1fr 1fr;gap:8px}
+.kpi{padding:10px 12px;border-radius:11px;background:var(--srf-in);border:1px solid var(--bd);display:flex;flex-direction:column;gap:2px}
+.kpi span{font-size:11px;color:var(--mt)}
+.kpi strong{font-size:13.5px;font-family:var(--mono)}
+
+.cfg_top{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
+.h2{margin:0;font-size:19px;font-weight:800}
+.tst{padding:10px 14px;border-radius:10px;margin-bottom:14px;font-weight:600;background:rgba(16,185,129,.14);color:#10b981;border:1px solid rgba(16,185,129,.35)}
+.cfg_g{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.span2{grid-column:1/-1}
+.frm_g{display:grid;grid-template-columns:1fr 1fr;gap:11px}
+.frm_g.cols3{grid-template-columns:repeat(3,1fr)}
+.frm_g label{display:flex;flex-direction:column;gap:5px;font-size:11.5px;font-weight:600;color:var(--mt)}
+.frm_g input[type="text"],.frm_g input[type="password"],.frm_g input[type="email"],.frm_g input[type="number"],.frm_g select{padding:8px 10px;border:1px solid var(--bd);border-radius:9px;font-size:12.5px;font-family:inherit;color:var(--tx);background:var(--srf-in);outline:none}
+.frm_g label.chk{flex-direction:row;align-items:center;gap:9px;padding-top:14px;color:var(--tx);cursor:pointer;font-size:12.5px}
+.frm_g input[type="checkbox"]{appearance:none;width:36px;height:20px;border-radius:999px;background:rgba(148,163,184,.3);position:relative;cursor:pointer;transition:.18s;flex-shrink:0;border:1px solid var(--bd)}
+.frm_g input[type="checkbox"]::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:.18s}
+.frm_g input[type="checkbox"]:checked{background:var(--pri-2)}
+.frm_g input[type="checkbox"]:checked::after{transform:translateX(16px)}
+
+@media(max-width:1120px){
+	.kpi-top{grid-template-columns:1fr 1fr}
+	.grd_l,.grd_m,.grd_2,.cfg_g,.frm_g.cols3,.ota-steps{grid-template-columns:1fr 1fr}
+}
+@media(max-width:860px){
+	.sb{position:fixed;left:0;z-index:80;transform:translateX(-100%)}
+	.sb.open{transform:translateX(0)}
+	.m-tog{display:grid}
+	.grd_l,.grd_m,.grd_2,.cfg_g,.frm_g.cols3{grid-template-columns:1fr}
+}
+@media(max-width:600px){
+	.kpi-top,.ptt_r,.frm_g,.ota-steps,.imu-grid{grid-template-columns:1fr}
+	.wrp{padding:14px}
+}
+</style>
+</head>
+<body>
+<canvas id="bg-canvas"></canvas>
+<div id="bg-static"></div>
+
+<!-- ===== AUTH GATE ===== -->
+<div id="auth-gate">
+	<div class="auth-card">
+		<div class="auth-hd">
+			<div style="display:flex;align-items:center;gap:10px">
+				<div class="lgo"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></div>
+				<div><div class="ttl">BlindNav Care <span class="ver">v5.0</span></div><div class="sub">Hệ thống hỗ trợ &amp; giám sát Pi 4</div></div>
+			</div>
+			<button class="pill-btn on" id="a_bg_btn" type="button"><span class="pill-dot"></span>3D</button>
+		</div>
+
+		<div class="auth-tabs">
+			<button class="atab act" data-atab="login">Đăng nhập</button>
+			<button class="atab" data-atab="reg">Đăng ký</button>
+			<button class="atab" data-atab="forgot">Quên mật khẩu</button>
+		</div>
+
+		<div id="auth-msg" class="auth-msg hid"></div>
+
+		<!-- Login -->
+		<form class="afrm" id="af_login">
+			<label>Email hoặc Số điện thoại<input type="text" id="lg_usr" value="owner@blindnav.vn" required></label>
+			<label>Mật khẩu<input type="password" id="lg_pwd" value="123456" required></label>
+			<div class="role-pick" id="lg_role">
+				<button type="button" class="role-opt act" data-role="owner"><strong>Người dùng thiết bị</strong><span>Chủ sở hữu Pi 4</span></button>
+				<button type="button" class="role-opt" data-role="caregiver"><strong>Người thân / Giám hộ</strong><span>Theo dõi &amp; SOS</span></button>
+			</div>
+			<button class="btn pri" type="submit" style="padding:10px">Đăng nhập vào Hub</button>
+			<div class="auth-div">hoặc</div>
+			<button class="btn" type="button" id="b_demo_in">Vào xem nhanh (Chế độ Demo)</button>
+		</form>
+
+		<!-- Register -->
+		<form class="afrm hid" id="af_reg">
+			<div class="role-pick" id="rg_role">
+				<button type="button" class="role-opt act" data-role="owner"><strong>Tài khoản Người dùng</strong><span>Ghép nối hộp đeo Pi 4</span></button>
+				<button type="button" class="role-opt" data-role="caregiver"><strong>Tài khoản Người thân</strong><span>Nhập mã mời để theo dõi</span></button>
+			</div>
+			<label>Họ và tên<input type="text" id="rg_name" placeholder="Nguyễn Văn A" required></label>
+			<label>Email / SĐT<input type="text" id="rg_mail" placeholder="ten@email.com" required></label>
+			<label>Mật khẩu<input type="password" id="rg_pwd" placeholder="Tối thiểu 6 ký tự" required></label>
+			<label id="rg_code_lbl" class="hid">Mã mời liên kết từ người dùng (tùy chọn)<input type="text" id="rg_code" placeholder="VD: BNV-8492-XK"></label>
+			<button class="btn pri" type="submit" style="padding:10px">Tạo tài khoản</button>
+		</form>
+
+		<!-- Forgot -->
+		<form class="afrm hid" id="af_forgot">
+			<label>Email đã đăng ký<input type="email" id="fg_mail" placeholder="owner@blindnav.vn" required></label>
+			<label id="fg_otp_lbl" class="hid">Mã xác nhận OTP (6 số)<input type="text" id="fg_otp" placeholder="123456"></label>
+			<label id="fg_new_lbl" class="hid">Mật khẩu mới<input type="password" id="fg_new" placeholder="Nhập mật khẩu mới"></label>
+			<button class="btn pri" type="submit" id="fg_btn" style="padding:10px">Gửi mã OTP khôi phục</button>
+		</form>
+	</div>
+</div>
+
+<!-- ===== MAIN APP SHELL ===== -->
+<div class="shell hid" id="app-shell">
+	<aside class="sb" id="sidebar">
+		<div class="brd">
+			<div class="lgo"><svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7Z"/><circle cx="12" cy="12" r="3"/></svg></div>
+			<div>
+				<div class="ttl">BlindNav <span class="ver">v5.0</span></div>
+				<div class="sub">Pi 4 Commercial Hub</div>
+			</div>
+		</div>
+
+		<nav class="nav">
+			<div class="nav-lbl">Giám sát trực tiếp</div>
+			<button class="tab act" data-tab="live"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>Tổng quan &amp; Camera</button>
+			<button class="tab" data-tab="map"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-5.6-7-11a7 7 0 1 1 14 0c0 5.4-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg>Bản đồ GPS</button>
+			<button class="tab" data-tab="alr"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4M12 17h.01"/></svg>Cảnh báo khẩn cấp<span class="bdg dng" id="bdg_alr">3</span></button>
+
+			<div class="nav-lbl">Kết nối &amp; Tài khoản</div>
+			<button class="tab" data-tab="dev"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>Thiết bị &amp; Người thân</button>
+
+			<div class="nav-lbl">Dữ liệu &amp; Lịch sử</div>
+			<button class="tab" data-tab="his"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/><path d="M12 7v5l3 2"/></svg>Lịch sử hoạt động</button>
+			<button class="tab" data-tab="log"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>Nhật ký hệ thống (Log)</button>
+
+			<div class="nav-lbl">Quản trị thiết bị</div>
+			<button class="tab" data-tab="ota"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>Cập nhật OTA<span class="bdg wrn" id="bdg_ota">MỚI</span></button>
+			<button class="tab" data-tab="cfg"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>Cài đặt</button>
+		</nav>
+
+		<div class="sb-foot">
+			<div class="sb-card">
+				<div class="sb-row"><strong id="sb_usr">owner@blindnav.vn</strong><span class="tag inf" id="sb_role" style="font-size:9.5px">OWNER</span></div>
+				<div class="sb-mono">Thiết bị: <strong style="color:var(--tx)">BlindNav-Pi4-01</strong></div>
+				<div class="sb-mono">Firmware: <strong id="sb_fw" style="color:var(--tx)">v2.3.1</strong></div>
+				<button class="btn sm dng" id="b_logout" style="margin-top:4px;width:100%">Đăng xuất</button>
+			</div>
+		</div>
+	</aside>
+
+	<div class="main">
+		<header class="hdr">
+			<div class="hdr-l">
+				<button class="m-tog" id="b_menu" aria-label="Mở menu"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg></button>
+				<div class="pg-h" id="pg_ttl">Tổng quan &amp; Camera</div>
+			</div>
+			<div class="sts">
+				<span class="pil ok" id="b_con">Đang mô phỏng</span>
+				<span class="met">US <strong id="h_us">--</strong></span>
+				<span class="met">PIN <strong id="h_bat">--</strong></span>
+				<span class="met">CPU <strong id="h_tmp">--</strong></span>
+				<button class="pill-btn on" id="b_bg" type="button"><span class="pill-dot"></span><span id="t_bg">Nền 3D</span></button>
+				<button class="pill-btn" id="b_thm" type="button"><span id="t_thm">Chế độ Sáng</span></button>
+			</div>
+		</header>
+
+		<div class="alr hid" id="b_emg">
+			<span id="t_emg">CẢNH BÁO KHẨN CẤP</span>
+			<button class="btn sm" id="b_qst" style="background:#fff;color:#b91c1c;border:none">Mở đàm thoại</button>
+		</div>
+
+		<main class="wrp">
+			<!-- TAB 1: LIVE OVERVIEW -->
+			<section class="pg act" id="p_live">
+				<div class="kpi-top">
+					<div class="k-box"><div><div class="k-lbl">Khoảng cách siêu âm</div><div class="k-val" id="kp_us">2.35 m</div></div><div class="k-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12a10 10 0 0 1 20 0"/><path d="M5 12a7 7 0 0 1 14 0"/><circle cx="12" cy="12" r="1.5"/></svg></div></div>
+					<div class="k-box"><div><div class="k-lbl">Dung lượng Pin</div><div class="k-val" id="k_bat">82%</div></div><div class="k-ico" style="color:#10b981;background:rgba(16,185,129,.14);border-color:rgba(16,185,129,.25)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="2" y="7" width="18" height="10" rx="2"/><path d="M22 11v2"/></svg></div></div>
+					<div class="k-box"><div><div class="k-lbl">Nhiệt độ Pi 4 CPU</div><div class="k-val" id="k_tmp">54.3°C</div></div><div class="k-ico" style="color:#f59e0b;background:rgba(245,158,11,.14);border-color:rgba(245,158,11,.25)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0Z"/></svg></div></div>
+					<div class="k-box"><div><div class="k-lbl">Tốc độ / Vệ tinh</div><div class="k-val" id="k_spd" style="font-size:17px">0.90 m/s · 9</div></div><div class="k-ico" style="color:#818cf8;background:rgba(129,140,248,.14);border-color:rgba(129,140,248,.25)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-5.6-7-11a7 7 0 1 1 14 0c0 5.4-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg></div></div>
+				</div>
+
+				<div class="grd_l">
+					<div class="col_m">
+						<div class="crd">
+							<div class="c_hd">
+								<div class="c_tt">Camera Trực tuyến</div>
+								<div class="c_ac">
+									<span class="tag" id="c_mdl">YOLOV8N 320</span>
+									<span class="tag ok" id="c_fps">14.8 FPS</span>
+									<button class="btn sm" id="b_snp">Chụp ảnh</button>
+									<button class="btn sm" id="b_ful">Toàn màn hình</button>
+								</div>
+							</div>
+							<div class="v_box" id="v_wrp">
+								<div class="v_ph">
+									<svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="#22d3ee" stroke-width="1.6"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
+									<strong>Khung Camera AI (Preview Offline)</strong>
+									<span>Khi nối FastAPI (/api/video_feed), luồng hình và khung bounding box sẽ hiển thị trực tiếp tại đây.</span>
+								</div>
+								<div class="v_ov"><span class="dot"></span><span>MÔ PHỎNG</span></div>
+								<div class="v_emg hid" id="v_alr">VẬT CẢN QUÁ GẦN</div>
+							</div>
+							<div class="scn_b">
+								<span class="lbl">Kịch bản test nhanh:</span>
+								<button class="btn xs" data-scn="normal">Bình thường</button>
+								<button class="btn xs dng" data-scn="emergency">Vật cản 0.62m</button>
+								<button class="btn xs wrn" data-scn="invisible">Kính / Vô hình</button>
+								<button class="btn xs wrn" data-scn="geofence">Ra khỏi vùng an toàn</button>
+								<button class="btn xs dng" data-scn="fall">Cảnh báo té ngã (IMU)</button>
+							</div>
+						</div>
+
+						<div class="crd">
+							<div class="c_hd"><div class="c_tt">Đàm thoại &amp; Loa thiết bị</div><span class="tag ok" id="p_st">Sẵn sàng</span></div>
+							<div class="ptt_r">
+								<button class="ptt_b" id="btn_ptt" type="button">
+									<span class="ptt_i"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M12 2a3 3 0 0 0-3 3v7a3 3 0 0 0 6 0V5a3 3 0 0 0-3-3Z"/><path d="M19 10v2a7 7 0 0 1-14 0v-2"/></svg></span>
+									<span class="ptt_t" id="p_lbl">NHẤN &amp; GIỮ ĐỂ NÓI</span>
+									<span class="mut" style="color:rgba(255,255,255,.8);font-size:11px">Hoặc giữ phím Space</span>
+								</button>
+								<div class="ptt_m">
+									<div class="vu" id="v_vu"></div>
+									<div class="sb-row"><span class="sb-mono">Thời lượng: <strong id="p_dur" style="color:var(--tx)">00:00.0</strong></span><button class="btn sm" disabled>Nghe lại</button></div>
+									<div class="tts_r"><input type="text" id="i_tts" placeholder="Nhập lời nhắc phát ra loa (VD: Dừng lại có xe máy)"><button class="btn pri" id="b_tts">Phát TTS</button></div>
+									<div class="chp_r">
+										<button class="chp" data-tts="Dừng lại chờ một chút">Dừng lại chờ chút</button>
+										<button class="chp" data-tts="Phía trước có bậc thang">Có bậc thang</button>
+										<button class="chp" data-tts="Nép sang phải">Nép sang phải</button>
+									</div>
+								</div>
+							</div>
+						</div>
+					</div>
+
+					<div class="col_s">
+						<div class="crd">
+							<div class="c_hd"><div class="c_tt">Cảm biến Siêu âm</div><span class="tag ok" id="u_tag">An toàn</span></div>
+							<div class="big" id="u_dst">2.35 m</div>
+							<div class="mut">Chùm sóng 30° · Ngưỡng khẩn <span id="u_thr">1.0m</span></div>
+							<div class="bar_w"><div class="bar_t"><div class="bar_f" id="u_bar"></div><div class="bar_m" id="u_mrk"></div></div><div class="bar_l"><span>0m</span><span>1m</span><span>2m</span><span>3m</span><span>4m</span></div></div>
+						</div>
+						<div class="crd">
+							<div class="c_hd"><div class="c_tt">Tư thế &amp; Cân bằng (IMU)</div><span class="tag ok" id="imu_st">Ổn định</span></div>
+							<div class="imu-grid">
+								<div class="imu-box"><span>Pitch (Gật)</span><strong id="imu_p">+2.4°</strong></div>
+								<div class="imu-box"><span>Roll (Nghiêng)</span><strong id="imu_r">-1.1°</strong></div>
+								<div class="imu-box"><span>Yaw (Hướng)</span><strong id="imu_y">35°</strong></div>
+							</div>
+						</div>
+						<div class="crd">
+							<div class="c_hd"><div class="c_tt">Vật cản đang nhận diện</div><span class="tag" id="o_cnt">0</span></div>
+							<div class="obs_l" id="l_obs"></div>
+						</div>
+						<div class="crd">
+							<div class="c_hd"><div class="c_tt">Radar cục bộ</div><button class="btn sm" id="b_gom">Bản đồ lớn</button></div>
+							<div class="rad_w"><canvas id="c_min" width="360" height="175"></canvas></div>
+							<div class="mut" id="m_crd" style="font-family:var(--mono);font-size:11px">GPS: --, --</div>
+						</div>
+					</div>
+				</div>
+			</section>
+
+			<!-- TAB 2: MAP -->
+			<section class="pg" id="p_map">
+				<div class="grd_m">
+					<div class="crd">
+						<div class="c_hd">
+							<div class="c_tt">Bản đồ thời gian thực</div>
+							<div class="c_ac">
+								<button class="btn sm pri" id="b_loc">Khóa tâm: BẬT</button>
+								<button class="btn sm" id="b_mmd">Chế độ: Đường phố</button>
+								<button class="btn sm" id="b_hom">Đặt làm Tâm An toàn</button>
+							</div>
+						</div>
+						<div class="m_box">
+							<div id="m_osm"></div>
+							<canvas id="m_cvs" class="hid"></canvas>
+							<div class="m_ov"><span id="m_gfs">Trong vùng an toàn</span></div>
+						</div>
+					</div>
+					<div class="col_s">
+						<div class="crd">
+							<div class="c_hd"><div class="c_tt">Tọa độ GPS</div><span class="tag ok" id="g_tag">GPS OK</span></div>
+							<div class="kpi_g">
+								<div class="kpi"><span>Vĩ độ</span><strong id="g_lat">--</strong></div>
+								<div class="kpi"><span>Kinh độ</span><strong id="g_lng">--</strong></div>
+								<div class="kpi"><span>Hướng nhìn</span><strong id="g_hdg">--°</strong></div>
+								<div class="kpi"><span>Tốc độ</span><strong id="g_spd">-- km/h</strong></div>
+								<div class="kpi"><span>Cách tâm</span><strong id="g_hom">-- m</strong></div>
+								<div class="kpi"><span>Vệ tinh / HDOP</span><strong id="g_sat">--</strong></div>
+							</div>
+						</div>
+						<div class="crd">
+							<div class="c_hd"><div class="c_tt">Đàm thoại nhanh</div><span class="tag ok">Sẵn sàng</span></div>
+							<button class="ptt_b sm_p" id="btn_pt2" type="button"><span class="ptt_t">NHẤN &amp; GIỮ ĐỂ NÓI</span></button>
+						</div>
+						<div class="crd">
+							<div class="c_hd"><div class="c_tt">Vật cản quanh người dùng</div><span class="tag" id="o_cnt2">0</span></div>
+							<div class="obs_l" id="l_obs2"></div>
+						</div>
+					</div>
+				</div>
+			</section>
+
+			<!-- TAB 3: ALERTS -->
+			<section class="pg" id="p_alr">
+				<div class="crd">
+					<div class="c_hd">
+						<div class="c_tt">Cảnh báo khẩn cấp kèm ảnh AI</div>
+						<div class="c_ac"><span class="tag dng" id="alr_cnt_lbl">3 cảnh báo chưa xử lý</span><button class="btn sm ok" id="b_ack_all">Đánh dấu đã xem</button></div>
+					</div>
+					<div class="alr-grid" id="g_alr_cards"></div>
+				</div>
+			</section>
+
+			<!-- TAB 4: DEVICES & COMMERCIAL LINKING -->
+			<section class="pg" id="p_dev">
+				<div class="grd_2">
+					<div class="col_m">
+						<div class="crd">
+							<div class="c_hd"><div class="c_tt">Thiết bị đã ghép nối (Pi 4)</div><button class="btn sm pri" id="b_add_dev">+ Ghép nối thiết bị mới</button></div>
+							<div class="kpi_g mb">
+								<div class="kpi"><span>Tên / Mã phần cứng</span><strong>BlindNav-Pi4-01</strong></div>
+								<div class="kpi"><span>Trạng thái Cloud</span><strong style="color:#10b981">ONLINE · 4G/Wi-Fi</strong></div>
+								<div class="kpi"><span>Lần cuối gửi tín hiệu</span><strong>2 giây trước</strong></div>
+								<div class="kpi"><span>Cường độ sóng / Pin</span><strong>-58 dBm · 82%</strong></div>
+							</div>
+							<div class="frm_g">
+								<label>Nhập mã ghép nối (Pairing Code)<input type="text" id="i_pair_in" placeholder="VD: PI4-7392-AB"></label>
+								<div style="display:flex;align-items:flex-end"><button class="btn ok" id="b_pair_go" style="width:100%">Xác nhận ghép nối</button></div>
+							</div>
+						</div>
+
+						<div class="crd">
+							<div class="c_hd"><div class="c_tt">Danh sách người thân đang liên kết</div><span class="tag inf" id="lnk_cnt">2 người</span></div>
+							<div class="tbl_w">
+								<table class="tbl">
+									<thead><tr><th>Người thân</th><th>Vai trò / Quyền</th><th>Trạng thái</th><th>Thao tác</th></tr></thead>
+									<tbody id="t_rel_b"></tbody>
+								</table>
+							</div>
+						</div>
+					</div>
+
+					<div class="col_s">
+						<div class="crd">
+							<div class="c_hd"><div class="c_tt">Mời người thân (Mã &amp; QR)</div><button class="btn sm" id="b_new_inv">Tạo mã mới</button></div>
+							<p class="mut mb">Gửi mã này cho người thân khi họ đăng ký tài khoản để theo dõi vị trí, nhận cảnh báo SOS và đàm thoại.</p>
+							<div class="qr-box mb">
+								<svg width="96" height="96" viewBox="0 0 24 24" fill="#0f172a"><path d="M3 3h8v8H3V3zm2 2v4h4V5H5zm8-2h8v8h-8V3zm2 2v4h4V5h-4zM3 13h8v8H3v-8zm2 2v4h4v-4H5zm10-2h2v2h-2v-2zm4 0h2v4h-2v-4zm-6 4h2v4h-2v-4zm2 2h4v2h-4v-2zm4-2h2v2h-2v-2z"/></svg>
+							</div>
+							<div class="pair-code mb" id="inv_code">BNV-8492-XK</div>
+							<div class="frm_g">
+								<label>Quyền mặc định khi tham gia<select id="inv_perm"><option>Xem GPS + Nhận SOS</option><option>Toàn quyền (GPS + PTT + SOS)</option><option>Quản trị (Đổi cài đặt)</option></select></label>
+								<div style="display:flex;align-items:flex-end"><button class="btn pri" id="b_cpy_inv" style="width:100%">Sao chép mã mời</button></div>
+							</div>
+						</div>
+					</div>
+				</div>
+			</section>
+
+			<!-- TAB 5: HISTORY -->
+			<section class="pg" id="p_his">
+				<div class="subtabs">
+					<button class="stab act" data-stab="ai">Cảnh báo &amp; Ảnh AI</button>
+					<button class="stab" data-stab="gps">Hành trình GPS</button>
+					<button class="stab" data-stab="gal">Kho ảnh theo giờ</button>
+					<button class="stab" data-stab="hw">Nhật ký phần cứng</button>
+				</div>
+				<div class="crd spg" id="sp_ai"><div class="c_hd"><div class="c_tt">Lịch sử cảnh báo có hình ảnh AI</div><span class="tag inf">YOLO Bounding Box</span></div><div class="alr-grid" id="g_his_ai"></div></div>
+				<div class="crd spg hid" id="sp_gps">
+					<div class="c_hd"><div class="c_tt">Lịch sử hành trình</div><span class="tag ok">Hôm nay · 18/12/2026</span></div>
+					<div class="tbl_w"><table class="tbl"><thead><tr><th>Khung giờ</th><th>Điểm đi → Điểm đến</th><th>Quãng đường</th><th>Cảnh báo</th><th>Trạng thái</th></tr></thead><tbody>
+						<tr><td class="sb-mono">06:10 – 06:28</td><td>KTX phía Đông → Cổng chính DUT</td><td class="sb-mono">1.42 km</td><td><span class="tag wrn">2 vật cản</span></td><td><span class="tag ok">Hoàn thành</span></td></tr>
+						<tr><td class="sb-mono">07:45 – 08:02</td><td>Tòa A → Tòa F</td><td class="sb-mono">0.68 km</td><td><span class="tag dng">1 cảnh báo kính</span></td><td><span class="tag ok">Hoàn thành</span></td></tr>
+					</tbody></table></div>
+				</div>
+				<div class="crd spg hid" id="sp_gal"><div class="c_hd"><div class="c_tt">Kho ảnh chụp theo giờ</div><span class="tag">MinIO / Pi 4</span></div><div id="g_gal_box"></div></div>
+				<div class="crd spg hid" id="sp_hw"><div class="c_hd"><div class="c_tt">Nhật ký phần cứng</div><span class="tag ok">Ổn định</span></div><div class="tbl_w"><table class="tbl"><thead><tr><th>Thời gian</th><th>Linh kiện</th><th>Chỉ số</th><th>Sự kiện</th></tr></thead><tbody id="t_hw_b"></tbody></table></div></div>
+			</section>
+
+			<!-- TAB 6: LOGS -->
+			<section class="pg" id="p_log">
+				<div class="crd">
+					<div class="c_hd">
+						<div class="c_tt">Nhật ký hệ thống &amp; Phần cứng</div>
+						<div class="c_ac">
+							<button class="btn sm ok" id="b_rec_log">Đang ghi log: BẬT</button>
+							<select id="f_log_src" class="btn sm" style="background:var(--srf-in)">
+								<option value="all">Tất cả nguồn</option><option value="AUTH">AUTH</option><option value="LINK">LINK</option><option value="AI_YOLO">AI_YOLO</option><option value="HC-SR04">HC-SR04</option><option value="IMU">IMU</option><option value="AUDIO_PTT">AUDIO_PTT</option><option value="OTA_UPD">OTA_UPD</option>
+							</select>
+							<button class="btn sm pri" id="b_exp_log">Xuất .log</button>
+							<button class="btn sm dng" id="b_clr_log">Xóa log</button>
+						</div>
+					</div>
+					<div class="term" id="t_term"></div>
+				</div>
+			</section>
+
+			<!-- TAB 7: OTA -->
+			<section class="pg" id="p_ota">
+				<div class="grd_2">
+					<div class="crd">
+						<div class="c_hd"><div class="c_tt">Cập nhật phần mềm OTA → Raspberry Pi 4</div><span class="tag wrn" id="ota_badge">Có bản mới v2.4.0</span></div>
+						<div class="kpi_g mb">
+							<div class="kpi"><span>Hiện tại (Pi 4)</span><strong id="ota_cur">v2.3.1</strong></div>
+							<div class="kpi"><span>Trên Server</span><strong>v2.4.0</strong></div>
+							<div class="kpi"><span>Dung lượng</span><strong>18.4 MB</strong></div>
+							<div class="kpi"><span>SHA-256</span><strong style="font-size:11px">a94f...c81e</strong></div>
+						</div>
+						<div class="ota-bar"><div class="ota-fill" id="ota_fill"></div></div>
+						<div class="sb-row mb"><span class="mut" id="ota_stat">Sẵn sàng tải bản cập nhật.</span><span class="sb-mono" id="ota_pct">0%</span></div>
+						<div class="ota-steps mb"><div class="ota-st" id="os_1">1. Tải gói</div><div class="ota-st" id="os_2">2. SHA-256</div><div class="ota-st" id="os_3">3. Cài đặt</div><div class="ota-st" id="os_4">4. Restart Pi</div></div>
+						<div class="c_ac"><button class="btn pri" id="b_ota_run">Cập nhật xuống Pi 4</button><button class="btn dng" id="b_ota_rb">Rollback v2.3.1</button></div>
+					</div>
+					<div class="crd">
+						<div class="c_hd"><div class="c_tt">Lịch sử cập nhật</div></div>
+						<div class="tbl_w"><table class="tbl"><thead><tr><th>Bản</th><th>Ngày</th><th>Ghi chú</th><th>Trạng thái</th></tr></thead><tbody id="t_ota_h">
+							<tr><td class="sb-mono">v2.3.1</td><td class="sb-mono">12/12/2026</td><td>Sửa lỗi ngắt bíp khẩn</td><td><span class="tag ok">Đang chạy</span></td></tr>
+							<tr><td class="sb-mono">v2.3.0</td><td class="sb-mono">02/12/2026</td><td>Hỗ trợ Push-to-Talk Space</td><td><span class="tag">Dự phòng</span></td></tr>
+						</tbody></table></div>
+					</div>
+				</div>
+			</section>
+
+			<!-- TAB 8: FULL COMMERCIAL SETTINGS -->
+			<section class="pg" id="p_cfg">
+				<div class="cfg_top">
+					<div><h2 class="h2">Cài đặt hệ thống</h2><p class="mut">Đầy đủ nhóm thiết lập tài khoản, thiết bị, mạng, SOS, Geofence, AI và quyền riêng tư.</p></div>
+					<div class="c_ac"><button class="btn" id="b_rst">Khôi phục mặc định</button><button class="btn pri" id="b_sav">Lưu tất cả cài đặt</button></div>
+				</div>
+				<div class="tst hid" id="f_msg"></div>
+				<form class="cfg_g" id="f_cfg">
+					<div class="crd">
+						<div class="c_tt mb">1. Hồ sơ &amp; Bảo mật tài khoản</div>
+						<div class="frm_g">
+							<label>Họ và tên<input type="text" id="ac_nm" value="Nguyễn Văn A"></label>
+							<label>Số điện thoại<input type="text" id="ac_ph" value="0905 123 456"></label>
+							<label>Email đăng nhập<input type="email" id="ac_em" value="owner@blindnav.vn"></label>
+							<label>Đổi mật khẩu mới<input type="password" placeholder="Để trống nếu không đổi"></label>
+							<label class="chk"><input type="checkbox" checked> Bật xác thực 2 bước (2FA)</label>
+							<label class="chk"><input type="checkbox" checked> Cảnh báo đăng nhập lạ</label>
+						</div>
+					</div>
+					<div class="crd">
+						<div class="c_tt mb">2. Thiết bị, Mạng &amp; Nguồn pin</div>
+						<div class="frm_g">
+							<label>Tên thiết bị<input type="text" id="s_nm" value="BlindNav-Pi4-01"></label>
+							<label>Chế độ mạng<select><option>Tự động (Wi-Fi → 4G fallback)</option><option>Chỉ Wi-Fi</option><option>Chỉ 4G LTE</option></select></label>
+							<label>Chế độ tiết kiệm pin<select><option>Cân bằng (Mặc định)</option><option>Hiệu năng cao</option><option>Tiết kiệm pin (&lt;20%)</option></select></label>
+							<label>Lịch tự khởi động lại<select><option>Tắt</option><option>03:00 sáng mỗi ngày</option><option>Chủ nhật hàng tuần</option></select></label>
+							<label class="chk"><input type="checkbox" checked> Tự gửi thông báo khi pin &lt; 15%</label>
+							<label class="chk"><input type="checkbox" checked> Tự kết nối lại Cloud khi mất mạng</label>
+						</div>
+					</div>
+					<div class="crd">
+						<div class="c_tt mb">3. Liên hệ khẩn cấp (SOS) &amp; Đa vùng Geofence</div>
+						<div class="frm_g">
+							<label>Số SOS ưu tiên 1<input type="text" value="0905 999 111 (Mẹ)"></label>
+							<label>Số SOS ưu tiên 2<input type="text" value="0912 888 222 (Anh trai)"></label>
+							<label>Vùng an toàn chính<input type="text" value="KTX & ĐH Bách Khoa (250m)"></label>
+							<label>Bán kính cảnh báo (m)<input type="number" id="g_rad" value="250"></label>
+							<label class="chk"><input type="checkbox" checked> Tự gửi link GPS khi bấm SOS</label>
+							<label class="chk"><input type="checkbox" checked> Cảnh báo khi rời vùng an toàn</label>
+						</div>
+					</div>
+					<div class="crd">
+						<div class="c_tt mb">4. Kênh cảnh báo &amp; Quyền riêng tư</div>
+						<div class="frm_g">
+							<label>Thời gian lưu ảnh/log<select><option>7 ngày</option><option selected>30 ngày</option><option>90 ngày</option></select></label>
+							<label>Chống lặp cảnh báo (s)<input type="number" value="10"></label>
+							<label class="chk"><input type="checkbox" checked> Thông báo đẩy (Push Web)</label>
+							<label class="chk"><input type="checkbox" checked> Báo qua Email / Zalo OA</label>
+							<label class="chk"><input type="checkbox" checked> Tự xóa ảnh cũ khi đầy bộ nhớ</label>
+							<label class="chk"><input type="checkbox"> Ẩn vị trí khi ở trong nhà</label>
+						</div>
+					</div>
+					<div class="crd span2">
+						<div class="c_tt mb">5. Camera AI, Siêu âm HC-SR04 &amp; Loa PAM8403</div>
+						<div class="frm_g cols3">
+							<label>Mô hình YOLO<select id="c_mnm"><option value="yolov8n">YOLOv8n</option><option value="yolov9t">YOLOv9t</option><option value="yolov12n">YOLO12n</option></select></label>
+							<label>Kích thước ảnh<select id="c_msz"><option value="320">320 x 320</option><option value="640">640 x 640</option></select></label>
+							<label>Ngưỡng khẩn cấp (m)<input type="number" step="0.05" id="u_emg" value="1.0"></label>
+							<label>Ngôn ngữ giọng đọc<select><option>Tiếng Việt (vi)</option><option>English (en)</option></select></label>
+							<label>Âm lượng loa (%)<input type="number" value="85"></label>
+							<label class="chk"><input type="checkbox" checked> Cho phép người thân ngắt TTS</label>
+						</div>
+					</div>
+				</form>
+			</section>
+		</main>
+	</div>
+</div>
+
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<script>
+const Titles={
+	live:"Tổng quan & Camera",
+	map:"Bản đồ GPS Thời gian thực",
+	alr:"Cảnh báo khẩn cấp",
+	dev:"Thiết bị & Liên kết người thân",
+	his:"Lịch sử hoạt động",
+	log:"Nhật ký hệ thống (Log)",
+	ota:"Cập nhật phần mềm (OTA → Pi 4)",
+	cfg:"Cài đặt hệ thống"
+};
+const St={tab:"live",theme:"dark",bg:true,recLog:true,loc:true,osm:true,ptt:false,dur:0,tmr:null,fw:"v2.3.1",tel:null,otaBusy:false,user:null,role:"owner",regRole:"owner",fgStep:0};
+const Map_ref={osm:null,tile:null,usr:null,con:null,trl:null,hom:null,obs:null};
+const Fov_arr=[],Obs_arr=[],Vu_arr=[];
+const Cls_vi={"Person":"Người","Car":"Ô tô","Motorcycle":"Xe máy","vật cản":"Vật cản kính"};
+const Lan_vi={"left":"Trái","center":"Giữa","right":"Phải"};
+const el=(id)=>document.getElementById(id);
+const fmt_n=(v,d)=>(v!==null&&v!==undefined&&Number.isFinite(Number(v)))?Number(v).toFixed(d):"--";
+
+const RELATIVES=[
+	{id:1,name:"Mẹ (Trần Thị B)",mail:"me@family.vn",perm:"Toàn quyền (GPS + PTT + SOS)",st:"Đang theo dõi"},
+	{id:2,name:"Anh trai (Nguyễn Văn C)",mail:"anh@family.vn",perm:"Xem GPS + Nhận SOS",st:"Đang theo dõi"}
+];
+const AI_ALERTS=[
+	{id:1,ts:"06:14:22",cls:"Ô tô",conf:"94%",dst:"0.62 m",lvl:"dng",box:"left:24%;top:22%;width:52%;height:56%",msg:"Phương tiện cắt ngang rất gần ở làn giữa"},
+	{id:2,ts:"07:48:09",cls:"Vật cản kính",conf:"88%",dst:"0.78 m",lvl:"wrn",box:"left:32%;top:18%;width:38%;height:62%",msg:"HC-SR04 phát hiện vật phẳng trong suốt trước mặt"},
+	{id:3,ts:"06:21:05",cls:"Người",conf:"91%",dst:"1.12 m",lvl:"wrn",box:"left:40%;top:20%;width:24%;height:64%",msg:"Người đi bộ tiến lại nhanh ở hướng chính diện"}
+];
+const GALLERY=[
+	{hr:"07:00 – 07:59",items:[{t:"07:52:10",lbl:"Cửa kính Tòa F",tag:"AI"},{t:"07:48:09",lbl:"Vật cản 0.78m",tag:"KHẨN"}]},
+	{hr:"06:00 – 06:59",items:[{t:"06:25:44",lbl:"Cổng chính DUT",tag:"GPS"},{t:"06:14:22",lbl:"Ô tô cắt ngang",tag:"KHẨN"}]}
+];
+const HW_LOGS=[
+	{ts:"08:05:12",part:"Raspberry Pi 4",val:"CPU 54.3°C · RAM 58%",ev:"Hoạt động ổn định"},
+	{ts:"08:04:50",part:"HC-SR04",val:"2.35 m · 20 Hz",ev:"Đo khoảng cách ổn định"},
+	{ts:"08:04:30",part:"IMU MPU6050",val:"Pitch +2.4° · Roll -1.1°",ev:"Tư thế đứng thẳng"}
+];
+const SYS_LOGS=[
+	{ts:"08:05:14",src:"AUTH",lv:"SYS",msg:"BlindNav Commercial Hub v5.0 khởi tạo (Auth Ready)"},
+	{ts:"08:05:16",src:"AI_YOLO",lv:"INFO",msg:"Loaded yolov8n (ncnn, 320x320) — 14.8 FPS"},
+	{ts:"08:05:19",src:"HC-SR04",lv:"INFO",msg:"Ultrasonic polling active at 20Hz"},
+	{ts:"08:05:25",src:"IMU",lv:"INFO",msg:"IMU calibrated — Fall detection armed"}
+];
+
+/* ===== 3D PLEXUS + PARALLAX CANVAS ===== */
+const bgCanvas=el("bg-canvas"),bgCtx=bgCanvas.getContext("2d");
+let pts=[],mx=0,my=0,tmx=0,tmy=0,bgRaf=null;
+function initPts(){
+	const n=window.innerWidth<640?34:68;
+	pts=[];
+	for(let i=0;i<n;i++){
+		pts.push({
+			x:(Math.random()-0.5)*1600,
+			y:(Math.random()-0.5)*950,
+			z:Math.random()*900+100,
+			vx:(Math.random()-0.5)*0.45,
+			vy:(Math.random()-0.5)*0.45,
+			vz:(Math.random()-0.5)*0.65,
+			c:i%3===0?"#22d3ee":(i%3===1?"#818cf8":"#10b981")
+		});
+	}
+}
+function resizeBg(){bgCanvas.width=window.innerWidth;bgCanvas.height=window.innerHeight;initPts();}
+function renderBg(){
+	if(!St.bg){bgRaf=null;return;}
+	const w=bgCanvas.width,h=bgCanvas.height,dk=St.theme==="dark",fov=520;
+	mx+=(tmx-mx)*0.06;my+=(tmy-my)*0.06;
+	bgCtx.clearRect(0,0,w,h);
+	const proj=[];
+	for(const p of pts){
+		p.x+=p.vx;p.y+=p.vy;p.z+=p.vz;
+		if(p.x<-850||p.x>850)p.vx*=-1;
+		if(p.y<-520||p.y>520)p.vy*=-1;
+		if(p.z<100||p.z>1000)p.vz*=-1;
+		const s=fov/(fov+p.z);
+		const sx=w/2+(p.x+mx*180)*s;
+		const sy=h/2+(p.y+my*120)*s;
+		proj.push({sx,sy,s,z:p.z,c:p.c});
+	}
+	for(let i=0;i<proj.length;i++){
+		for(let j=i+1;j<proj.length;j++){
+			const a=proj[i],b=proj[j];
+			const dx=a.sx-b.sx,dy=a.sy-b.sy,dist=Math.hypot(dx,dy);
+			if(dist<135){
+				const alpha=(1-dist/135)*(dk?0.26:0.18)*Math.min(a.s,b.s)*1.5;
+				bgCtx.strokeStyle=dk?`rgba(34,211,238,${alpha})`:`rgba(2,132,199,${alpha})`;
+				bgCtx.lineWidth=1;
+				bgCtx.beginPath();bgCtx.moveTo(a.sx,a.sy);bgCtx.lineTo(b.sx,b.sy);bgCtx.stroke();
+			}
+		}
+	}
+	for(const p of proj){
+		const r=Math.max(1.2,p.s*3.4);
+		bgCtx.beginPath();bgCtx.arc(p.sx,p.sy,r,0,Math.PI*2);
+		bgCtx.fillStyle=p.c;bgCtx.globalAlpha=Math.min(1,p.s*(dk?0.95:0.65));bgCtx.fill();
+	}
+	bgCtx.globalAlpha=1;
+	bgRaf=requestAnimationFrame(renderBg);
+}
+function toggleBg(){
+	St.bg=!St.bg;
+	el("b_bg").classList.toggle("on",St.bg);el("a_bg_btn").classList.toggle("on",St.bg);
+	el("t_bg").textContent=St.bg?"Nền 3D":"Nền tĩnh";
+	bgCanvas.classList.toggle("hid",!St.bg);
+	if(St.bg&&!bgRaf)bgRaf=requestAnimationFrame(renderBg);
+}
+
+/* ===== AUTH LOGIC ===== */
+function showAuthMsg(txt,err){const m=el("auth-msg");m.textContent=txt;m.className="auth-msg"+(err?" err":"");m.classList.remove("hid");}
+function enterApp(user,role){
+	St.user=user;St.role=role;
+	el("sb_usr").textContent=user;
+	el("sb_role").textContent=role==="owner"?"OWNER":"NGƯỜI THÂN";
+	el("auth-gate").classList.add("hid");
+	el("app-shell").classList.remove("hid");
+	addLog("AUTH","INFO",`Đăng nhập thành công: ${user} (${role})`);
+	setTimeout(()=>{if(Map_ref.osm)Map_ref.osm.invalidateSize();},120);
+}
+function switchAtab(t){
+	document.querySelectorAll(".atab").forEach((b)=>b.classList.toggle("act",b.dataset.atab===t));
+	el("af_login").classList.toggle("hid",t!=="login");
+	el("af_reg").classList.toggle("hid",t!=="reg");
+	el("af_forgot").classList.toggle("hid",t!=="forgot");
+	el("auth-msg").classList.add("hid");
+}
+
+/* ===== HELPERS & RENDER ===== */
+function addLog(src,lv,msg){
+	if(!St.recLog)return;
+	SYS_LOGS.unshift({ts:new Date().toTimeString().slice(0,8),src,lv,msg});
+	if(SYS_LOGS.length>120)SYS_LOGS.pop();
+	renderTerm();
+}
+function renderTerm(){
+	const f=el("f_log_src").value;
+	const lst=f==="all"?SYS_LOGS:SYS_LOGS.filter((x)=>x.src===f);
+	el("t_term").innerHTML=lst.map((l)=>`<div class="term-ln"><span class="term-ts">[${l.ts}]</span><span class="term-src">${l.src}</span><span class="term-lv ${l.lv}">${l.lv}</span><span>${l.msg}</span></div>`).join("");
+}
+function renderRelatives(){
+	el("lnk_cnt").textContent=RELATIVES.length+" người";
+	el("t_rel_b").innerHTML=RELATIVES.map((r)=>`<tr><td><strong>${r.name}</strong><div class="sb-mono">${r.mail}</div></td><td>${r.perm}</td><td><span class="tag ok">${r.st}</span></td><td><button class="btn xs dng" onclick="unlinkRel(${r.id})">Hủy</button></td></tr>`).join("");
+}
+window.unlinkRel=(id)=>{const i=RELATIVES.findIndex((r)=>r.id===id);if(i>=0){const nm=RELATIVES[i].name;RELATIVES.splice(i,1);renderRelatives();addLog("LINK","WARN","Đã hủy liên kết người thân: "+nm);}};
+function renderAlerts(){
+	const htm=AI_ALERTS.map((a)=>`<div class="alr-card"><div class="alr-thumb"><span style="font-family:var(--mono);font-size:11px;color:#475569">AI SNAPSHOT · ${a.ts}</span><div class="alr-bbox ${a.lvl==="wrn"?"wrn":""}" style="${a.box}"><span>${a.cls} ${a.conf} · ${a.dst}</span></div></div><div class="alr-body"><div class="alr-top"><strong>${a.cls} (${a.dst})</strong><span class="tag ${a.lvl==="dng"?"dng":"wrn"}">${a.lvl==="dng"?"Khẩn cấp":"Cảnh báo"}</span></div><div class="mut">${a.msg}</div></div></div>`).join("");
+	el("g_alr_cards").innerHTML=htm;el("g_his_ai").innerHTML=htm;
+}
+function renderGallery(){
+	el("g_gal_box").innerHTML=GALLERY.map((g)=>`<div class="gal-hr"><div class="gal-hr-hd">🕒 ${g.hr}</div><div class="gal-grid">${g.items.map((it)=>`<div class="gal-item"><div class="gal-img">IMG_${it.t.replaceAll(":","")}.jpg</div><div class="gal-cap"><span>${it.lbl}</span><span class="tag ${it.tag==="KHẨN"?"dng":"inf"}" style="font-size:9.5px">${it.tag}</span></div></div>`).join("")}</div></div>`).join("");
+}
+function renderHw(){el("t_hw_b").innerHTML=HW_LOGS.map((r)=>`<tr><td class="sb-mono">${r.ts}</td><td><strong>${r.part}</strong></td><td class="sb-mono">${r.val}</td><td>${r.ev}</td></tr>`).join("");}
+function make_tel(scn){
+	const base={
+		emergency:false,geofence_breach:false,fall:false,
+		imu:{pitch:2.4,roll:-1.1,yaw:35},
+		ultrasonic:{distance_m:2.35,emergency_distance_m:1.0},
+		gps:{lat:16.0738,lng:108.1499,home_lat:16.0738,home_lng:108.1499,geofence_radius_m:250,heading_deg:35,speed_mps:0.9,home_distance_m:12,satellites:9,hdop:1.1,trail:[[16.0735,108.1496],[16.07365,108.14975],[16.0738,108.1499]]},
+		obstacles:[{track_id:1,class_name:"Person",lane:"center",distance_m:2.15,risk_score:0.42,is_emergency:false,lat:16.07383,lng:108.14992}]
+	};
+	if(scn==="emergency"){base.emergency=true;base.ultrasonic.distance_m=0.62;base.obstacles.unshift({track_id:9,class_name:"Car",lane:"center",distance_m:0.62,risk_score:0.96,is_emergency:true,lat:16.07381,lng:108.14991});}
+	else if(scn==="invisible"){base.emergency=true;base.ultrasonic.distance_m=0.78;base.obstacles=[{track_id:5,class_name:"vật cản",lane:"center",distance_m:0.78,risk_score:0.88,is_emergency:true,lat:16.07381,lng:108.14990}];}
+	else if(scn==="geofence"){base.geofence_breach=true;base.gps.lat=16.0766;base.gps.lng=108.1518;base.gps.home_distance_m=342;}
+	else if(scn==="fall"){base.fall=true;base.emergency=true;base.imu={pitch:68.5,roll:42.2,yaw:122};}
+	return base;
+}
+function upd_ui(d){
+	const emg=Boolean(d.emergency);
+	el("imu_p").textContent=(d.imu.pitch>=0?"+":"")+d.imu.pitch.toFixed(1)+"°";
+	el("imu_r").textContent=(d.imu.roll>=0?"+":"")+d.imu.roll.toFixed(1)+"°";
+	el("imu_y").textContent=d.imu.yaw+"°";
+	el("imu_st").textContent=d.fall?"PHÁT HIỆN NGÃ":"Ổn định";
+	el("imu_st").className="tag "+(d.fall?"dng":"ok");
+	el("v_alr").classList.toggle("hid",!emg);
+	el("v_alr").textContent=d.fall?"CẢNH BÁO TÉ NGÃ (IMU)":"VẬT CẢN QUÁ GẦN";
+	el("b_emg").classList.toggle("hid",!emg&&!d.geofence_breach);
+	if(d.fall){el("b_con").textContent="TÉ NGÃ";el("b_con").className="pil emg";el("t_emg").textContent="CẢNH BÁO SOS: Phát hiện người dùng có dấu hiệu té ngã (IMU)!";}
+	else if(emg){el("b_con").textContent="KHẨN CẤP";el("b_con").className="pil emg";el("t_emg").textContent="CẢNH BÁO KHẨN CẤP: Vật cản ở "+fmt_n(d.ultrasonic.distance_m,2)+" m";}
+	else if(d.geofence_breach){el("b_con").textContent="NGOÀI VÙNG";el("b_con").className="pil wrn";el("t_emg").textContent="CẢNH BÁO GPS: Ra khỏi vùng an toàn ("+d.gps.home_distance_m+" m)";}
+	else{el("b_con").textContent="Đang mô phỏng";el("b_con").className="pil ok";}
+	const dst=d.ultrasonic.distance_m,pct=Math.min(100,Math.max(0,(dst/4)*100));
+	el("h_us").textContent=fmt_n(dst,2)+"m";el("kp_us").textContent=fmt_n(dst,2)+" m";el("u_dst").textContent=fmt_n(dst,2)+" m";
+	el("u_bar").style.width=pct+"%";el("u_bar").style.background=dst<1?"#ef4444":(dst<2.2?"#f59e0b":"#10b981");
+	el("u_tag").textContent=dst<1?"Khẩn cấp":(dst<2.2?"Chú ý":"An toàn");el("u_tag").className="tag "+(dst<1?"dng":(dst<2.2?"wrn":"ok"));
+	Obs_arr.length=0;d.obstacles.forEach((o)=>Obs_arr.push(o));
+	const oh=Obs_arr.map((o)=>`<div class="obs_i ${o.is_emergency?"emg":""}"><div><strong>#${o.track_id} ${Cls_vi[o.class_name]||o.class_name}</strong> · ${Lan_vi[o.lane]||o.lane}</div><strong>${fmt_n(o.distance_m,2)}m</strong></div>`).join("");
+	el("l_obs").innerHTML=oh;el("l_obs2").innerHTML=oh;el("o_cnt").textContent=Obs_arr.length;el("o_cnt2").textContent=Obs_arr.length;
+	upd_gps(d);
+}
+function init_map(){
+	if(typeof L==="undefined"){St.osm=false;el("m_osm").classList.add("hid");el("m_cvs").classList.remove("hid");return;}
+	try{
+		const m=L.map("m_osm",{zoomControl:true}).setView([16.0738,108.1499],18);
+		Map_ref.tile=L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png",{maxZoom:20}).addTo(m);
+		Map_ref.osm=m;
+		Map_ref.hom=L.circle([16.0738,108.1499],{radius:250,color:"#10b981",fillColor:"#10b981",fillOpacity:0.09,weight:2}).addTo(m);
+		Map_ref.trl=L.polyline([],{color:"#22d3ee",weight:3}).addTo(m);
+		Map_ref.con=L.polygon([],{color:"#fbbf24",fillColor:"#fbbf24",fillOpacity:0.20,weight:1}).addTo(m);
+		Map_ref.usr=L.circleMarker([16.0738,108.1499],{radius:9,color:"#fff",weight:3,fillColor:"#0891b2",fillOpacity:1}).addTo(m);
+		Map_ref.obs=L.layerGroup().addTo(m);
+	}catch(_e){St.osm=false;}
+}
+function upd_gps(d){
+	const g=d.gps;
+	el("m_crd").textContent=`GPS ${fmt_n(g.lat,6)}, ${fmt_n(g.lng,6)}`;
+	el("g_lat").textContent=fmt_n(g.lat,6);el("g_lng").textContent=fmt_n(g.lng,6);el("g_hdg").textContent=g.heading_deg+"°";
+	el("g_spd").textContent=fmt_n(g.speed_mps*3.6,1)+" km/h";el("g_hom").textContent=g.home_distance_m+" m";el("g_sat").textContent=`${g.satellites} / ${g.hdop}`;
+	drw_rad(el("c_min"),d,true);
+	if(St.tab==="map"&&St.osm&&Map_ref.osm){
+		Map_ref.usr.setLatLng([g.lat,g.lng]);Map_ref.trl.setLatLngs(g.trail);
+		Map_ref.hom.setStyle({color:d.geofence_breach?"#ef4444":"#10b981",fillColor:d.geofence_breach?"#ef4444":"#10b981"});
+		if(St.loc)Map_ref.osm.panTo([g.lat,g.lng],{animate:true,duration:0.25});
+	}
+}
+function drw_rad(cvs,d,min_m){
+	if(!cvs)return;
+	const ctx=cvs.getContext("2d"),w=cvs.width,h=cvs.height,cx=w/2,cy=min_m?h*0.82:h/2,mr=Math.min(w,h)*(min_m?0.72:0.42);
+	ctx.fillStyle="#040711";ctx.fillRect(0,0,w,h);
+	ctx.strokeStyle="rgba(34,211,238,0.18)";
+	for(let i=1;i<=4;i++){ctx.beginPath();ctx.arc(cx,cy,mr*i/4,0,Math.PI*2);ctx.stroke();}
+	Obs_arr.forEach((o)=>{const r=Math.min(4,o.distance_m)*(mr/4),px=cx+(o.lane==="left"?-12:(o.lane==="right"?12:0)),py=cy-r;ctx.fillStyle=o.is_emergency?"#ef4444":"#f59e0b";ctx.beginPath();ctx.arc(px,py,5,0,Math.PI*2);ctx.fill();});
+	ctx.fillStyle="#22d3ee";ctx.beginPath();ctx.arc(cx,cy,6,0,Math.PI*2);ctx.fill();
+}
+function set_tab(t){
+	St.tab=t;el("pg_ttl").textContent=Titles[t]||"BlindNav";
+	el("sidebar").classList.remove("open");
+	document.querySelectorAll(".tab").forEach((b)=>b.classList.toggle("act",b.dataset.tab===t));
+	document.querySelectorAll(".pg").forEach((p)=>p.classList.toggle("act",p.id===("p_"+t)));
+	if(t==="map"&&Map_ref.osm)setTimeout(()=>Map_ref.osm.invalidateSize(),80);
+}
+function init(){
+	resizeBg();bgRaf=requestAnimationFrame(renderBg);
+	window.addEventListener("resize",resizeBg);
+	window.addEventListener("mousemove",(e)=>{tmx=(e.clientX/window.innerWidth)-0.5;tmy=(e.clientY/window.innerHeight)-0.5;});
+
+	// VU
+	const vb=el("v_vu");vb.innerHTML="";for(let i=0;i<12;i++){const s=document.createElement("span");vb.appendChild(s);Vu_arr.push(s);}
+	init_map();renderAlerts();renderGallery();renderHw();renderTerm();renderRelatives();
+	St.tel=make_tel("normal");upd_ui(St.tel);
+
+	// Auth events
+	document.querySelectorAll(".atab").forEach((b)=>b.addEventListener("click",()=>switchAtab(b.dataset.atab)));
+	el("lg_role").querySelectorAll(".role-opt").forEach((b)=>b.addEventListener("click",()=>{el("lg_role").querySelectorAll(".role-opt").forEach((x)=>x.classList.toggle("act",x===b));St.role=b.dataset.role;}));
+	el("rg_role").querySelectorAll(".role-opt").forEach((b)=>b.addEventListener("click",()=>{el("rg_role").querySelectorAll(".role-opt").forEach((x)=>x.classList.toggle("act",x===b));St.regRole=b.dataset.role;el("rg_code_lbl").classList.toggle("hid",St.regRole!=="caregiver");}));
+	el("af_login").addEventListener("submit",(e)=>{e.preventDefault();enterApp(el("lg_usr").value.trim()||"user@blindnav.vn",St.role);});
+	el("b_demo_in").addEventListener("click",()=>enterApp("demo@blindnav.vn",St.role));
+	el("af_reg").addEventListener("submit",(e)=>{e.preventDefault();showAuthMsg("Đã tạo tài khoản ("+St.regRole+"). Đang chuyển sang đăng nhập...");setTimeout(()=>switchAtab("login"),900);});
+	el("af_forgot").addEventListener("submit",(e)=>{
+		e.preventDefault();
+		if(St.fgStep===0){St.fgStep=1;el("fg_otp_lbl").classList.remove("hid");el("fg_new_lbl").classList.remove("hid");el("fg_btn").textContent="Đặt lại mật khẩu";showAuthMsg("Đã gửi mã OTP mô phỏng tới "+el("fg_mail").value);}
+		else{St.fgStep=0;el("fg_otp_lbl").classList.add("hid");el("fg_new_lbl").classList.add("hid");el("fg_btn").textContent="Gửi mã OTP khôi phục";showAuthMsg("Đổi mật khẩu thành công! Vui lòng đăng nhập.");}
+	});
+	el("b_logout").addEventListener("click",()=>{el("app-shell").classList.add("hid");el("auth-gate").classList.remove("hid");});
+
+	// Controls
+	el("b_bg").addEventListener("click",toggleBg);el("a_bg_btn").addEventListener("click",toggleBg);
+	el("b_thm").addEventListener("click",()=>{St.theme=St.theme==="dark"?"light":"dark";document.documentElement.setAttribute("data-theme",St.theme);el("t_thm").textContent=St.theme==="dark"?"Chế độ Sáng":"Chế độ Tối";if(Map_ref.tile)Map_ref.tile.setUrl(St.theme==="dark"?"https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png":"https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png");});
+	el("b_menu").addEventListener("click",()=>el("sidebar").classList.toggle("open"));
+	document.querySelectorAll(".tab").forEach((b)=>b.addEventListener("click",()=>set_tab(b.dataset.tab)));
+	document.querySelectorAll(".stab").forEach((b)=>b.addEventListener("click",()=>{document.querySelectorAll(".stab").forEach((x)=>x.classList.toggle("act",x===b));document.querySelectorAll(".spg").forEach((p)=>p.classList.toggle("hid",p.id!==("sp_"+b.dataset.stab)));}));
+	document.querySelectorAll("[data-scn]").forEach((b)=>b.addEventListener("click",()=>{St.tel=make_tel(b.dataset.scn);upd_ui(St.tel);addLog(b.dataset.scn==="fall"?"IMU":"AI_YOLO",b.dataset.scn==="normal"?"INFO":"ERR","Test kịch bản: "+b.dataset.scn);}));
+	el("b_gom").addEventListener("click",()=>set_tab("map"));el("b_qst").addEventListener("click",()=>set_tab("live"));
+	el("b_ack_all").addEventListener("click",()=>{el("bdg_alr").textContent="0";el("bdg_alr").className="bdg";el("alr_cnt_lbl").textContent="0 cảnh báo chưa xử lý";});
+	el("b_new_inv").addEventListener("click",()=>{const c="BNV-"+Math.floor(1000+Math.random()*9000)+"-"+String.fromCharCode(65+Math.floor(Math.random()*26))+String.fromCharCode(65+Math.floor(Math.random()*26));el("inv_code").textContent=c;addLog("LINK","INFO","Tạo mã mời người thân mới: "+c);});
+	el("b_cpy_inv").addEventListener("click",()=>{navigator.clipboard?.writeText(el("inv_code").textContent).catch(()=>{});addLog("LINK","INFO","Đã sao chép mã mời "+el("inv_code").textContent);});
+	el("b_pair_go").addEventListener("click",()=>{const v=el("i_pair_in").value.trim();if(v){addLog("LINK","INFO","Đã ghép nối thiết bị mới: "+v);el("i_pair_in").value="";}});
+	el("b_rec_log").addEventListener("click",()=>{St.recLog=!St.recLog;el("b_rec_log").textContent=St.recLog?"Đang ghi log: BẬT":"Đang ghi log: TẮT";});
+	el("f_log_src").addEventListener("change",renderTerm);
+	el("b_clr_log").addEventListener("click",()=>{SYS_LOGS.length=0;renderTerm();});
+	el("b_exp_log").addEventListener("click",()=>{const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([SYS_LOGS.map((l)=>`[${l.ts}] [${l.src}] [${l.lv}] ${l.msg}`).join("\n")],{type:"text/plain"}));a.download="blindnav_v5.log";a.click();});
+	el("b_sav").addEventListener("click",()=>{el("f_msg").textContent="Đã lưu toàn bộ cài đặt [mock]";el("f_msg").classList.remove("hid");addLog("AUTH","INFO","Cập nhật cài đặt hệ thống");});
+	el("b_ota_run").addEventListener("click",()=>{
+		if(St.otaBusy)return;St.otaBusy=true;
+		const st=[[25,"os_1","Tải gói v2.4.0..."],[55,"os_2","Kiểm tra SHA-256..."],[80,"os_3","Cài đặt lên Pi 4..."],[100,"os_4","Khởi động lại dịch vụ..."]];
+		let i=0;const iv=setInterval(()=>{
+			if(i>=st.length){clearInterval(iv);St.otaBusy=false;St.fw="v2.4.0";el("ota_cur").textContent="v2.4.0";el("sb_fw").textContent="v2.4.0";el("bdg_ota").classList.add("hid");el("ota_badge").textContent="Mới nhất";el("ota_badge").className="tag ok";el("ota_stat").textContent="Cập nhật hoàn tất!";return;}
+			const [p,id,tx]=st[i];el("ota_fill").style.width=p+"%";el("ota_pct").textContent=p+"%";el("ota_stat").textContent=tx;if(i>0)el(st[i-1][1]).className="ota-st done";el(id).className="ota-st act";i++;
+		},650);
+	});
+	el("b_ota_rb").addEventListener("click",()=>{St.fw="v2.3.1";el("ota_cur").textContent="v2.3.1";el("sb_fw").textContent="v2.3.1";el("ota_stat").textContent="Đã Rollback về v2.3.1.";});
+	el("b_tts").addEventListener("click",()=>{const v=el("i_tts").value.trim();if(v){addLog("AUDIO_PTT","INFO","TTS: "+v);el("i_tts").value="";}});
+	document.querySelectorAll(".chp").forEach((c)=>c.addEventListener("click",()=>addLog("AUDIO_PTT","INFO","TTS: "+c.dataset.tts)));
+	const beg=()=>{if(St.ptt)return;St.ptt=true;el("btn_ptt").classList.add("on");el("btn_pt2").classList.add("on");el("p_lbl").textContent="ĐANG NÓI...";St.dur=Date.now();St.tmr=setInterval(()=>{el("p_dur").textContent="00:"+((Date.now()-St.dur)/1000).toFixed(1).padStart(4,"0");const lv=Math.round((0.3+Math.random()*0.65)*12);Vu_arr.forEach((s,idx)=>{s.className=idx<lv?(idx>9?"pk":"on"):"";s.style.height=idx<lv?(35+idx*5)+"%":"20%";});},100);};
+	const end=()=>{if(!St.ptt)return;St.ptt=false;el("btn_ptt").classList.remove("on");el("btn_pt2").classList.remove("on");el("p_lbl").textContent="NHẤN & GIỮ ĐỂ NÓI";if(St.tmr){clearInterval(St.tmr);St.tmr=null;}Vu_arr.forEach((s)=>{s.className="";s.style.height="20%";});addLog("AUDIO_PTT","INFO","Đã gửi đoạn thoại ("+el("p_dur").textContent+")");};
+	el("btn_ptt").addEventListener("pointerdown",(e)=>{e.preventDefault();beg();});
+	el("btn_pt2").addEventListener("pointerdown",(e)=>{e.preventDefault();beg();});
+	window.addEventListener("pointerup",end);
+}
+window.addEventListener("DOMContentLoaded",init);
+</script>
+</body>
+</html>
