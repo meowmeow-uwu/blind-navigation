@@ -102,7 +102,7 @@ audio:
   tts_cooldown_s: 2.0                # Giãn cách giữa 2 câu đọc thông tin
 
 dashboard:
-  url: "http://127.0.0.1:8088"
+  url: "https://pbl6-web-app.onrender.com"
   device_id: "BlindNav-Pi4-01"
   device_token: ""
   push_enabled: true
