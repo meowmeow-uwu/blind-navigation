@@ -222,7 +222,7 @@ def main():
     # 2. Khởi tạo Audio Manager (Chống đè tiếng & Phân tầng phản hồi - Yêu cầu 5)
     audio = AudioManager(port=args.port, guidance_cooldown_s=2.5, enable_local_audio=not args.mute_local)
     dash_cfg = config.get("dashboard", {}) if isinstance(config.get("dashboard"), dict) else {}
-    dash_url = args.dashboard_url or dash_cfg.get("url", "http://127.0.0.1:8088")
+    dash_url = args.dashboard_url or dash_cfg.get("url", "https://pbl6-web-app.onrender.com")
     dev_id = args.device_id or dash_cfg.get("device_id", config.get("system", {}).get("device_name", "BlindNav-Pi4-01"))
     dev_tok = args.device_token or dash_cfg.get("device_token", "")
     push_on = (not args.disable_push) and bool(dash_cfg.get("push_enabled", True))
