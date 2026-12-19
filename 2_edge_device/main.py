@@ -355,6 +355,14 @@ def main():
                 detections = []
             tracked_items = tracker.update(detections) if detections or tracker.tracks else []
 
+            face_rec = AsyncFaceRecognizer(
+                            yunet_path="modules/vision_local/models/face_detection_yunet_2023mar.onnx",
+                            sface_path="modules/vision_local/models/face_recognition_sface_2021dec.onnx",
+                            gallery_dir="data/family_faces",  # Cấu trúc: data/family_faces/Me/1.jpg, 2.jpg...
+                        )
+
+
+
             # Hợp nhất cảm biến siêu âm & Xếp hạng nguy cơ (Yêu cầu 2 & 4)
             fused_results, global_emergency = fusion_engine.fuse(tracked_items, raw_d)
 
