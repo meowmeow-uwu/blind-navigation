@@ -208,7 +208,15 @@
 						</div>
 
 						<div class="crd">
-							<div class="c_hd"><div class="c_tt">Phát giọng nói (TTS ra loa Pi 4)</div><span class="tag ok" id="p_st">Sẵn sàng</span></div>
+							<div class="c_hd">
+								<div class="c_tt">Phát giọng nói tự động (Loa Pi 4 &amp; Trình duyệt)</div>
+								<div class="c_ac">
+									<button class="btn sm ok" id="b_voice_tog" type="button">🔊 Bật loa trình duyệt</button>
+									<button class="btn sm" id="b_voice_test" type="button">Đọc thử</button>
+									<span class="tag ok" id="p_st">Sẵn sàng</span>
+								</div>
+							</div>
+							<div class="mut mb" id="tts_last" style="font-family:var(--mono);font-size:11.5px">Câu cảnh báo gần nhất: --</div>
 							<div class="tts_r">
 								<input type="text" id="i_tts" placeholder="Nhập lời nhắc phát ra loa (VD: Dừng lại có xe máy phía trước)">
 								<button class="btn pri" id="b_tts" type="button">Phát TTS</button>
@@ -252,10 +260,17 @@
 				<div class="grd_m">
 					<div class="crd">
 						<div class="c_hd">
-							<div class="c_tt">Bản đồ GPS Thời gian thực</div>
+							<div class="c_tt">Bản đồ Google Maps Thời gian thực</div>
 							<div class="c_ac">
+								<select id="sel_map_layer" class="btn sm" style="background:var(--srf-in)">
+									<option value="g_road">Google Maps (Đường phố)</option>
+									<option value="g_sat">Google Maps (Vệ tinh)</option>
+									<option value="g_hybrid">Google Maps (Lai / Hybrid)</option>
+									<option value="carto_dark">CartoDB (Tối)</option>
+								</select>
 								<button class="btn sm pri" id="b_loc" type="button">Khóa tâm: BẬT</button>
 								<button class="btn sm" id="b_hom" type="button">Đặt làm Tâm An toàn</button>
+								<a class="btn sm ok" id="a_gmap_ext" href="https://www.google.com/maps?q=16.0738,108.1499" target="_blank" rel="noopener">Mở Google Maps</a>
 							</div>
 						</div>
 						<div class="m_box">
@@ -371,12 +386,16 @@
 						</div>
 					</div>
 					<div class="crd">
-						<div class="c_tt mb">2. Ngưỡng AI, Siêu âm &amp; GPS</div>
+						<div class="c_tt mb">2. Ngưỡng AI, Siêu âm (BCM 27/17) &amp; GPS</div>
 						<div class="frm_g">
 							<label class="fld">Confidence Threshold<input type="number" step="0.05" id="cfg_conf" min="0.05" max="0.95"></label>
 							<label class="fld">NMS IoU Threshold<input type="number" step="0.05" id="cfg_nms" min="0.10" max="0.95"></label>
 							<label class="fld">Ngưỡng khẩn cấp HC-SR04 (m)<input type="number" step="0.05" id="cfg_emg" min="0.2" max="3.5"></label>
 							<label class="fld">Bán kính vùng an toàn (m)<input type="number" id="cfg_rad" min="10" max="10000"></label>
+							<label class="fld">Chân TRIG (BCM)<input type="number" id="cfg_trig" min="2" max="27"></label>
+							<label class="fld">Chân ECHO (BCM)<input type="number" id="cfg_echo" min="2" max="27"></label>
+							<label class="fld">Tần số đọc HC-SR04 (Hz, khuyên dùng ≤15)<input type="number" id="cfg_us_hz" min="2" max="20"></label>
+							<label class="fld">Giãn cách giọng nói tự động (giây)<input type="number" step="0.5" id="cfg_tts_cd" min="1" max="30"></label>
 						</div>
 					</div>
 				</form>

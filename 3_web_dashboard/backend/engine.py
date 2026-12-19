@@ -12,6 +12,7 @@ from __future__ import annotations
 import base64
 import logging
 import math
+import queue
 import shutil
 import subprocess
 import threading
@@ -42,6 +43,58 @@ from .model_registry import ModelRegistry, ModelSpec
 from .tracker_manager import TrackerManager
 
 logger = logging.getLogger("blindnav.engine")
+
+# Vietnamese obstacle names covering BOTH ROD-25 and COCO-80 labels
+CLASS_VI_MAP: Dict[str, str] = {
+    "person": "người",
+    "bike": "xe đạp",
+    "bicycle": "xe đạp",
+    "car": "ô tô",
+    "motorcycle": "xe máy",
+    "bus": "xe buýt",
+    "truck": "xe tải",
+    "train": "tàu",
+    "stairs": "cầu thang",
+    "manhole": "hố ga",
+    "electrical pole": "cột điện",
+    "pole": "cột điện",
+    "electrical box": "tủ điện",
+    "guard rail": "lan can",
+    "traffic cone": "cọc giao thông",
+    "teraffic barrel": "thùng chắn",
+    "traffic sign": "biển báo",
+    "traffic light": "đèn giao thông",
+    "fire hydrant": "trụ cứu hỏa",
+    "dustbin": "thùng rác",
+    "bench": "băng ghế",
+    "chair": "ghế",
+    "couch": "ghế sofa",
+    "dining table": "bàn",
+    "bed": "giường",
+    "plant pot": "chậu cây",
+    "potted plant": "chậu cây",
+    "bicycle rack": "giá xe đạp",
+    "tree": "cây",
+    "dog": "chó",
+    "cat": "mèo",
+    "backpack": "ba lô",
+    "suitcase": "vali",
+    "umbrella": "ô dù",
+    "bottle": "chai nước",
+    "cup": "ly",
+    "vật cản (siêu âm)": "vật cản",
+}
+
+NON_OBSTACLE_CLASSES = {"road", "building", "pedestrian crosswalk"}
+
+
+def _vi_label(name: str) -> str:
+    key = (name or "").strip().lower()
+    return CLASS_VI_MAP.get(key, name)
+
+
+def _lane_vi(lane: str) -> str:
+    return {"left": "bên trái", "center": "phía trước", "right": "bên phải"}.get(lane, "phía trước")
 
 
 def _classify_lane(bbox: Tuple[int, int, int, int], width: int) -> str:
@@ -172,6 +225,15 @@ class EdgePipelineEngine:
         self._alert_seq: int = 0
         self._last_tts_text: str = ""
         self._last_tts_ts: float = 0.0
+        self._last_tts_id: int = 0
+        self._last_tts_priority: str = "normal"
+        self._last_tts_hw_played: bool = False
+        self._last_auto_tts_ts: float = 0.0
+        self._last_auto_emg_ts: float = 0.0
+        self._announced_tracks: Dict[int, Tuple[float, float]] = {}  # track_id -> (ts, dist_m)
+        self._tts_queue: queue.Queue = queue.Queue(maxsize=4)
+        self._tts_thread: Optional[threading.Thread] = None
+        self._speaker_bin: Optional[str] = shutil.which("espeak-ng") or shutil.which("espeak")
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -194,6 +256,8 @@ class EdgePipelineEngine:
         self.gps.start()
 
         self._running = True
+        self._tts_thread = threading.Thread(target=self._tts_worker, name="TtsWorker", daemon=True)
+        self._tts_thread.start()
         self._thread = threading.Thread(target=self._loop, name="InferenceEngine", daemon=True)
         self._thread.start()
         self.events.log("SYSTEM", "INFO", "Pipeline AI & phần cứng đã sẵn sàng.")
@@ -202,6 +266,8 @@ class EdgePipelineEngine:
         self._running = False
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.5)
+        if self._tts_thread and self._tts_thread.is_alive():
+            self._tts_thread.join(timeout=0.8)
         self.camera.stop()
         self.ultrasonic.stop()
         self.gps.stop()
@@ -405,38 +471,145 @@ class EdgePipelineEngine:
             raise ValueError(f"Kịch bản không hợp lệ: {scenario}")
         return {"scenario": scn}
 
-    def speak_tts(self, text: str) -> Dict[str, Any]:
+    def _tts_worker(self) -> None:
+        """Single-worker queue so hardware speaker never overlaps two phrases."""
+        while self._running:
+            try:
+                item = self._tts_queue.get(timeout=0.3)
+            except queue.Empty:
+                continue
+            text, lang = item
+            if not self._speaker_bin:
+                self._speaker_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+            if not self._speaker_bin:
+                continue
+            try:
+                # For Vietnamese espeak-ng uses -v vi, fallback safely if voice fails
+                cmd = [self._speaker_bin, "-v", lang, "-s", "165", text]
+                subprocess.run(
+                    cmd,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=6,
+                    check=False,
+                )
+            except Exception as exc:
+                self.events.log("AUDIO_TTS", "WARN", f"Lỗi phát loa ({exc}).")
+
+    def speak_tts(self, text: str, *, priority: str = "normal", auto: bool = False) -> Dict[str, Any]:
         clean = (text or "").strip()
         if not clean:
             return {"ok": False, "message": "Nội dung TTS trống."}
-        self._last_tts_text = clean
-        self._last_tts_ts = time.time()
+        now = time.time()
+        with self._state_lock:
+            self._last_tts_id += 1
+            self._last_tts_text = clean
+            self._last_tts_ts = now
+            self._last_tts_priority = priority
+            tts_id = self._last_tts_id
 
-        # Non-blocking best-effort speaker output (espeak-ng / espeak)
+        lang = str(self.config_store.get("language", "vi") or "vi")
         spoken = False
-        speaker_bin = shutil.which("espeak-ng") or shutil.which("espeak")
-        if speaker_bin:
+        if self._speaker_bin:
+            if priority == "emergency":
+                # Flush stale queued normal messages before emergency alert
+                while not self._tts_queue.empty():
+                    try:
+                        self._tts_queue.get_nowait()
+                    except queue.Empty:
+                        break
             try:
-                lang = self.config_store.get("language", "vi")
-                threading.Thread(
-                    target=lambda: subprocess.run(
-                        [speaker_bin, "-v", lang, clean],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=8,
-                        check=False,
-                    ),
-                    daemon=True,
-                ).start()
+                self._tts_queue.put_nowait((clean, lang))
                 spoken = True
-            except Exception as exc:
-                self.events.log("AUDIO_TTS", "WARN", f"Không phát được loa ({exc}); đã ghi log TTS.")
+            except queue.Full:
+                try:
+                    self._tts_queue.get_nowait()
+                    self._tts_queue.put_nowait((clean, lang))
+                    spoken = True
+                except Exception:
+                    pass
+        self._last_tts_hw_played = spoken
 
         if spoken:
-            self.events.log("AUDIO_TTS", "INFO", f"Phát loa ({speaker_bin}): \"{clean}\"")
+            if not auto:
+                self.events.log("AUDIO_TTS", "INFO", f"Phát loa ({self._speaker_bin}): \"{clean}\"")
         else:
-            self.events.log("AUDIO_TTS", "WARN", f"Chưa cài espeak/espeak-ng (hoặc không có loa). Đã mô phỏng TTS: \"{clean}\"")
-        return {"ok": True, "text": clean, "hardware_played": spoken}
+            if not auto:
+                self.events.log(
+                    "AUDIO_TTS",
+                    "WARN",
+                    f"Chưa cài espeak/espeak-ng trên thiết bị. Đã đẩy TTS lên trình duyệt: \"{clean}\"",
+                )
+        return {"ok": True, "id": tts_id, "text": clean, "priority": priority, "hardware_played": spoken}
+
+    def _maybe_announce_obstacles(self, obstacles: List[Dict[str, Any]], any_emg: bool, us_dist: Optional[float], emg_thresh: float) -> None:
+        if not bool(self.config_store.get("tts_enabled", True)):
+            return
+        now = time.time()
+        emg_cd = float(self.config_store.get("emergency_tts_cooldown_s", 1.5))
+        norm_cd = float(self.config_store.get("tts_cooldown_s", 2.8))
+
+        # Prune stale track history (>20s)
+        if len(self._announced_tracks) > 60:
+            self._announced_tracks = {k: v for k, v in self._announced_tracks.items() if now - v[0] < 20.0}
+
+        # Filter to actionable obstacles
+        candidates = [
+            o for o in obstacles
+            if (o.get("class_name", "").lower() not in NON_OBSTACLE_CLASSES)
+            and (o.get("distance_m") is None or float(o["distance_m"]) <= 4.0)
+        ]
+        if not candidates:
+            if any_emg and us_dist is not None and (now - self._last_auto_emg_ts >= emg_cd):
+                self._last_auto_emg_ts = now
+                self.speak_tts(f"Dừng lại! Vật cản {us_dist:.1f} mét", priority="emergency", auto=True)
+            return
+
+        top = candidates[0]
+        vi_name = _vi_label(top["class_name"])
+        dist = float(top.get("distance_m") or 2.0)
+        lane = top.get("lane", "center")
+        tid = int(top.get("track_id", -1))
+
+        # Emergency speech interrupts normal cooldown
+        if any_emg or (dist < emg_thresh and lane == "center"):
+            if now - self._last_auto_emg_ts >= emg_cd:
+                self._last_auto_emg_ts = now
+                self._announced_tracks[tid] = (now, dist)
+                msg = f"Dừng lại! Có {vi_name} {_lane_vi(lane)} {dist:.1f} mét"
+                self.speak_tts(msg, priority="emergency", auto=True)
+            return
+
+        # Normal guidance cooldown
+        if now - self._last_auto_tts_ts < norm_cd:
+            return
+
+        prev = self._announced_tracks.get(tid)
+        # Speak if new track, or moved significantly closer (>=0.6m), or >8s elapsed
+        should_speak = (
+            prev is None
+            or (prev[1] - dist >= 0.6)
+            or (now - prev[0] >= 8.0)
+        )
+        if not should_speak:
+            return
+
+        self._last_auto_tts_ts = now
+        self._announced_tracks[tid] = (now, dist)
+
+        if lane == "center":
+            has_left = any(o.get("lane") == "left" for o in candidates[1:])
+            has_right = any(o.get("lane") == "right" for o in candidates[1:])
+            if not has_right:
+                msg = f"Có {vi_name} phía trước {dist:.1f} mét, né sang phải"
+            elif not has_left:
+                msg = f"Có {vi_name} phía trước {dist:.1f} mét, né sang trái"
+            else:
+                msg = f"Chú ý {vi_name} chắn phía trước {dist:.1f} mét"
+        else:
+            msg = f"Có {vi_name} {_lane_vi(lane)} {dist:.1f} mét"
+
+        self.speak_tts(msg, priority="normal", auto=True)
 
     def update_settings(self, patch: Dict[str, Any]) -> Dict[str, Any]:
         clean = {k: v for k, v in patch.items() if v is not None}
@@ -450,6 +623,12 @@ class EdgePipelineEngine:
                 self._detector.nms_thresh = max(0.10, min(0.95, float(clean["nms_threshold"])))
         if "emergency_distance_m" in clean:
             self.ultrasonic.set_emergency_distance(float(clean["emergency_distance_m"]))
+        if any(k in clean for k in ("ultrasonic_trig_pin", "ultrasonic_echo_pin", "ultrasonic_poll_rate_hz")):
+            self.ultrasonic.set_pins(
+                trig_pin=int(updated.get("ultrasonic_trig_pin", 27)),
+                echo_pin=int(updated.get("ultrasonic_echo_pin", 17)),
+                poll_rate_hz=int(updated.get("ultrasonic_poll_rate_hz", 15)),
+            )
         if "geofence_radius_m" in clean or "home_lat" in clean or "home_lng" in clean:
             self.gps.set_home(
                 lat=clean.get("home_lat"),
@@ -622,6 +801,9 @@ class EdgePipelineEngine:
                     self._emergency_reason = emg_reason
                 self.events.clear_warning("engine.loop")
 
+                # 6. Auto voice navigation (browser Web Speech + Pi speaker queue)
+                self._maybe_announce_obstacles(obstacles, any_emg, us_dist, emg_thresh)
+
             except Exception as exc:
                 self.events.set_warning(
                     "engine.loop",
@@ -766,7 +948,11 @@ class EdgePipelineEngine:
             "warnings": warnings,
             "degraded": len(warnings) > 0,
             "tts": {
+                "last_id": self._last_tts_id,
                 "last_text": self._last_tts_text,
                 "last_ts": self._last_tts_ts,
+                "last_priority": self._last_tts_priority,
+                "hardware_played": self._last_tts_hw_played,
+                "enabled": bool(self.config_store.get("tts_enabled", True)),
             },
         }

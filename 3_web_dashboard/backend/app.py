@@ -69,6 +69,11 @@ class SettingsUpdateRequest(BaseModel):
     conf_threshold: Optional[float] = Field(None, ge=0.05, le=0.95)
     nms_threshold: Optional[float] = Field(None, ge=0.10, le=0.95)
     emergency_distance_m: Optional[float] = Field(None, ge=0.2, le=3.5)
+    ultrasonic_trig_pin: Optional[int] = Field(None, ge=2, le=27)
+    ultrasonic_echo_pin: Optional[int] = Field(None, ge=2, le=27)
+    ultrasonic_poll_rate_hz: Optional[int] = Field(None, ge=2, le=20)
+    tts_enabled: Optional[bool] = None
+    tts_cooldown_s: Optional[float] = Field(None, ge=1.0, le=30.0)
     home_lat: Optional[float] = None
     home_lng: Optional[float] = None
     geofence_radius_m: Optional[float] = Field(None, ge=10.0, le=10000.0)

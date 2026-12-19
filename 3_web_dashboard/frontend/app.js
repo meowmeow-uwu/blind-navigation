@@ -21,9 +21,64 @@ const St = {
 	logs: [],
 	lastLogFetch: 0,
 	lastAlertFetch: 0,
+	browserVoice: false,
+	lastSpokenTtsId: 0,
+	audioCtx: null,
+	mapLayer: "g_road",
 };
 
 const MapRef = { osm: null, tile: null, usr: null, trl: null, hom: null };
+const MAP_LAYERS = {
+	g_road: { url: "https://mt{s}.google.com/vt/lyrs=m&hl=vi&x={x}&y={y}&z={z}", subdomains: ["0", "1", "2", "3"], maxZoom: 21, attribution: "© Google Maps" },
+	g_sat: { url: "https://mt{s}.google.com/vt/lyrs=s&hl=vi&x={x}&y={y}&z={z}", subdomains: ["0", "1", "2", "3"], maxZoom: 21, attribution: "© Google Satellite" },
+	g_hybrid: { url: "https://mt{s}.google.com/vt/lyrs=y&hl=vi&x={x}&y={y}&z={z}", subdomains: ["0", "1", "2", "3"], maxZoom: 21, attribution: "© Google Hybrid" },
+	carto_dark: { url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", subdomains: "abcd", maxZoom: 20, attribution: "© CartoDB" },
+};
+
+function ensureAudioCtx() {
+	if (!St.audioCtx) {
+		const Ctx = window.AudioContext || window.webkitAudioContext;
+		if (Ctx) St.audioCtx = new Ctx();
+	}
+	if (St.audioCtx && St.audioCtx.state === "suspended") {
+		St.audioCtx.resume().catch(() => {});
+	}
+}
+
+function playEmergencyBeep(freq = 1350, duration = 0.09) {
+	if (!St.browserVoice) return;
+	try {
+		ensureAudioCtx();
+		if (!St.audioCtx) return;
+		const osc = St.audioCtx.createOscillator();
+		const gain = St.audioCtx.createGain();
+		osc.type = "square";
+		osc.frequency.value = freq;
+		gain.gain.value = 0.12;
+		osc.connect(gain);
+		gain.connect(St.audioCtx.destination);
+		osc.start();
+		setTimeout(() => { osc.stop(); osc.disconnect(); }, duration * 1000);
+	} catch (_) {}
+}
+
+function speakBrowser(text, priority = "normal") {
+	if (!text) return;
+	if (priority === "emergency") playEmergencyBeep();
+	if (!St.browserVoice || !("speechSynthesis" in window)) return;
+	try {
+		if (priority === "emergency" || window.speechSynthesis.speaking) {
+			window.speechSynthesis.cancel();
+		}
+		const utt = new SpeechSynthesisUtterance(text);
+		utt.lang = "vi-VN";
+		utt.rate = priority === "emergency" ? 1.15 : 1.02;
+		const voices = window.speechSynthesis.getVoices() || [];
+		const viVoice = voices.find((v) => (v.lang || "").toLowerCase().startsWith("vi"));
+		if (viVoice) utt.voice = viVoice;
+		window.speechSynthesis.speak(utt);
+	} catch (_) {}
+}
 const el = (id) => document.getElementById(id);
 const fmt = (v, d = 2) => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? Number(v).toFixed(d) : "--";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -236,6 +291,10 @@ async function loadSettings() {
 		el("cfg_nms").value = s.nms_threshold ?? 0.45;
 		el("cfg_emg").value = s.emergency_distance_m ?? 1.0;
 		el("cfg_rad").value = s.geofence_radius_m ?? 250;
+		el("cfg_trig").value = s.ultrasonic_trig_pin ?? 27;
+		el("cfg_echo").value = s.ultrasonic_echo_pin ?? 17;
+		el("cfg_us_hz").value = s.ultrasonic_poll_rate_hz ?? 15;
+		el("cfg_tts_cd").value = s.tts_cooldown_s ?? 2.8;
 	} catch (_) {}
 }
 
@@ -249,6 +308,10 @@ async function saveSettings() {
 		nms_threshold: parseFloat(el("cfg_nms").value),
 		emergency_distance_m: parseFloat(el("cfg_emg").value),
 		geofence_radius_m: parseFloat(el("cfg_rad").value),
+		ultrasonic_trig_pin: parseInt(el("cfg_trig").value, 10),
+		ultrasonic_echo_pin: parseInt(el("cfg_echo").value, 10),
+		ultrasonic_poll_rate_hz: parseInt(el("cfg_us_hz").value, 10),
+		tts_cooldown_s: parseFloat(el("cfg_tts_cd").value),
 	};
 	try {
 		await apiFetch("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
@@ -370,6 +433,24 @@ function updateUI(d) {
 	drawRadar(obs);
 	updateGpsUI(g, d.geofence_breach);
 
+	// Auto voice guidance sync from backend
+	const tts = d.tts || {};
+	if (tts.last_text) {
+		el("tts_last").textContent = `Câu cảnh báo gần nhất (${tts.last_priority === "emergency" ? "KHẨN" : "dẫn hướng"}): "${tts.last_text}"`;
+	}
+	if (tts.last_id && tts.last_id !== St.lastSpokenTtsId) {
+		if (St.lastSpokenTtsId !== 0) {
+			el("p_st").textContent = tts.last_priority === "emergency" ? "KHẨN CẤP" : "Đang đọc";
+			el("p_st").className = "tag " + (tts.last_priority === "emergency" ? "dng" : "inf");
+			speakBrowser(tts.last_text, tts.last_priority || "normal");
+			setTimeout(() => {
+				el("p_st").textContent = St.browserVoice ? "Loa web: BẬT" : "Sẵn sàng";
+				el("p_st").className = "tag ok";
+			}, 1600);
+		}
+		St.lastSpokenTtsId = tts.last_id;
+	}
+
 	// Hardware tab
 	if (St.tab === "hw") renderHardwareTab(d.hardware, warnings);
 
@@ -412,11 +493,34 @@ function drawRadar(obs) {
 	ctx.fillStyle = "#22d3ee"; ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI * 2); ctx.fill();
 }
 
+function setMapLayer(key) {
+	if (!MapRef.osm) return;
+	const cfg = MAP_LAYERS[key] || MAP_LAYERS.g_road;
+	St.mapLayer = key;
+	if (MapRef.tile) {
+		try { MapRef.osm.removeLayer(MapRef.tile); } catch (_) {}
+	}
+	MapRef.tile = L.tileLayer(cfg.url, {
+		subdomains: cfg.subdomains,
+		maxZoom: cfg.maxZoom,
+		attribution: cfg.attribution,
+	}).addTo(MapRef.osm);
+}
+
 function initMap() {
-	if (typeof L === "undefined") return;
+	if (typeof L === "undefined") {
+		const mbox = el("m_osm");
+		if (mbox) mbox.innerHTML = `<div style="display:grid;place-items:center;height:100%;color:#f59e0b;padding:20px;text-align:center">Không tải được thư viện bản đồ Leaflet (cần kết nối Internet để hiển thị Google Maps).</div>`;
+		return;
+	}
 	try {
 		const m = L.map("m_osm").setView([16.0738, 108.1499], 18);
-		MapRef.tile = L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", { maxZoom: 20 }).addTo(m);
+		const cfg = MAP_LAYERS.g_road;
+		MapRef.tile = L.tileLayer(cfg.url, {
+			subdomains: cfg.subdomains,
+			maxZoom: cfg.maxZoom,
+			attribution: cfg.attribution,
+		}).addTo(m);
 		MapRef.hom = L.circle([16.0738, 108.1499], { radius: 250, color: "#10b981", fillColor: "#10b981", fillOpacity: 0.09, weight: 2 }).addTo(m);
 		MapRef.trl = L.polyline([], { color: "#22d3ee", weight: 3 }).addTo(m);
 		MapRef.usr = L.circleMarker([16.0738, 108.1499], { radius: 9, color: "#fff", weight: 3, fillColor: "#0891b2", fillOpacity: 1 }).addTo(m);
@@ -426,6 +530,10 @@ function initMap() {
 
 function updateGpsUI(g, breach) {
 	el("m_crd").textContent = `GPS ${fmt(g.lat, 6)}, ${fmt(g.lng, 6)}${g.simulated ? " (mô phỏng)" : ""}`;
+	const ext = el("a_gmap_ext");
+	if (ext && g.lat != null && g.lng != null) {
+		ext.href = `https://www.google.com/maps?q=${g.lat},${g.lng}`;
+	}
 	el("g_lat").textContent = fmt(g.lat, 6);
 	el("g_lng").textContent = fmt(g.lng, 6);
 	el("g_hdg").textContent = `${fmt(g.heading_deg, 0)}°`;
@@ -604,12 +712,8 @@ function init() {
 		St.theme = St.theme === "dark" ? "light" : "dark";
 		document.documentElement.setAttribute("data-theme", St.theme);
 		el("t_thm").textContent = St.theme === "dark" ? "Chế độ Sáng" : "Chế độ Tối";
-		if (MapRef.tile) {
-			MapRef.tile.setUrl(St.theme === "dark"
-				? "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-				: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png");
-		}
 	});
+	el("sel_map_layer").addEventListener("change", (e) => setMapLayer(e.target.value));
 
 	// AI controls
 	el("b_apply_ai").addEventListener("click", applyModelAndTracker);
@@ -662,12 +766,40 @@ function init() {
 		} catch (err) { toast(err.message, "err"); }
 	}));
 
-	// TTS
+	// TTS + Browser Audio
+	const updateVoiceBtn = () => {
+		const btn = el("b_voice_tog");
+		btn.textContent = St.browserVoice ? "🔊 Loa trình duyệt: BẬT" : "🔇 Bật loa trình duyệt";
+		btn.className = St.browserVoice ? "btn sm dng" : "btn sm ok";
+		el("p_st").textContent = St.browserVoice ? "Loa web: BẬT" : "Sẵn sàng";
+	};
+	el("b_voice_tog").addEventListener("click", () => {
+		St.browserVoice = !St.browserVoice;
+		if (St.browserVoice) {
+			ensureAudioCtx();
+			if ("speechSynthesis" in window) window.speechSynthesis.getVoices();
+			speakBrowser("Đã bật giọng nói cảnh báo tiếng Việt", "normal");
+			toast("Đã bật tự động đọc cảnh báo trên trình duyệt!", "ok");
+		} else {
+			try { window.speechSynthesis?.cancel(); } catch (_) {}
+			toast("Đã tắt loa trình duyệt.", "wrn");
+		}
+		updateVoiceBtn();
+	});
+	el("b_voice_test").addEventListener("click", () => {
+		if (!St.browserVoice) {
+			St.browserVoice = true;
+			ensureAudioCtx();
+			updateVoiceBtn();
+		}
+		speakBrowser("Hệ thống đang hoạt động bình thường. Phát hiện người phía trước hai mét", "normal");
+	});
 	const sendTts = async (txt) => {
 		if (!txt.trim()) return;
 		try {
 			const res = await apiFetch("/api/tts", { method: "POST", body: JSON.stringify({ text: txt }) });
-			toast(res.hardware_played ? `Đã phát loa: "${txt}"` : `Đã mô phỏng TTS: "${txt}"`, res.hardware_played ? "ok" : "wrn");
+			speakBrowser(txt, "normal");
+			toast(res.hardware_played ? `Đã phát loa Pi: "${txt}"` : `Đã phát lên trình duyệt: "${txt}"`, "ok");
 		} catch (err) { toast(err.message, "err"); }
 	};
 	el("b_tts").addEventListener("click", () => { sendTts(el("i_tts").value); el("i_tts").value = ""; });
