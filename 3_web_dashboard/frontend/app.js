@@ -426,15 +426,38 @@ function updateUI(d) {
 	el("u_tag").textContent = dist == null ? "Mất tín hiệu" : (dist < (us.emergency_distance_m ?? 1.0) ? "Khẩn cấp" : (dist < 2.2 ? "Chú ý" : "An toàn"));
 	el("u_tag").className = "tag " + (dist == null ? "wrn" : (dist < (us.emergency_distance_m ?? 1.0) ? "dng" : (dist < 2.2 ? "wrn" : "ok")));
 
-	// Obstacles
+	// Obstacles + active distance mode
+	const DMODE_NOTES = {
+		ultrasonic_only: "Chỉ dùng HC-SR04 cho cảnh báo khẩn cấp — bỏ qua ước lượng camera, hạn chế tối đa cảnh báo giả.",
+		camera_only: "Chỉ dùng Camera AI ước lượng (lọc EMA + xác nhận 2 frame liên tiếp), bỏ qua siêu âm.",
+		auto_fusion: "Ưu tiên HC-SR04 (giữ mẫu 0.8s khi mất echo ngắn); chỉ fallback camera khi mất tín hiệu siêu âm hẳn.",
+	};
+	const activeDmode = d.distance_mode || "ultrasonic_only";
+	document.querySelectorAll("[data-dmode]").forEach((b) => {
+		b.classList.toggle("act", b.dataset.dmode === activeDmode);
+	});
+	el("dmode_note").textContent = DMODE_NOTES[activeDmode] || "";
+
 	const obs = d.obstacles || [];
 	const lanVi = { left: "Trái", center: "Giữa", right: "Phải" };
+	const srcTag = {
+		ultrasonic_only: "US",
+		camera_only: "CAM",
+		fused_us_cam: "US+CAM",
+		"fused_us+cam": "US+CAM",
+		us_hold: "US*",
+		no_distance: "--",
+	};
 	const obsHtml = obs.length
-		? obs.map((o) => `
+		? obs.map((o) => {
+			const dmTxt = (o.distance_m !== null && o.distance_m !== undefined) ? `${fmt(o.distance_m, 2)}m` : "--";
+			const sLbl = srcTag[o.source] || o.source || "";
+			return `
 			<div class="obs_i ${o.is_emergency ? "emg" : ""}">
-				<div><strong>${o.track_id >= 0 ? "#" + o.track_id + " " : ""}${esc(o.class_name)}</strong> · ${lanVi[o.lane] || o.lane} <span class="mut">(${Math.round((o.confidence || 0) * 100)}%)</span></div>
-				<strong>${fmt(o.distance_m, 2)}m</strong>
-			</div>`).join("")
+				<div><strong>${o.track_id >= 0 ? "#" + o.track_id + " " : ""}${esc(o.class_name)}</strong> · ${lanVi[o.lane] || o.lane} <span class="mut">(${Math.round((o.confidence || 0) * 100)}% · ${esc(sLbl)})</span></div>
+				<strong>${dmTxt}</strong>
+			</div>`;
+		}).join("")
 		: `<div class="mut">Chưa có vật cản trong khung hình.</div>`;
 	el("l_obs").innerHTML = obsHtml;
 	el("l_obs2").innerHTML = obsHtml;
@@ -787,6 +810,18 @@ function init() {
 		if (document.fullscreenElement) document.exitFullscreen();
 		else box.requestFullscreen?.();
 	});
+
+	// Distance mode 3-way selector
+	document.querySelectorAll("[data-dmode]").forEach((b) => b.addEventListener("click", async () => {
+		try {
+			const res = await apiFetch("/api/distance/mode", {
+				method: "POST",
+				body: JSON.stringify({ mode: b.dataset.dmode }),
+			});
+			document.querySelectorAll("[data-dmode]").forEach((x) => x.classList.toggle("act", x === b));
+			toast(res.label || "Đã đổi chế độ đo khoảng cách.", "ok");
+		} catch (err) { toast(err.message, "err"); }
+	}));
 
 	// Quick scenarios
 	document.querySelectorAll("[data-scn]").forEach((b) => b.addEventListener("click", async () => {

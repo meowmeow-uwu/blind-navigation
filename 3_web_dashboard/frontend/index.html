@@ -233,12 +233,21 @@
 
 					<div class="col_s">
 						<div class="crd">
-							<div class="c_hd"><div class="c_tt">Cảm biến Siêu âm HC-SR04</div><span class="tag ok" id="u_tag">An toàn</span></div>
+							<div class="c_hd"><div class="c_tt">Cảm biến Siêu âm HC-SR04 &amp; Nguồn đo</div><span class="tag ok" id="u_tag">An toàn</span></div>
 							<div class="big" id="u_dst">-- m</div>
 							<div class="mut">Chùm sóng <span id="u_beam">30</span>° · Ngưỡng khẩn <span id="u_thr">1.0m</span></div>
 							<div class="bar_w">
 								<div class="bar_t"><div class="bar_f" id="u_bar"></div><div class="bar_m" id="u_mrk"></div></div>
 								<div class="bar_l"><span>0m</span><span>1m</span><span>2m</span><span>3m</span><span>4m</span></div>
+							</div>
+							<div class="dmode-wrap">
+								<span class="lbl">Chế độ đo khoảng cách:</span>
+								<div class="dmode-seg" id="dmode_seg">
+									<button type="button" class="dmode-btn" data-dmode="ultrasonic_only">Chỉ Siêu âm</button>
+									<button type="button" class="dmode-btn" data-dmode="camera_only">Chỉ Camera</button>
+									<button type="button" class="dmode-btn" data-dmode="auto_fusion">Tự động 2 nguồn</button>
+								</div>
+								<div class="mut" id="dmode_note" style="font-size:11px">Chỉ dùng HC-SR04 cho cảnh báo khẩn cấp — tránh cảnh báo giả từ camera.</div>
 							</div>
 						</div>
 

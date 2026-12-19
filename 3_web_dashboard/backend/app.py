@@ -64,11 +64,16 @@ class TtsRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=300)
 
 
+class DistanceModeRequest(BaseModel):
+    mode: str = Field(..., pattern="^(ultrasonic_only|camera_only|auto_fusion)$")
+
+
 class SettingsUpdateRequest(BaseModel):
     device_name: Optional[str] = None
     conf_threshold: Optional[float] = Field(None, ge=0.05, le=0.95)
     nms_threshold: Optional[float] = Field(None, ge=0.10, le=0.95)
     emergency_distance_m: Optional[float] = Field(None, ge=0.2, le=3.5)
+    distance_mode: Optional[str] = Field(None, pattern="^(ultrasonic_only|camera_only|auto_fusion)$")
     ultrasonic_trig_pin: Optional[int] = Field(None, ge=2, le=27)
     ultrasonic_echo_pin: Optional[int] = Field(None, ge=2, le=27)
     ultrasonic_poll_rate_hz: Optional[int] = Field(None, ge=2, le=20)
@@ -251,6 +256,15 @@ async def camera_source(req: CameraSourceRequest):
 async def hardware_simulate(req: SimulateRequest):
     try:
         res = engine.set_scenario(req.scenario, distance_m=req.distance_m)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, **res}
+
+
+@app.post("/api/distance/mode")
+async def set_distance_mode(req: DistanceModeRequest):
+    try:
+        res = engine.set_distance_mode(req.mode)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, **res}

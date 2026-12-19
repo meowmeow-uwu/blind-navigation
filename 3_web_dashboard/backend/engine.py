@@ -324,6 +324,15 @@ class EdgePipelineEngine:
             else None
         )
         self._frame_counter: int = 0
+        # 3-mode distance source control: "ultrasonic_only" | "camera_only" | "auto_fusion"
+        init_dmode = str(cfg.get("distance_mode", "ultrasonic_only"))
+        if init_dmode not in ("ultrasonic_only", "camera_only", "auto_fusion"):
+            init_dmode = "ultrasonic_only"
+        self._distance_mode: str = init_dmode
+        self._track_dist_ema: Dict[int, float] = {}
+        self._last_valid_us_dist: Optional[float] = None
+        self._last_valid_us_ts: float = 0.0
+        self._cam_emg_streak: int = 0
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -388,8 +397,26 @@ class EdgePipelineEngine:
                 degraded_mode="no_detector",
             )
 
+    def set_distance_mode(self, mode: str) -> Dict[str, Any]:
+        if mode not in ("ultrasonic_only", "camera_only", "auto_fusion"):
+            raise ValueError(f"Chế độ đo khoảng cách không hợp lệ: {mode}")
+        with self._state_lock:
+            self._distance_mode = mode
+            self._cam_emg_streak = 0
+            self._track_dist_ema.clear()
+        self.config_store.update({"distance_mode": mode})
+        labels = {
+            "ultrasonic_only": "Chỉ Siêu âm HC-SR04 (ổn định, chống cảnh báo giả)",
+            "camera_only": "Chỉ Camera AI (ước lượng có lọc EMA)",
+            "auto_fusion": "Kết hợp tự động (ưu tiên Siêu âm + giữ mẫu 0.8s + chống nhiễu)",
+        }
+        self.events.log("SYSTEM", "INFO", f"Đã đổi chế độ đo khoảng cách: {labels[mode]}")
+        return {"distance_mode": mode, "label": labels[mode]}
+
     def _on_ultrasonic_emergency(self, distance_m: float) -> None:
-        # Lightweight non-blocking callback for <30ms emergency flagging
+        # Ignore ultrasonic interrupts when user explicitly chose camera_only mode
+        if self._distance_mode == "camera_only":
+            return
         with self._state_lock:
             self._emergency = True
             self._emergency_reason = f"Cảnh báo siêu âm tức thời: vật cản {distance_m:.2f} m"
@@ -695,14 +722,18 @@ class EdgePipelineEngine:
             if self._tts_proc is not None and self._tts_proc.poll() is None:
                 return
 
-        # Filter to real obstacles within guidance zone [emg_thresh, 3.0m]
+        # Filter to real obstacles (ignore background classes & raw unlabelled when none)
         track_by_id = {getattr(t, "track_id", -999): t for t in tracked_items}
-        actionable = [
-            o for o in obstacles
-            if (o.get("class_name", "").lower() not in NON_OBSTACLE_CLASSES)
-            and (emg_thresh <= float(o.get("distance_m", 99.0)) <= 3.0)
-            and int(o.get("track_id", -1)) >= 0
-        ]
+        actionable = []
+        for o in obstacles:
+            if o.get("class_name", "").lower() in NON_OBSTACLE_CLASSES:
+                continue
+            if int(o.get("track_id", -1)) < 0:
+                continue
+            dm = o.get("distance_m")
+            if dm is not None and not (emg_thresh <= float(dm) <= 3.0):
+                continue
+            actionable.append(o)
         if not actionable:
             self._audio_mode = "safe"
             return
@@ -718,13 +749,14 @@ class EdgePipelineEngine:
         # Pick ONLY the single highest-priority obstacle needing announcement
         for obs in actionable:
             tid = int(obs["track_id"])
-            dist = float(obs["distance_m"])
+            dist_val = obs.get("distance_m")
+            dist_for_mem = float(dist_val) if dist_val is not None else 2.0
             risk = float(obs.get("risk_score", 0.5))
             trk = track_by_id.get(tid)
 
             # Silent Tracking check (byte_tracker.TrackedItem.should_reannounce)
             if trk is not None and hasattr(trk, "should_reannounce"):
-                if not trk.should_reannounce(dist):
+                if not trk.should_reannounce(dist_for_mem):
                     continue
             elif self._track_state_mgr is not None:
                 if not self._track_state_mgr.should_alert(tid, risk):
@@ -744,7 +776,7 @@ class EdgePipelineEngine:
             self._last_spoken_key_ts = now
             self._audio_mode = "guidance"
             if trk is not None and hasattr(trk, "mark_announced"):
-                trk.mark_announced(dist)
+                trk.mark_announced(dist_for_mem)
             if self._track_state_mgr is not None:
                 self._track_state_mgr.should_alert(tid, risk)
             self.speak_tts(phrase, priority="guidance", auto=True)
@@ -764,6 +796,8 @@ class EdgePipelineEngine:
             self.ultrasonic.set_emergency_distance(float(clean["emergency_distance_m"]))
             if self._fusion_engine is not None:
                 self._fusion_engine.emergency_distance_m = float(clean["emergency_distance_m"])
+        if "distance_mode" in clean:
+            self.set_distance_mode(str(clean["distance_mode"]))
         if any(k in clean for k in ("ultrasonic_trig_pin", "ultrasonic_echo_pin", "ultrasonic_poll_rate_hz")):
             self.ultrasonic.set_pins(
                 trig_pin=int(updated.get("ultrasonic_trig_pin", 27)),
@@ -844,84 +878,89 @@ class EdgePipelineEngine:
                 with self._tracker_lock:
                     tracked_items = self.tracker.update(detections, frame=frame)
 
-                # 3. Ultrasonic reading & Sensor Fusion (reusing 2_edge_device/core/fusion_engine.py)
+                # 3. Distance estimation according to selected 3-way mode:
+                #    - ultrasonic_only: NO camera distance mixing, NO false camera emergency alerts
+                #    - camera_only:     EMA-smoothed camera distance + 2-frame emergency debounce
+                #    - auto_fusion:     prefer HC-SR04 (with 0.8s brief-dropout hold) + debounced camera fallback
+                dmode = self._distance_mode
                 us_data = self.ultrasonic.get_reading()
-                us_dist = us_data.get("distance_m")
+                raw_us_dist = us_data.get("distance_m")
                 emg_thresh = float(us_data.get("emergency_distance_m", 1.0))
+                now_s = time.time()
+
+                # Hold last valid ultrasonic reading briefly (0.8s) to ride over isolated echo timeouts
+                if raw_us_dist is not None:
+                    self._last_valid_us_dist = float(raw_us_dist)
+                    self._last_valid_us_ts = now_s
+                held_us_dist: Optional[float] = (
+                    self._last_valid_us_dist
+                    if (self._last_valid_us_dist is not None and (now_s - self._last_valid_us_ts) <= 0.8)
+                    else None
+                )
+
+                # Prune stale EMA cache
+                if len(self._track_dist_ema) > 80:
+                    active_ids = {int(t.track_id) for t in tracked_items}
+                    self._track_dist_ema = {k: v for k, v in self._track_dist_ema.items() if k in active_ids}
+
+                def smooth_cam_dist(tid: int, bbox: Tuple[int, int, int, int]) -> float:
+                    raw = _estimate_distance_pinhole(bbox, img_w, img_h)
+                    prev = self._track_dist_ema.get(tid)
+                    val = raw if prev is None else (0.72 * prev + 0.28 * raw)
+                    self._track_dist_ema[tid] = val
+                    return round(val, 2)
 
                 obstacles: List[Dict[str, Any]] = []
                 any_emg = False
                 emg_reason = ""
 
-                if self._fusion_engine is not None and TrackedItem is not None and all(isinstance(t, TrackedItem) for t in tracked_items):
-                    self._fusion_engine.cam_estimator.frame_width = img_w
-                    self._fusion_engine.cam_estimator.frame_height = img_h
-                    self._fusion_engine.cam_estimator.c_x = img_w / 2.0
-                    self._fusion_engine.cam_estimator.c_y = img_h / 2.0
-                    fused_list, global_emg = self._fusion_engine.fuse(tracked_items, us_dist)
-                    any_emg = bool(global_emg) or (us_dist is not None and us_dist < emg_thresh)
-                    for o in fused_list:
-                        if o.is_emergency and not emg_reason:
-                            emg_reason = f"{_vi_label(o.class_name)} {_lane_vi(o.lane)} ({o.distance_m:.2f} m)"
-                        obstacles.append({
-                            "track_id": int(o.track_id),
-                            "class_name": str(o.class_name),
-                            "confidence": round(float(o.confidence), 2),
-                            "bbox": [int(v) for v in o.bbox],
-                            "lane": str(o.lane),
-                            "distance_m": round(float(o.distance_m), 2),
-                            "risk_score": round(float(o.risk_score), 3),
-                            "ttc_seconds": round(float(o.ttc_seconds), 1),
-                            "is_emergency": bool(o.is_emergency),
-                            "source": str(o.source_status),
-                        })
-                    if any_emg and not emg_reason and us_dist is not None:
-                        emg_reason = f"Vật cản siêu âm ở {us_dist:.2f} m"
-                else:
-                    if us_dist is not None and us_dist < emg_thresh:
+                if dmode == "ultrasonic_only":
+                    self._cam_emg_streak = 0
+                    eff_us = held_us_dist if raw_us_dist is None else float(raw_us_dist)
+                    if eff_us is not None and eff_us < emg_thresh:
                         any_emg = True
-                        emg_reason = f"Vật cản siêu âm ở {us_dist:.2f} m"
+                        emg_reason = f"Vật cản siêu âm ở {eff_us:.2f} m"
+
                     center_candidates = []
                     for trk in tracked_items:
                         bbox = tuple(int(v) for v in trk.bbox)
                         lane = _classify_lane(bbox, img_w)
-                        est_d = _estimate_distance_pinhole(bbox, img_w, img_h)
+                        area = max(1, (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]))
                         if lane == "center":
-                            center_candidates.append((est_d, trk.track_id))
-                    center_candidates.sort(key=lambda x: x[0])
-                    us_target_tid = center_candidates[0][1] if (center_candidates and us_dist is not None) else None
+                            center_candidates.append((area, int(trk.track_id)))
+                    center_candidates.sort(key=lambda x: x[0], reverse=True)
+                    us_target_tid = center_candidates[0][1] if (center_candidates and eff_us is not None) else None
 
-                    if us_dist is not None and us_dist < 1.8 and not center_candidates:
+                    if eff_us is not None and eff_us < 1.8 and not center_candidates:
                         obstacles.append({
                             "track_id": -1,
                             "class_name": "vật cản",
                             "confidence": 1.0,
                             "bbox": [int(img_w * 0.30), int(img_h * 0.25), int(img_w * 0.70), int(img_h * 0.85)],
                             "lane": "center",
-                            "distance_m": round(us_dist, 2),
-                            "risk_score": 0.94 if us_dist < emg_thresh else 0.74,
-                            "is_emergency": us_dist < emg_thresh,
-                            "source": "unlabeled_obstacle",
+                            "distance_m": round(eff_us, 2),
+                            "risk_score": 0.95 if eff_us < emg_thresh else 0.75,
+                            "is_emergency": eff_us < emg_thresh,
+                            "source": "ultrasonic_only",
                         })
 
                     for trk in tracked_items:
                         bbox = tuple(int(v) for v in trk.bbox)
                         lane = _classify_lane(bbox, img_w)
-                        est_d = _estimate_distance_pinhole(bbox, img_w, img_h)
-                        if trk.track_id == us_target_tid and us_dist is not None:
-                            dist = round(us_dist, 2)
-                            src = "two_sources_matched"
+                        tid = int(trk.track_id)
+                        if tid == us_target_tid and eff_us is not None:
+                            dist: Optional[float] = round(eff_us, 2)
+                            src = "ultrasonic_only"
+                            is_emg = (eff_us < emg_thresh)
+                            risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
                         else:
-                            dist = est_d
-                            src = "camera_only"
-                        risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
-                        is_emg = (dist < emg_thresh and lane == "center")
-                        if is_emg:
-                            any_emg = True
-                            if not emg_reason:
-                                emg_reason = f"{_vi_label(trk.class_name)} {_lane_vi(lane)} ({dist:.2f} m)"
+                            dist = None
+                            src = "no_distance"
+                            is_emg = False
+                            # Rank purely by class danger + center heading (never noisy camera distance!)
+                            risk = _compute_risk_score(2.2, trk.class_name, bbox, img_w)
                         obstacles.append({
-                            "track_id": int(trk.track_id),
+                            "track_id": tid,
                             "class_name": str(trk.class_name),
                             "confidence": round(float(trk.confidence), 2),
                             "bbox": list(bbox),
@@ -932,6 +971,112 @@ class EdgePipelineEngine:
                             "source": src,
                         })
                     obstacles.sort(key=lambda o: o["risk_score"], reverse=True)
+
+                elif dmode == "camera_only":
+                    frame_cam_emg = False
+                    cam_emg_msg = ""
+                    for trk in tracked_items:
+                        bbox = tuple(int(v) for v in trk.bbox)
+                        lane = _classify_lane(bbox, img_w)
+                        tid = int(trk.track_id)
+                        dist = smooth_cam_dist(tid, bbox)
+                        risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
+                        is_emg = (dist < emg_thresh and lane == "center")
+                        if is_emg and not frame_cam_emg:
+                            frame_cam_emg = True
+                            cam_emg_msg = f"{_vi_label(trk.class_name)} {_lane_vi(lane)} (~{dist:.2f} m, camera)"
+                        obstacles.append({
+                            "track_id": tid,
+                            "class_name": str(trk.class_name),
+                            "confidence": round(float(trk.confidence), 2),
+                            "bbox": list(bbox),
+                            "lane": lane,
+                            "distance_m": dist,
+                            "risk_score": risk,
+                            "is_emergency": is_emg,
+                            "source": "camera_only",
+                        })
+                    obstacles.sort(key=lambda o: o["risk_score"], reverse=True)
+                    # Require 2 consecutive frames to suppress single-frame false alarms from camera
+                    self._cam_emg_streak = (self._cam_emg_streak + 1) if frame_cam_emg else 0
+                    if self._cam_emg_streak >= 2:
+                        any_emg = True
+                        emg_reason = cam_emg_msg
+                    else:
+                        for o in obstacles:
+                            o["is_emergency"] = False
+
+                else:  # auto_fusion (prefer HC-SR04 with hold window + smoothed/debounced camera fallback)
+                    eff_us = held_us_dist if raw_us_dist is None else float(raw_us_dist)
+                    if eff_us is not None and eff_us < emg_thresh:
+                        any_emg = True
+                        emg_reason = f"Vật cản siêu âm ở {eff_us:.2f} m"
+                        self._cam_emg_streak = 0
+
+                    center_candidates = []
+                    for trk in tracked_items:
+                        bbox = tuple(int(v) for v in trk.bbox)
+                        lane = _classify_lane(bbox, img_w)
+                        est_d = smooth_cam_dist(int(trk.track_id), bbox)
+                        if lane == "center":
+                            center_candidates.append((est_d, int(trk.track_id)))
+                    center_candidates.sort(key=lambda x: x[0])
+                    us_target_tid = center_candidates[0][1] if (center_candidates and eff_us is not None) else None
+
+                    if eff_us is not None and eff_us < 1.8 and not center_candidates:
+                        obstacles.append({
+                            "track_id": -1,
+                            "class_name": "vật cản",
+                            "confidence": 1.0,
+                            "bbox": [int(img_w * 0.30), int(img_h * 0.25), int(img_w * 0.70), int(img_h * 0.85)],
+                            "lane": "center",
+                            "distance_m": round(eff_us, 2),
+                            "risk_score": 0.94 if eff_us < emg_thresh else 0.74,
+                            "is_emergency": eff_us < emg_thresh,
+                            "source": "ultrasonic_only",
+                        })
+
+                    cam_emg_cand = False
+                    cam_emg_msg = ""
+                    for trk in tracked_items:
+                        bbox = tuple(int(v) for v in trk.bbox)
+                        lane = _classify_lane(bbox, img_w)
+                        tid = int(trk.track_id)
+                        est_d = self._track_dist_ema.get(tid) or smooth_cam_dist(tid, bbox)
+                        if tid == us_target_tid and eff_us is not None:
+                            dist = round(eff_us, 2)
+                            src = "fused_us+cam" if raw_us_dist is not None else "us_hold"
+                            is_emg = (eff_us < emg_thresh)
+                        else:
+                            dist = est_d
+                            src = "camera_only"
+                            # Only allow camera to warn emergency when ultrasonic has NO valid reading at all
+                            is_emg = (eff_us is None and dist < emg_thresh and lane == "center")
+                            if is_emg and not cam_emg_cand:
+                                cam_emg_cand = True
+                                cam_emg_msg = f"{_vi_label(trk.class_name)} {_lane_vi(lane)} (~{dist:.2f} m, dự phòng camera)"
+                        risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
+                        obstacles.append({
+                            "track_id": tid,
+                            "class_name": str(trk.class_name),
+                            "confidence": round(float(trk.confidence), 2),
+                            "bbox": list(bbox),
+                            "lane": lane,
+                            "distance_m": dist,
+                            "risk_score": risk,
+                            "is_emergency": is_emg,
+                            "source": src,
+                        })
+                    obstacles.sort(key=lambda o: o["risk_score"], reverse=True)
+                    if not any_emg:
+                        self._cam_emg_streak = (self._cam_emg_streak + 1) if cam_emg_cand else 0
+                        if self._cam_emg_streak >= 2:
+                            any_emg = True
+                            emg_reason = cam_emg_msg
+                        else:
+                            for o in obstacles:
+                                if o["source"] == "camera_only":
+                                    o["is_emergency"] = False
 
                 # 4. Update FPS
                 now = time.perf_counter()
@@ -971,7 +1116,8 @@ class EdgePipelineEngine:
                 self.events.clear_warning("engine.loop")
 
                 # 6. Exact 2_edge_device 3-tier Silent-Tracking Audio Policy
-                self._run_edge_audio_policy(obstacles, tracked_items, any_emg, us_dist, emg_thresh)
+                us_for_audio = None if dmode == "camera_only" else raw_us_dist
+                self._run_edge_audio_policy(obstacles, tracked_items, any_emg, us_for_audio, emg_thresh)
 
             except Exception as exc:
                 self.events.set_warning(
@@ -999,17 +1145,18 @@ class EdgePipelineEngine:
                 thumb_b64 = "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
         except Exception:
             pass
+        dist_str = f"{top_obs['distance_m']:.2f} m" if top_obs.get("distance_m") is not None else "--"
         entry = {
             "id": self._alert_seq,
             "ts": time.strftime("%H:%M:%S"),
             "class_name": top_obs["class_name"],
             "confidence": top_obs["confidence"],
-            "distance_m": top_obs["distance_m"],
+            "distance_m": top_obs.get("distance_m"),
             "lane": top_obs["lane"],
             "risk_score": top_obs["risk_score"],
             "source": top_obs["source"],
             "level": "dng" if top_obs["is_emergency"] else "wrn",
-            "message": f"Phát hiện {top_obs['class_name']} ở cự ly {top_obs['distance_m']:.2f} m (làn {top_obs['lane']})",
+            "message": f"Phát hiện {top_obs['class_name']} ở cự ly {dist_str} (làn {top_obs['lane']})",
             "snapshot": thumb_b64,
             "acked": False,
         }
@@ -1041,7 +1188,9 @@ class EdgePipelineEngine:
             color = _color_for_track(obs["track_id"], obs["is_emergency"])
             cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
             tid_lbl = f"#{obs['track_id']} " if obs["track_id"] >= 0 else ""
-            label = f"{tid_lbl}{obs['class_name']} {obs['distance_m']:.2f}m"
+            dm = obs.get("distance_m")
+            dist_lbl = f" {dm:.2f}m" if dm is not None else ""
+            label = f"{tid_lbl}{obs['class_name']}{dist_lbl}"
             (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.48, 1)
             ty = max(th + 6, y1)
             cv2.rectangle(out, (x1, ty - th - 6), (x1 + tw + 8, ty), color, -1)
@@ -1053,8 +1202,9 @@ class EdgePipelineEngine:
         cv2.addWeighted(overlay, 0.72, out, 0.28, 0, out)
         mdl_lbl = f"{spec.family} {spec.runtime.upper()} {spec.imgsz}" if spec else "NO MODEL"
         trk_lbl = self.tracker.tracker_id
+        dm_tag = {"ultrasonic_only": "US", "camera_only": "CAM", "auto_fusion": "AUTO"}.get(self._distance_mode, "US")
         us_lbl = f"{us_dist:.2f}m" if us_dist is not None else "--"
-        hud = f"{mdl_lbl} | {trk_lbl} | {fps:.1f} FPS ({inf_ms:.0f}ms) | US {us_lbl}"
+        hud = f"{mdl_lbl} | {trk_lbl} | {fps:.1f} FPS ({inf_ms:.0f}ms) | [{dm_tag}] US {us_lbl}"
         cv2.putText(out, hud, (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (220, 240, 255), 1, cv2.LINE_AA)
 
         # Warning badge if any hardware is degraded
@@ -1103,6 +1253,7 @@ class EdgePipelineEngine:
             "geofence_breach": gps_data["geofence_breach"],
             "unacked_alerts": unacked,
             "fps": round(self._fps_ema, 1),
+            "distance_mode": self._distance_mode,
             "model": self.get_active_model_info(),
             "tracker": self.tracker.get_active_info(),
             "ultrasonic": us_data,

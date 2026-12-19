@@ -18,6 +18,7 @@
   "ultrasonic_beam_angle_deg": 30.0,
   "ultrasonic_poll_rate_hz": 15,
   "emergency_distance_m": 1.0,
+  "distance_mode": "ultrasonic_only",
   "gps_port": "auto",
   "gps_baudrate": 9600,
   "home_lat": 16.0738,

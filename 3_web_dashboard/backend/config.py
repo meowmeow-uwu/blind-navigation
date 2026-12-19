@@ -122,6 +122,8 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "ultrasonic_beam_angle_deg": 30.0,
     "ultrasonic_poll_rate_hz": 15,
     "emergency_distance_m": 1.0,
+    # Distance source mode: "ultrasonic_only" | "camera_only" | "auto_fusion"
+    "distance_mode": os.getenv("BLINDNAV_DISTANCE_MODE", "ultrasonic_only"),
     "gps_port": os.getenv("BLINDNAV_GPS_PORT", "auto"),
     "gps_baudrate": int(os.getenv("BLINDNAV_GPS_BAUD", "9600")),
     "home_lat": 16.0738,
