@@ -175,10 +175,8 @@ blind-navigation/
 │   ├── 📁 modules/utils/                 # Profiler, stream loader và visualizer
 │   └── main.py                           # Điểm khởi chạy thiết bị biên
 │
-├── 📁 3_web_dashboard/                   # [MODULE 3] Giao diện giám sát từ xa cho người thân
-│   ├── 📁 backend/                       # API giám sát và mô phỏng thiết bị biên
-│   ├── 📁 frontend/                      # Giao diện web giám sát
-│   └── docker-compose.yml                # Cấu hình container hóa Broker MQTT, Backend và Frontend
+├── Ứng dụng giám sát người thân đã tách sang repo riêng: https://github.com/nck345/pbl6-web-app.git
+│   (Thiết bị Pi 4 chủ động đẩy telemetry/frame và nhận TTS/PTT qua WebSocket mà không cần clone mã nguồn web/app)
 │
 ├── patch_manifest.json                   # Báo cáo audit chuyển đổi 5,138 polygon sang YOLO bbox cho 24,326 file nhãn
 ├── rod_label_schema_audit.csv            # Bảng kiểm tra chi tiết từng file nhãn trong dataset ROD

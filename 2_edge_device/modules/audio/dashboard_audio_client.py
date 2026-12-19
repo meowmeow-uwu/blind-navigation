@@ -1,27 +1,32 @@
 """
 dashboard_audio_client.py - Client WebSocket nhẹ kết nối tới Web Dashboard (/ws/edge_audio)
 =========================================================================================
-Nhận lệnh đọc TTS và luồng âm thanh Push-to-Talk (PCM16 16kHz) từ người thân trên
-3_web_dashboard để phát trực tiếp ra loa Raspberry Pi mà không cần thêm thư viện ngoài.
+Nhận lệnh đọc TTS và luồng âm thanh Push-to-Talk (PCM16 16kHz) từ backend
+của repo pbl6-web-app để phát trực tiếp ra loa Raspberry Pi mà không cần thêm thư viện ngoài.
 """
 
 import os
+import ssl
 import json
 import time
 import base64
 import socket
 import struct
 import threading
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlencode
 from typing import Optional
 
 
 class DashboardAudioClient:
     """Client RFC 6455 thuần thư viện chuẩn kết nối /ws/edge_audio."""
 
-    def __init__(self, dashboard_url: str, audio_manager):
+    def __init__(self, dashboard_url: str, audio_manager, device_id: str = "BlindNav-Pi4-01", device_token: str = ""):
         self.dashboard_url = (dashboard_url or "").strip().rstrip("/")
         self.audio_manager = audio_manager
+        self.device_id = (device_id or "BlindNav-Pi4-01").strip()
+        self.device_token = (device_token or "").strip()
+        self.on_config = None
+        self.on_ota = None
         self._running = False
         self._thread: Optional[threading.Thread] = None
         self._sock: Optional[socket.socket] = None
@@ -53,11 +58,15 @@ class DashboardAudioClient:
         if not url.startswith(("http://", "https://", "ws://", "wss://")):
             url = "http://" + url
         parsed = urlparse(url)
+        use_tls = parsed.scheme in ("https", "wss")
         host = parsed.hostname or "127.0.0.1"
-        port = parsed.port or (443 if parsed.scheme in ("https", "wss") else 8088)
+        port = parsed.port or (443 if use_tls else 8088)
         base = parsed.path.rstrip("/")
-        path = f"{base}/ws/edge_audio"
-        return host, port, path
+        q = {"device_id": self.device_id}
+        if self.device_token:
+            q["token"] = self.device_token
+        path = f"{base}/ws/edge_audio?{urlencode(q)}"
+        return host, port, path, use_tls
 
     def _send_frame(self, sock: socket.socket, opcode: int, payload: bytes = b""):
         mask_key = os.urandom(4)
@@ -168,20 +177,32 @@ class DashboardAudioClient:
             data = obj.get("data", {})
             if isinstance(data, dict) and isinstance(data.get("audio"), dict):
                 self.audio_manager.apply_audio_config(data["audio"])
+            if callable(self.on_config) and isinstance(data, dict):
+                self.on_config(data)
+        elif tp == "ota" and callable(self.on_ota):
+            self.on_ota(obj)
 
     def _run_loop(self):
-        host, port, path = self._parse_target()
+        host, port, path, use_tls = self._parse_target()
         announced_once = False
         while self._running:
             sock = None
             try:
-                sock = socket.create_connection((host, port), timeout=4.0)
+                raw_sock = socket.create_connection((host, port), timeout=4.0)
+                if use_tls:
+                    ctx = ssl.create_default_context()
+                    sock = ctx.wrap_socket(raw_sock, server_hostname=host)
+                else:
+                    sock = raw_sock
                 key = base64.b64encode(os.urandom(16)).decode("ascii")
+                tok_hdr = f"X-Device-Token: {self.device_token}\r\n" if self.device_token else ""
                 req = (
                     f"GET {path} HTTP/1.1\r\n"
                     f"Host: {host}:{port}\r\n"
                     f"Upgrade: websocket\r\n"
                     f"Connection: Upgrade\r\n"
+                    f"X-Device-Id: {self.device_id}\r\n"
+                    f"{tok_hdr}"
                     f"Sec-WebSocket-Key: {key}\r\n"
                     f"Sec-WebSocket-Version: 13\r\n\r\n"
                 ).encode("ascii")
@@ -206,7 +227,8 @@ class DashboardAudioClient:
                 sock.settimeout(1.0)
                 self.connected = True
                 if not announced_once:
-                    print(f"[AUDIO BRIDGE] ✅ Đã kết nối WebSocket âm thanh tới Web Dashboard: ws://{host}:{port}{path}")
+                    scheme = "wss" if use_tls else "ws"
+                    print(f"[AUDIO BRIDGE] ✅ Đã kết nối WebSocket âm thanh tới Backend: {scheme}://{host}:{port}{path}")
                     announced_once = True
 
                 last_ping = time.time()

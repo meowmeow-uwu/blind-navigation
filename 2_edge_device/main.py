@@ -33,6 +33,7 @@ from modules.tracking.byte_tracker import LightweightTracker
 from core.fusion_engine import SensorFusionEngine
 from modules.audio.audio_manager import AudioManager
 from modules.audio.dashboard_audio_client import DashboardAudioClient
+from modules.audio.edge_push_client import EdgePushClient
 from modules.vision_local.synthetic_camera import SyntheticCamera
 from modules.vision_local.freshest_camera import FreshestCameraReader
 
@@ -191,8 +192,14 @@ def main():
     parser.add_argument("--headless", action="store_true", help="Chạy không cửa sổ GUI màn hình")
     parser.add_argument("--mute-local", action="store_true",
                         help="Tắt loa cục bộ trên Pi, chỉ phát âm thanh qua Web Dashboard trên máy tính Mac")
-    parser.add_argument("--dashboard-url", type=str, default="http://127.0.0.1:8088",
-                        help="URL Web Dashboard để nhận TTS/đàm thoại PTT (mặc định: http://127.0.0.1:8088)")
+    parser.add_argument("--dashboard-url", type=str, default="",
+                        help="URL backend pbl6-web-app (mặc định đọc từ configs/config.yaml)")
+    parser.add_argument("--device-id", type=str, default="",
+                        help="Định danh thiết bị gửi kèm telemetry/WebSocket")
+    parser.add_argument("--device-token", type=str, default="",
+                        help="Token xác thực thiết bị tùy chọn")
+    parser.add_argument("--disable-push", action="store_true",
+                        help="Tắt chủ động đẩy telemetry/frame ra backend")
     args = parser.parse_args()
 
     print("=" * 68)
@@ -214,9 +221,23 @@ def main():
 
     # 2. Khởi tạo Audio Manager (Chống đè tiếng & Phân tầng phản hồi - Yêu cầu 5)
     audio = AudioManager(port=args.port, guidance_cooldown_s=2.5, enable_local_audio=not args.mute_local)
-    dash_url = config.get("dashboard", {}).get("url", args.dashboard_url)
-    audio_bridge = DashboardAudioClient(dash_url, audio)
+    dash_cfg = config.get("dashboard", {}) if isinstance(config.get("dashboard"), dict) else {}
+    dash_url = args.dashboard_url or dash_cfg.get("url", "http://127.0.0.1:8088")
+    dev_id = args.device_id or dash_cfg.get("device_id", config.get("system", {}).get("device_name", "BlindNav-Pi4-01"))
+    dev_tok = args.device_token or dash_cfg.get("device_token", "")
+    push_on = (not args.disable_push) and bool(dash_cfg.get("push_enabled", True))
+    audio_bridge = DashboardAudioClient(dash_url, audio, device_id=dev_id, device_token=dev_tok)
     audio_bridge.start()
+    push_client = EdgePushClient(
+        dash_url,
+        audio,
+        dev_id=dev_id,
+        dev_tok=dev_tok,
+        tel_sec=dash_cfg.get("telemetry_interval_s", 0.25),
+        frm_sec=dash_cfg.get("frame_interval_s", 0.15),
+    ) if (push_on and dash_url) else None
+    if push_client:
+        push_client.start()
 
     # 3. Khởi tạo Cảm biến siêu âm HC-SR04 đa luồng (Yêu cầu 1: Bất đồng bộ 40Hz)
     is_demo = (args.source.lower() in ["demo", "synthetic"])
@@ -420,7 +441,6 @@ def main():
                     "error": "Chưa có GPS",
                 },
                 "system": {
-                    "battery_pct": None,
                     "cpu_temp_c": read_cpu_temp(),
                     "fps": round(fps, 1) if camera_connected else 0.0,
                 },
@@ -448,6 +468,8 @@ def main():
         pass
     finally:
         print("\n[INFO] Đang đóng hệ thống an toàn...")
+        if push_client:
+            push_client.stop()
         audio_bridge.stop()
         audio.stop()
         sensor.stop()

@@ -100,3 +100,11 @@ audio:
   rate: 200
   emergency_cooldown_s: 0.6          # Giãn cách giữa 2 lần cảnh báo khẩn cấp
   tts_cooldown_s: 2.0                # Giãn cách giữa 2 câu đọc thông tin
+
+dashboard:
+  url: "http://127.0.0.1:8088"
+  device_id: "BlindNav-Pi4-01"
+  device_token: ""
+  push_enabled: true
+  telemetry_interval_s: 0.25
+  frame_interval_s: 0.15
