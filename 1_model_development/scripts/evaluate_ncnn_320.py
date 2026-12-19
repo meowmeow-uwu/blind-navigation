@@ -97,9 +97,14 @@ def letterbox_image(image: np.ndarray, letterbox: LetterBox) -> tuple[np.ndarray
     return resized, (left, top)
 
 
-def evaluate_model(model_name: str, images: list[Path], critical_classes: set[str]) -> dict[str, Any]:
+def evaluate_model(
+    model_name: str,
+    images: list[Path],
+    critical_classes: set[str],
+    model_dir_override: Path | None = None,
+) -> dict[str, Any]:
     model_dir_name = f"{model_name}_ncnn_fp32" if IMAGE_SIZE == 320 else f"{model_name}_rod_{IMAGE_SIZE}_ncnn_fp32"
-    model_dir = WEIGHTS_DIR / "ncnn" / model_dir_name
+    model_dir = model_dir_override or (WEIGHTS_DIR / "ncnn" / model_dir_name)
     param_path = model_dir / "model.ncnn.param"
     bin_path = model_dir / "model.ncnn.bin"
     if not param_path.is_file() or not bin_path.is_file():

@@ -1,0 +1,126 @@
+id,model,variant,class_name,is_critical,recall_op,false_negatives_op,recall_f1
+E0,yolov26n,Baseline,Bike,True,0.918367,4,0.918367
+E0,yolov26n,Baseline,Building,False,0.962963,2,0.962963
+E0,yolov26n,Baseline,Car,True,0.880658,29,0.765432
+E0,yolov26n,Baseline,Person,True,0.853125,47,0.753125
+E0,yolov26n,Baseline,Stairs,True,0.918919,18,0.883848
+E0,yolov26n,Baseline,Traffic sign,False,0.884615,12,0.875
+E0,yolov26n,Baseline,Electrical Pole,True,0.833333,7,0.875672
+E0,yolov26n,Baseline,Road,False,0.918919,3,0.675676
+E0,yolov26n,Baseline,Motorcycle,True,0.837838,6,0.826097
+E0,yolov26n,Baseline,Dustbin,False,0.577778,19,0.679239
+E0,yolov26n,Baseline,Dog,False,1.0,0,1.0
+E0,yolov26n,Baseline,Manhole,True,0.938017,15,0.933884
+E0,yolov26n,Baseline,Tree,False,0.806667,29,0.853333
+E0,yolov26n,Baseline,Guard rail,False,0.913043,6,0.898551
+E0,yolov26n,Baseline,Pedestrian crosswalk,False,0.756614,46,0.756614
+E0,yolov26n,Baseline,Truck,True,0.813953,8,0.790698
+E0,yolov26n,Baseline,Bus,True,0.818182,10,0.84214
+E0,yolov26n,Baseline,Bench,False,0.964286,1,0.954348
+E0,yolov26n,Baseline,Traffic Cone,False,0.934783,6,0.929413
+E0,yolov26n,Baseline,Fire hydrant,False,1.0,0,1.0
+E0,yolov26n,Baseline,Teraffic Barrel,False,1.0,0,1.0
+E0,yolov26n,Baseline,Plant Pot,False,0.852941,5,0.882353
+E0,yolov26n,Baseline,Electrical Box,False,0.911765,3,0.970588
+E0,yolov26n,Baseline,Chair,False,0.937107,10,0.90566
+E0,yolov26n,Baseline,Bicycle Rack,False,0.888889,4,0.888889
+E1,yolov26n,KD,Bike,True,0.959184,2,0.959184
+E1,yolov26n,KD,Building,False,0.962963,2,0.962963
+E1,yolov26n,KD,Car,True,0.880658,29,0.767285
+E1,yolov26n,KD,Person,True,0.9,32,0.76875
+E1,yolov26n,KD,Stairs,True,0.963964,8,0.918919
+E1,yolov26n,KD,Traffic sign,False,0.913462,9,0.875
+E1,yolov26n,KD,Electrical Pole,True,0.952381,2,0.876116
+E1,yolov26n,KD,Road,False,0.783784,8,0.680255
+E1,yolov26n,KD,Motorcycle,True,0.810811,7,0.72973
+E1,yolov26n,KD,Dustbin,False,0.688889,14,0.711111
+E1,yolov26n,KD,Dog,False,1.0,0,1.0
+E1,yolov26n,KD,Manhole,True,0.942149,14,0.92562
+E1,yolov26n,KD,Tree,False,0.886667,17,0.84
+E1,yolov26n,KD,Guard rail,False,0.898551,7,0.869565
+E1,yolov26n,KD,Pedestrian crosswalk,False,0.835979,31,0.79569
+E1,yolov26n,KD,Truck,True,0.860465,6,0.847864
+E1,yolov26n,KD,Bus,True,0.909091,5,0.854545
+E1,yolov26n,KD,Bench,False,0.964286,1,0.957974
+E1,yolov26n,KD,Traffic Cone,False,0.967391,3,0.942732
+E1,yolov26n,KD,Fire hydrant,False,1.0,0,1.0
+E1,yolov26n,KD,Teraffic Barrel,False,1.0,0,1.0
+E1,yolov26n,KD,Plant Pot,False,0.911765,3,0.882353
+E1,yolov26n,KD,Electrical Box,False,0.970588,1,0.970588
+E1,yolov26n,KD,Chair,False,0.943396,9,0.895546
+E1,yolov26n,KD,Bicycle Rack,False,0.888889,4,0.899642
+E2,yolov26n,SAT,Bike,True,0.959184,2,0.959184
+E2,yolov26n,SAT,Building,False,1.0,0,0.993499
+E2,yolov26n,SAT,Car,True,0.872428,31,0.785503
+E2,yolov26n,SAT,Person,True,0.875,40,0.781009
+E2,yolov26n,SAT,Stairs,True,0.963964,8,0.90991
+E2,yolov26n,SAT,Traffic sign,False,0.884615,12,0.865385
+E2,yolov26n,SAT,Electrical Pole,True,0.904762,4,0.911729
+E2,yolov26n,SAT,Road,False,0.891892,4,0.564681
+E2,yolov26n,SAT,Motorcycle,True,0.891892,4,0.756242
+E2,yolov26n,SAT,Dustbin,False,0.733333,12,0.693261
+E2,yolov26n,SAT,Dog,False,1.0,0,1.0
+E2,yolov26n,SAT,Manhole,True,0.950413,12,0.936732
+E2,yolov26n,SAT,Tree,False,0.886667,17,0.835925
+E2,yolov26n,SAT,Guard rail,False,0.898551,7,0.913043
+E2,yolov26n,SAT,Pedestrian crosswalk,False,0.798942,38,0.761905
+E2,yolov26n,SAT,Truck,True,0.883721,5,0.837209
+E2,yolov26n,SAT,Bus,True,0.854545,8,0.854545
+E2,yolov26n,SAT,Bench,False,0.964286,1,0.964286
+E2,yolov26n,SAT,Traffic Cone,False,0.956522,4,0.943028
+E2,yolov26n,SAT,Fire hydrant,False,1.0,0,1.0
+E2,yolov26n,SAT,Teraffic Barrel,False,1.0,0,1.0
+E2,yolov26n,SAT,Plant Pot,False,0.911765,3,0.911765
+E2,yolov26n,SAT,Electrical Box,False,0.970588,1,0.970588
+E2,yolov26n,SAT,Chair,False,0.937107,10,0.91195
+E2,yolov26n,SAT,Bicycle Rack,False,0.888889,4,0.888889
+E3,yolov26n,KD+SAT,Bike,True,0.959184,2,0.959184
+E3,yolov26n,KD+SAT,Building,False,1.0,0,0.962963
+E3,yolov26n,KD+SAT,Car,True,0.880658,29,0.781893
+E3,yolov26n,KD+SAT,Person,True,0.89375,34,0.759375
+E3,yolov26n,KD+SAT,Stairs,True,0.968468,7,0.884762
+E3,yolov26n,KD+SAT,Traffic sign,False,0.951923,5,0.884615
+E3,yolov26n,KD+SAT,Electrical Pole,True,0.904762,4,0.854483
+E3,yolov26n,KD+SAT,Road,False,0.837838,6,0.629134
+E3,yolov26n,KD+SAT,Motorcycle,True,0.837838,6,0.783784
+E3,yolov26n,KD+SAT,Dustbin,False,0.8,9,0.77273
+E3,yolov26n,KD+SAT,Dog,False,1.0,0,1.0
+E3,yolov26n,KD+SAT,Manhole,True,0.958678,10,0.92562
+E3,yolov26n,KD+SAT,Tree,False,0.866667,20,0.846667
+E3,yolov26n,KD+SAT,Guard rail,False,0.913043,6,0.871044
+E3,yolov26n,KD+SAT,Pedestrian crosswalk,False,0.846561,29,0.783069
+E3,yolov26n,KD+SAT,Truck,True,0.860465,6,0.837209
+E3,yolov26n,KD+SAT,Bus,True,0.890909,6,0.854545
+E3,yolov26n,KD+SAT,Bench,False,0.964286,1,0.928571
+E3,yolov26n,KD+SAT,Traffic Cone,False,0.956522,4,0.945652
+E3,yolov26n,KD+SAT,Fire hydrant,False,1.0,0,1.0
+E3,yolov26n,KD+SAT,Teraffic Barrel,False,1.0,0,1.0
+E3,yolov26n,KD+SAT,Plant Pot,False,0.941176,2,0.882353
+E3,yolov26n,KD+SAT,Electrical Box,False,0.970588,1,0.941176
+E3,yolov26n,KD+SAT,Chair,False,0.943396,9,0.91195
+E3,yolov26n,KD+SAT,Bicycle Rack,False,0.916667,3,0.893079
+C0,yolov12n,Baseline,Bike,True,0.897959,5,0.918367
+C0,yolov12n,Baseline,Building,False,0.981481,1,0.981481
+C0,yolov12n,Baseline,Car,True,0.839506,39,0.770076
+C0,yolov12n,Baseline,Person,True,0.84375,50,0.70625
+C0,yolov12n,Baseline,Stairs,True,0.905405,21,0.887387
+C0,yolov12n,Baseline,Traffic sign,False,0.865385,14,0.846154
+C0,yolov12n,Baseline,Electrical Pole,True,0.880952,5,0.904762
+C0,yolov12n,Baseline,Road,False,0.918919,3,0.771772
+C0,yolov12n,Baseline,Motorcycle,True,0.837838,6,0.744828
+C0,yolov12n,Baseline,Dustbin,False,0.666667,15,0.644444
+C0,yolov12n,Baseline,Dog,False,1.0,0,0.95798
+C0,yolov12n,Baseline,Manhole,True,0.942149,14,0.924875
+C0,yolov12n,Baseline,Tree,False,0.846667,23,0.84
+C0,yolov12n,Baseline,Guard rail,False,0.855072,10,0.869565
+C0,yolov12n,Baseline,Pedestrian crosswalk,False,0.756614,46,0.77256
+C0,yolov12n,Baseline,Truck,True,0.860465,6,0.837209
+C0,yolov12n,Baseline,Bus,True,0.836364,9,0.818182
+C0,yolov12n,Baseline,Bench,False,0.964286,1,0.964286
+C0,yolov12n,Baseline,Traffic Cone,False,0.923913,7,0.913043
+C0,yolov12n,Baseline,Fire hydrant,False,1.0,0,1.0
+C0,yolov12n,Baseline,Teraffic Barrel,False,1.0,0,1.0
+C0,yolov12n,Baseline,Plant Pot,False,0.852941,5,0.882353
+C0,yolov12n,Baseline,Electrical Box,False,1.0,0,0.941176
+C0,yolov12n,Baseline,Chair,False,0.955975,7,0.893082
+C0,yolov12n,Baseline,Bicycle Rack,False,0.888889,4,0.908104

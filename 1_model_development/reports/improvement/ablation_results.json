@@ -1,0 +1,119 @@
+{
+  "generated_at": "2026-11-26T05:32:09.318171+00:00",
+  "dataset_selection": "rod_clean_v1/valid",
+  "dataset_test": "rod_clean_v1/test",
+  "test_images": 1615,
+  "rows": [
+    {
+      "id": "E0",
+      "model": "yolov26n",
+      "variant": "Baseline",
+      "checkpoint": "/home/dutai/pbl6-blind-navigation/rod-paper/yolov26n/yolo26n_best.pt",
+      "threshold": 0.05,
+      "mAP50": 0.902285,
+      "mAP50_95": 0.749108,
+      "precision_op": 0.740422,
+      "recall_op": 0.88491,
+      "dangerous_recall_op": 0.868044,
+      "critical_min_op": 0.813953,
+      "critical_fn_op": 144,
+      "fp_per_image_op": 0.731269,
+      "dangerous_recall_f1": 0.843251,
+      "critical_min_f1": 0.753125
+    },
+    {
+      "id": "E1",
+      "model": "yolov26n",
+      "variant": "KD",
+      "checkpoint": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/runs/improvement/yolov26n_kd_full_20261125T232236Z/weights/last.pt",
+      "threshold": 0.1,
+      "mAP50": 0.91786,
+      "mAP50_95": 0.759676,
+      "precision_op": 0.724535,
+      "recall_op": 0.911812,
+      "dangerous_recall_op": 0.908745,
+      "critical_min_op": 0.810811,
+      "critical_fn_op": 105,
+      "fp_per_image_op": 0.750464,
+      "dangerous_recall_f1": 0.849779,
+      "critical_min_f1": 0.72973
+    },
+    {
+      "id": "E2",
+      "model": "yolov26n",
+      "variant": "SAT",
+      "checkpoint": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/runs/improvement/yolov26n_sat_full_20261126T014004Z/weights/best_by_safety_score.pt",
+      "threshold": 0.1,
+      "mAP50": 0.919063,
+      "mAP50_95": 0.758731,
+      "precision_op": 0.739957,
+      "recall_op": 0.915163,
+      "dangerous_recall_op": 0.906212,
+      "critical_min_op": 0.854545,
+      "critical_fn_op": 114,
+      "fp_per_image_op": 0.697214,
+      "dangerous_recall_f1": 0.859118,
+      "critical_min_f1": 0.756242
+    },
+    {
+      "id": "E3",
+      "model": "yolov26n",
+      "variant": "KD+SAT",
+      "checkpoint": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/runs/improvement/yolov26n_kd_sat_full_20261126T031347Z/weights/best.pt",
+      "threshold": 0.1,
+      "mAP50": 0.916383,
+      "mAP50_95": 0.757455,
+      "precision_op": 0.732364,
+      "recall_op": 0.922535,
+      "dangerous_recall_op": 0.906079,
+      "critical_min_op": 0.837838,
+      "critical_fn_op": 104,
+      "fp_per_image_op": 0.731269,
+      "dangerous_recall_f1": 0.848984,
+      "critical_min_f1": 0.759375
+    },
+    {
+      "id": "C0",
+      "model": "yolov12n",
+      "variant": "Baseline",
+      "checkpoint": "/home/dutai/pbl6-blind-navigation/rod-paper/yolov12n/yolov12n_best.pt",
+      "threshold": 0.1,
+      "mAP50": 0.905905,
+      "mAP50_95": 0.750611,
+      "precision_op": 0.79784,
+      "recall_op": 0.892848,
+      "dangerous_recall_op": 0.871599,
+      "critical_min_op": 0.836364,
+      "critical_fn_op": 155,
+      "fp_per_image_op": 0.467492,
+      "dangerous_recall_f1": 0.83466,
+      "critical_min_f1": 0.70625
+    }
+  ],
+  "deltas_vs_baseline": {
+    "delta_KD": {
+      "mAP50_pp": 1.558,
+      "mAP50_95_pp": 1.057,
+      "dangerous_recall_op_pp": 4.07,
+      "critical_min_op_pp": -0.314,
+      "critical_fn_op": -39,
+      "precision_op_pp": -1.589
+    },
+    "delta_SAT": {
+      "mAP50_pp": 1.678,
+      "mAP50_95_pp": 0.962,
+      "dangerous_recall_op_pp": 3.817,
+      "critical_min_op_pp": 4.059,
+      "critical_fn_op": -30,
+      "precision_op_pp": -0.047
+    },
+    "delta_KD+SAT": {
+      "mAP50_pp": 1.41,
+      "mAP50_95_pp": 0.835,
+      "dangerous_recall_op_pp": 3.803,
+      "critical_min_op_pp": 2.388,
+      "critical_fn_op": -40,
+      "precision_op_pp": -0.806
+    }
+  }
+}

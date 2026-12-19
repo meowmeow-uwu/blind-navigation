@@ -1,0 +1,8 @@
+variant: kd
+model_name: yolov26n
+model: ../../rod-paper/yolov26n/yolo26n_best.pt
+teacher: ../../rod-paper/yolov26n/yolo26n_best.pt
+distill: true
+dis: 6.0
+safety_sampling: false
+critical_class_weight: 1.0

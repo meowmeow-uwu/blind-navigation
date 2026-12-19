@@ -1,0 +1,6 @@
+id,model,variant,checkpoint,threshold,mAP50,mAP50_95,precision_op,recall_op,dangerous_recall_op,critical_min_op,critical_fn_op,fp_per_image_op,dangerous_recall_f1,critical_min_f1
+E0,yolov26n,Baseline,/home/dutai/pbl6-blind-navigation/rod-paper/yolov26n/yolo26n_best.pt,0.05,0.902285,0.749108,0.740422,0.88491,0.868044,0.813953,144,0.731269,0.843251,0.753125
+E1,yolov26n,KD,/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/runs/improvement/yolov26n_kd_full_20261125T232236Z/weights/last.pt,0.1,0.91786,0.759676,0.724535,0.911812,0.908745,0.810811,105,0.750464,0.849779,0.72973
+E2,yolov26n,SAT,/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/runs/improvement/yolov26n_sat_full_20261126T014004Z/weights/best_by_safety_score.pt,0.1,0.919063,0.758731,0.739957,0.915163,0.906212,0.854545,114,0.697214,0.859118,0.756242
+E3,yolov26n,KD+SAT,/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/runs/improvement/yolov26n_kd_sat_full_20261126T031347Z/weights/best.pt,0.1,0.916383,0.757455,0.732364,0.922535,0.906079,0.837838,104,0.731269,0.848984,0.759375
+C0,yolov12n,Baseline,/home/dutai/pbl6-blind-navigation/rod-paper/yolov12n/yolov12n_best.pt,0.1,0.905905,0.750611,0.79784,0.892848,0.871599,0.836364,155,0.467492,0.83466,0.70625
