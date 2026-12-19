@@ -12,19 +12,26 @@ from __future__ import annotations
 import base64
 import logging
 import math
+import os
 import queue
 import shutil
+import struct
 import subprocess
+import sys
 import threading
 import time
+import wave
 from collections import deque
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
+import yaml
 
 from .config import (
     DEFAULT_CLASS_DANGER_WEIGHTS,
+    EDGE_DEVICE_DIR,
+    MODEL_DEV_DIR,
     RuntimeConfigStore,
 )
 from .detectors import BaseEdgeDetector, FallbackNoopDetector, build_detector
@@ -44,48 +51,110 @@ from .tracker_manager import TrackerManager
 
 logger = logging.getLogger("blindnav.engine")
 
-# Vietnamese obstacle names covering BOTH ROD-25 and COCO-80 labels
+if str(EDGE_DEVICE_DIR) not in sys.path:
+    sys.path.insert(0, str(EDGE_DEVICE_DIR))
+
+try:
+    from core.fusion_engine import SensorFusionEngine
+    from modules.decision.track_state_manager import TrackStateManager
+    from modules.tracking.byte_tracker import TrackedItem
+    HAS_EDGE_DECISION = True
+except Exception as exc:
+    SensorFusionEngine = None
+    TrackStateManager = None
+    TrackedItem = None
+    HAS_EDGE_DECISION = False
+    logger.warning("Could not import edge_device decision modules (%s); using built-in fallback.", exc)
+
+BEEP_WAV_PATH = "/tmp/blindnav_short_beep.wav"
+
+
+def _ensure_beep_wav() -> None:
+    if os.path.exists(BEEP_WAV_PATH):
+        return
+    try:
+        sr = 22050
+        n = int(sr * 0.05)
+        with wave.open(BEEP_WAV_PATH, "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(sr)
+            for i in range(n):
+                val = int(26000.0 * math.sin(2.0 * math.pi * 1400.0 * (i / sr)))
+                f.writeframes(struct.pack("<h", val))
+    except Exception:
+        pass
+
+
+def _load_edge_fusion_config() -> Dict[str, Any]:
+    cfg: Dict[str, Any] = {}
+    edge_cfg = EDGE_DEVICE_DIR / "configs" / "config.yaml"
+    if edge_cfg.exists():
+        try:
+            cfg = yaml.safe_load(edge_cfg.read_text(encoding="utf-8")) or {}
+        except Exception:
+            cfg = {}
+    # Merge ROD danger weights from 1_model_development/configs/danger_classes.yaml
+    weights = dict(DEFAULT_CLASS_DANGER_WEIGHTS)
+    if isinstance(cfg.get("class_danger_weights"), dict):
+        for k, v in cfg["class_danger_weights"].items():
+            weights[str(k).lower()] = float(v)
+    danger_yaml = MODEL_DEV_DIR / "configs" / "danger_classes.yaml"
+    if danger_yaml.exists():
+        try:
+            dy = yaml.safe_load(danger_yaml.read_text(encoding="utf-8")) or {}
+            groups = dy.get("groups", {})
+            for cname in groups.get("critical", {}).get("classes", []):
+                weights[str(cname).lower()] = max(weights.get(str(cname).lower(), 0.5), 0.90)
+            for cname in groups.get("surface_hazard", {}).get("classes", []):
+                if str(cname).lower() not in ("road", "pedestrian crosswalk"):
+                    weights[str(cname).lower()] = max(weights.get(str(cname).lower(), 0.5), 0.88)
+        except Exception:
+            pass
+    cfg["class_danger_weights"] = weights
+    return cfg
+
+
+# Short 1-2 word Vietnamese keywords (matches 2_edge_device/modules/audio/audio_manager.py)
 CLASS_VI_MAP: Dict[str, str] = {
-    "person": "người",
-    "bike": "xe đạp",
-    "bicycle": "xe đạp",
-    "car": "ô tô",
-    "motorcycle": "xe máy",
-    "bus": "xe buýt",
-    "truck": "xe tải",
-    "train": "tàu",
-    "stairs": "cầu thang",
-    "manhole": "hố ga",
-    "electrical pole": "cột điện",
-    "pole": "cột điện",
-    "electrical box": "tủ điện",
-    "guard rail": "lan can",
-    "traffic cone": "cọc giao thông",
-    "teraffic barrel": "thùng chắn",
-    "traffic sign": "biển báo",
-    "traffic light": "đèn giao thông",
-    "fire hydrant": "trụ cứu hỏa",
-    "dustbin": "thùng rác",
-    "bench": "băng ghế",
-    "chair": "ghế",
-    "couch": "ghế sofa",
-    "dining table": "bàn",
-    "bed": "giường",
-    "plant pot": "chậu cây",
-    "potted plant": "chậu cây",
-    "bicycle rack": "giá xe đạp",
-    "tree": "cây",
-    "dog": "chó",
-    "cat": "mèo",
-    "backpack": "ba lô",
-    "suitcase": "vali",
-    "umbrella": "ô dù",
-    "bottle": "chai nước",
-    "cup": "ly",
-    "vật cản (siêu âm)": "vật cản",
+    "person": "Người",
+    "bike": "Xe đạp",
+    "bicycle": "Xe đạp",
+    "car": "Ô tô",
+    "motorcycle": "Xe máy",
+    "bus": "Xe buýt",
+    "truck": "Xe tải",
+    "train": "Tàu",
+    "stairs": "Cầu thang",
+    "manhole": "Hố ga",
+    "electrical pole": "Cột điện",
+    "pole": "Cột",
+    "electrical box": "Tủ điện",
+    "guard rail": "Lan can",
+    "traffic cone": "Cọc chắn",
+    "teraffic barrel": "Thùng chắn",
+    "fire hydrant": "Trụ nước",
+    "dustbin": "Thùng rác",
+    "bench": "Băng ghế",
+    "chair": "Ghế",
+    "couch": "Ghế dài",
+    "dining table": "Bàn",
+    "table": "Bàn",
+    "door": "Cửa",
+    "bed": "Giường",
+    "plant pot": "Chậu cây",
+    "potted plant": "Chậu cây",
+    "bicycle rack": "Giá xe",
+    "dog": "Chó",
+    "cat": "Mèo",
+    "backpack": "Ba lô",
+    "suitcase": "Vali",
+    "vật cản": "Vật cản",
+    "vật cản (siêu âm)": "Vật cản",
 }
 
-NON_OBSTACLE_CLASSES = {"road", "building", "pedestrian crosswalk"}
+# Background/non-actionable classes that should NEVER spam voice guidance
+NON_OBSTACLE_CLASSES = {"road", "building", "pedestrian crosswalk", "traffic sign", "tree", "traffic light"}
 
 
 def _vi_label(name: str) -> str:
@@ -94,7 +163,7 @@ def _vi_label(name: str) -> str:
 
 
 def _lane_vi(lane: str) -> str:
-    return {"left": "bên trái", "center": "phía trước", "right": "bên phải"}.get(lane, "phía trước")
+    return {"left": "bên trái", "center": "trước mặt", "right": "bên phải"}.get(lane, "trước mặt")
 
 
 def _classify_lane(bbox: Tuple[int, int, int, int], width: int) -> str:
@@ -228,12 +297,33 @@ class EdgePipelineEngine:
         self._last_tts_id: int = 0
         self._last_tts_priority: str = "normal"
         self._last_tts_hw_played: bool = False
+        self._audio_mode: str = "safe"  # "safe" | "guidance" | "emergency"
+        self._beep_interval_s: float = 0.0
+        self._last_beep_ts: float = 0.0
         self._last_auto_tts_ts: float = 0.0
-        self._last_auto_emg_ts: float = 0.0
-        self._announced_tracks: Dict[int, Tuple[float, float]] = {}  # track_id -> (ts, dist_m)
-        self._tts_queue: queue.Queue = queue.Queue(maxsize=4)
+        self._last_spoken_key: Tuple[str, str] = ("", "")
+        self._last_spoken_key_ts: float = 0.0
+        self._tts_queue: queue.Queue = queue.Queue(maxsize=3)
         self._tts_thread: Optional[threading.Thread] = None
+        self._tts_proc: Optional[subprocess.Popen] = None
+        self._tts_proc_lock = threading.Lock()
         self._speaker_bin: Optional[str] = shutil.which("espeak-ng") or shutil.which("espeak")
+        _ensure_beep_wav()
+
+        # Reuse real 2_edge_device decision & fusion engines
+        self._edge_fusion_cfg = _load_edge_fusion_config()
+        self._edge_fusion_cfg.setdefault("ultrasonic", {})["emergency_distance_m"] = float(cfg["emergency_distance_m"])
+        self._fusion_engine = SensorFusionEngine(self._edge_fusion_cfg) if HAS_EDGE_DECISION else None
+        self._track_state_mgr = (
+            TrackStateManager(
+                cooldown_seconds=max(3.0, float(cfg.get("tts_cooldown_s", 3.0))),
+                re_alert_delta=0.25,
+                max_ttl=30.0,
+            )
+            if HAS_EDGE_DECISION
+            else None
+        )
+        self._frame_counter: int = 0
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -471,36 +561,67 @@ class EdgePipelineEngine:
             raise ValueError(f"Kịch bản không hợp lệ: {scenario}")
         return {"scenario": scn}
 
+    def _preempt_speech(self) -> None:
+        with self._tts_proc_lock:
+            if self._tts_proc is not None and self._tts_proc.poll() is None:
+                try:
+                    self._tts_proc.terminate()
+                except Exception:
+                    pass
+                self._tts_proc = None
+
+    def _play_local_beep(self) -> None:
+        if not os.path.exists(BEEP_WAV_PATH):
+            return
+        player = shutil.which("aplay") or shutil.which("afplay")
+        if not player:
+            return
+        cmd = [player, "-q", BEEP_WAV_PATH] if player.endswith("aplay") else [player, "-q", "1", BEEP_WAV_PATH]
+        threading.Thread(
+            target=lambda: subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False),
+            daemon=True,
+        ).start()
+
     def _tts_worker(self) -> None:
-        """Single-worker queue so hardware speaker never overlaps two phrases."""
+        """Single-worker queue (zero overlap, preemptable by emergency — matches audio_manager.py)."""
         while self._running:
             try:
-                item = self._tts_queue.get(timeout=0.3)
+                text, lang, is_priority = self._tts_queue.get(timeout=0.25)
             except queue.Empty:
                 continue
-            text, lang = item
+            if self._emergency and not is_priority:
+                continue
             if not self._speaker_bin:
                 self._speaker_bin = shutil.which("espeak-ng") or shutil.which("espeak")
             if not self._speaker_bin:
                 continue
-            try:
-                # For Vietnamese espeak-ng uses -v vi, fallback safely if voice fails
-                cmd = [self._speaker_bin, "-v", lang, "-s", "165", text]
-                subprocess.run(
-                    cmd,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=6,
-                    check=False,
-                )
-            except Exception as exc:
-                self.events.log("AUDIO_TTS", "WARN", f"Lỗi phát loa ({exc}).")
+            proc = None
+            with self._tts_proc_lock:
+                try:
+                    self._tts_proc = subprocess.Popen(
+                        [self._speaker_bin, "-v", lang, "-s", "175", text],
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                    )
+                    proc = self._tts_proc
+                except Exception as exc:
+                    self._tts_proc = None
+                    self.events.log("AUDIO_TTS", "WARN", f"Lỗi phát loa ({exc}).")
+            if proc is not None:
+                try:
+                    proc.wait(timeout=4.0)
+                except Exception:
+                    self._preempt_speech()
+                with self._tts_proc_lock:
+                    if self._tts_proc is proc:
+                        self._tts_proc = None
 
     def speak_tts(self, text: str, *, priority: str = "normal", auto: bool = False) -> Dict[str, Any]:
         clean = (text or "").strip()
         if not clean:
             return {"ok": False, "message": "Nội dung TTS trống."}
         now = time.time()
+        is_prio = (priority in ("priority", "emergency"))
         with self._state_lock:
             self._last_tts_id += 1
             self._last_tts_text = clean
@@ -511,105 +632,123 @@ class EdgePipelineEngine:
         lang = str(self.config_store.get("language", "vi") or "vi")
         spoken = False
         if self._speaker_bin:
-            if priority == "emergency":
-                # Flush stale queued normal messages before emergency alert
+            if is_prio:
+                self._preempt_speech()
                 while not self._tts_queue.empty():
                     try:
                         self._tts_queue.get_nowait()
                     except queue.Empty:
                         break
             try:
-                self._tts_queue.put_nowait((clean, lang))
+                self._tts_queue.put_nowait((clean, lang, is_prio))
                 spoken = True
             except queue.Full:
-                try:
-                    self._tts_queue.get_nowait()
-                    self._tts_queue.put_nowait((clean, lang))
-                    spoken = True
-                except Exception:
-                    pass
+                pass
         self._last_tts_hw_played = spoken
 
-        if spoken:
-            if not auto:
+        if not auto:
+            if spoken:
                 self.events.log("AUDIO_TTS", "INFO", f"Phát loa ({self._speaker_bin}): \"{clean}\"")
-        else:
-            if not auto:
-                self.events.log(
-                    "AUDIO_TTS",
-                    "WARN",
-                    f"Chưa cài espeak/espeak-ng trên thiết bị. Đã đẩy TTS lên trình duyệt: \"{clean}\"",
-                )
+            else:
+                self.events.log("AUDIO_TTS", "INFO", f"Gửi TTS lên trình duyệt: \"{clean}\"")
         return {"ok": True, "id": tts_id, "text": clean, "priority": priority, "hardware_played": spoken}
 
-    def _maybe_announce_obstacles(self, obstacles: List[Dict[str, Any]], any_emg: bool, us_dist: Optional[float], emg_thresh: float) -> None:
+    def _run_edge_audio_policy(
+        self,
+        obstacles: List[Dict[str, Any]],
+        tracked_items: list,
+        any_emg: bool,
+        us_dist: Optional[float],
+        emg_thresh: float,
+    ) -> None:
+        """
+        Chính sách phản hồi thích ứng 3 tầng đúng chuẩn `2_edge_device/main.py` & `audio_manager.py`:
+        - Tầng 1 (< emergency_distance_m): KHẨN CẤP -> ngắt câu nói, CHỈ phát tiếng BÍP theo cự ly (không nói loạn).
+        - Tầng 2 (1.0m - 3.0m): DẪN HƯỚNG -> chọn đúng 1 vật cản ưu tiên cao nhất, đọc 1-2 từ khoá
+          ("[Vật] [hướng]") ĐÚNG 1 LẦN cho mỗi Track ID, sau đó im lặng theo dõi ngầm (Silent Tracking).
+        - Tầng 3 (> 3.0m hoặc không có vật cản): AN TOÀN -> hoàn toàn im lặng.
+        """
         if not bool(self.config_store.get("tts_enabled", True)):
+            self._audio_mode = "safe"
+            self._beep_interval_s = 0.0
             return
+
         now = time.time()
-        emg_cd = float(self.config_store.get("emergency_tts_cooldown_s", 1.5))
-        norm_cd = float(self.config_store.get("tts_cooldown_s", 2.8))
+        if any_emg:
+            d = us_dist if (us_dist is not None and us_dist > 0) else 0.7
+            interval = max(0.14, min(0.55, 0.12 + d * 0.40))
+            self._audio_mode = "emergency"
+            self._beep_interval_s = round(interval, 2)
+            self._preempt_speech()
+            if now - self._last_beep_ts >= interval:
+                self._last_beep_ts = now
+                self._play_local_beep()
+            return
 
-        # Prune stale track history (>20s)
-        if len(self._announced_tracks) > 60:
-            self._announced_tracks = {k: v for k, v in self._announced_tracks.items() if now - v[0] < 20.0}
+        self._beep_interval_s = 0.0
+        # Global guidance cooldown (>= 2.5s) & never overlap ongoing speech
+        guidance_cd = max(2.5, float(self.config_store.get("tts_cooldown_s", 2.8)))
+        if now - self._last_auto_tts_ts < guidance_cd:
+            self._audio_mode = "guidance" if (now - self._last_auto_tts_ts < 3.5) else "safe"
+            return
+        with self._tts_proc_lock:
+            if self._tts_proc is not None and self._tts_proc.poll() is None:
+                return
 
-        # Filter to actionable obstacles
-        candidates = [
+        # Filter to real obstacles within guidance zone [emg_thresh, 3.0m]
+        track_by_id = {getattr(t, "track_id", -999): t for t in tracked_items}
+        actionable = [
             o for o in obstacles
             if (o.get("class_name", "").lower() not in NON_OBSTACLE_CLASSES)
-            and (o.get("distance_m") is None or float(o["distance_m"]) <= 4.0)
+            and (emg_thresh <= float(o.get("distance_m", 99.0)) <= 3.0)
+            and int(o.get("track_id", -1)) >= 0
         ]
-        if not candidates:
-            if any_emg and us_dist is not None and (now - self._last_auto_emg_ts >= emg_cd):
-                self._last_auto_emg_ts = now
-                self.speak_tts(f"Dừng lại! Vật cản {us_dist:.1f} mét", priority="emergency", auto=True)
+        if not actionable:
+            self._audio_mode = "safe"
             return
 
-        top = candidates[0]
-        vi_name = _vi_label(top["class_name"])
-        dist = float(top.get("distance_m") or 2.0)
-        lane = top.get("lane", "center")
-        tid = int(top.get("track_id", -1))
+        # Touch non-top tracks in TrackStateManager
+        if self._track_state_mgr is not None:
+            self._frame_counter += 1
+            if self._frame_counter % 100 == 0:
+                self._track_state_mgr.evict_stale()
+            for o in actionable[1:]:
+                self._track_state_mgr.touch(int(o["track_id"]), float(o.get("risk_score", 0.0)))
 
-        # Emergency speech interrupts normal cooldown
-        if any_emg or (dist < emg_thresh and lane == "center"):
-            if now - self._last_auto_emg_ts >= emg_cd:
-                self._last_auto_emg_ts = now
-                self._announced_tracks[tid] = (now, dist)
-                msg = f"Dừng lại! Có {vi_name} {_lane_vi(lane)} {dist:.1f} mét"
-                self.speak_tts(msg, priority="emergency", auto=True)
-            return
+        # Pick ONLY the single highest-priority obstacle needing announcement
+        for obs in actionable:
+            tid = int(obs["track_id"])
+            dist = float(obs["distance_m"])
+            risk = float(obs.get("risk_score", 0.5))
+            trk = track_by_id.get(tid)
 
-        # Normal guidance cooldown
-        if now - self._last_auto_tts_ts < norm_cd:
-            return
+            # Silent Tracking check (byte_tracker.TrackedItem.should_reannounce)
+            if trk is not None and hasattr(trk, "should_reannounce"):
+                if not trk.should_reannounce(dist):
+                    continue
+            elif self._track_state_mgr is not None:
+                if not self._track_state_mgr.should_alert(tid, risk):
+                    continue
 
-        prev = self._announced_tracks.get(tid)
-        # Speak if new track, or moved significantly closer (>=0.6m), or >8s elapsed
-        should_speak = (
-            prev is None
-            or (prev[1] - dist >= 0.6)
-            or (now - prev[0] >= 8.0)
-        )
-        if not should_speak:
-            return
+            # Extra anti-spam guard when tracker is raw_yolo (new ID every frame)
+            cls_vi = _vi_label(obs["class_name"])
+            lane_vi = _lane_vi(obs.get("lane", "center"))
+            key = (cls_vi, lane_vi)
+            if self.tracker.tracker_id == "raw_yolo" and key == self._last_spoken_key and (now - self._last_spoken_key_ts < 6.0):
+                continue
 
-        self._last_auto_tts_ts = now
-        self._announced_tracks[tid] = (now, dist)
-
-        if lane == "center":
-            has_left = any(o.get("lane") == "left" for o in candidates[1:])
-            has_right = any(o.get("lane") == "right" for o in candidates[1:])
-            if not has_right:
-                msg = f"Có {vi_name} phía trước {dist:.1f} mét, né sang phải"
-            elif not has_left:
-                msg = f"Có {vi_name} phía trước {dist:.1f} mét, né sang trái"
-            else:
-                msg = f"Chú ý {vi_name} chắn phía trước {dist:.1f} mét"
-        else:
-            msg = f"Có {vi_name} {_lane_vi(lane)} {dist:.1f} mét"
-
-        self.speak_tts(msg, priority="normal", auto=True)
+            # Short 1-2 word keyword format from 2_edge_device/modules/audio/audio_manager.py
+            phrase = f"{cls_vi} {lane_vi}"
+            self._last_auto_tts_ts = now
+            self._last_spoken_key = key
+            self._last_spoken_key_ts = now
+            self._audio_mode = "guidance"
+            if trk is not None and hasattr(trk, "mark_announced"):
+                trk.mark_announced(dist)
+            if self._track_state_mgr is not None:
+                self._track_state_mgr.should_alert(tid, risk)
+            self.speak_tts(phrase, priority="guidance", auto=True)
+            break
 
     def update_settings(self, patch: Dict[str, Any]) -> Dict[str, Any]:
         clean = {k: v for k, v in patch.items() if v is not None}
@@ -623,12 +762,21 @@ class EdgePipelineEngine:
                 self._detector.nms_thresh = max(0.10, min(0.95, float(clean["nms_threshold"])))
         if "emergency_distance_m" in clean:
             self.ultrasonic.set_emergency_distance(float(clean["emergency_distance_m"]))
+            if self._fusion_engine is not None:
+                self._fusion_engine.emergency_distance_m = float(clean["emergency_distance_m"])
         if any(k in clean for k in ("ultrasonic_trig_pin", "ultrasonic_echo_pin", "ultrasonic_poll_rate_hz")):
             self.ultrasonic.set_pins(
                 trig_pin=int(updated.get("ultrasonic_trig_pin", 27)),
                 echo_pin=int(updated.get("ultrasonic_echo_pin", 17)),
                 poll_rate_hz=int(updated.get("ultrasonic_poll_rate_hz", 15)),
             )
+        if any(k in clean for k in ("gps_port", "gps_baudrate")):
+            self.gps.set_config(
+                port=updated.get("gps_port", "auto"),
+                baudrate=int(updated.get("gps_baudrate", 9600)),
+            )
+        if "tts_cooldown_s" in clean and self._track_state_mgr is not None:
+            self._track_state_mgr.cooldown_seconds = max(2.5, float(clean["tts_cooldown_s"]))
         if "geofence_radius_m" in clean or "home_lat" in clean or "home_lng" in clean:
             self.gps.set_home(
                 lat=clean.get("home_lat"),
@@ -696,7 +844,7 @@ class EdgePipelineEngine:
                 with self._tracker_lock:
                     tracked_items = self.tracker.update(detections, frame=frame)
 
-                # 3. Ultrasonic reading & fusion
+                # 3. Ultrasonic reading & Sensor Fusion (reusing 2_edge_device/core/fusion_engine.py)
                 us_data = self.ultrasonic.get_reading()
                 us_dist = us_data.get("distance_m")
                 emg_thresh = float(us_data.get("emergency_distance_m", 1.0))
@@ -705,64 +853,85 @@ class EdgePipelineEngine:
                 any_emg = False
                 emg_reason = ""
 
-                if us_dist is not None and us_dist < emg_thresh:
-                    any_emg = True
-                    emg_reason = f"Vật cản siêu âm ở {us_dist:.2f} m"
-
-                # Determine which tracked object is closest in center cone (for ultrasonic assignment)
-                center_candidates = []
-                for trk in tracked_items:
-                    bbox = tuple(int(v) for v in trk.bbox)
-                    lane = _classify_lane(bbox, img_w)
-                    est_d = _estimate_distance_pinhole(bbox, img_w, img_h)
-                    if lane == "center":
-                        center_candidates.append((est_d, trk.track_id))
-                center_candidates.sort(key=lambda x: x[0])
-                us_target_tid = center_candidates[0][1] if (center_candidates and us_dist is not None) else None
-
-                # Invisible/glass obstacle check if ultrasonic sees close object but camera sees nothing in center
-                if us_dist is not None and us_dist < 1.8 and not center_candidates:
-                    obstacles.append({
-                        "track_id": -1,
-                        "class_name": "vật cản (siêu âm)",
-                        "confidence": 1.0,
-                        "bbox": [int(img_w * 0.30), int(img_h * 0.25), int(img_w * 0.70), int(img_h * 0.85)],
-                        "lane": "center",
-                        "distance_m": round(us_dist, 2),
-                        "risk_score": 0.94 if us_dist < emg_thresh else 0.74,
-                        "is_emergency": us_dist < emg_thresh,
-                        "source": "ultrasonic_only",
-                    })
-
-                for trk in tracked_items:
-                    bbox = tuple(int(v) for v in trk.bbox)
-                    lane = _classify_lane(bbox, img_w)
-                    est_d = _estimate_distance_pinhole(bbox, img_w, img_h)
-                    if trk.track_id == us_target_tid and us_dist is not None:
-                        dist = round(us_dist, 2)
-                        src = "fused_us+cam"
-                    else:
-                        dist = est_d
-                        src = "camera_only"
-                    risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
-                    is_emg = (dist < emg_thresh and lane == "center")
-                    if is_emg:
+                if self._fusion_engine is not None and TrackedItem is not None and all(isinstance(t, TrackedItem) for t in tracked_items):
+                    self._fusion_engine.cam_estimator.frame_width = img_w
+                    self._fusion_engine.cam_estimator.frame_height = img_h
+                    self._fusion_engine.cam_estimator.c_x = img_w / 2.0
+                    self._fusion_engine.cam_estimator.c_y = img_h / 2.0
+                    fused_list, global_emg = self._fusion_engine.fuse(tracked_items, us_dist)
+                    any_emg = bool(global_emg) or (us_dist is not None and us_dist < emg_thresh)
+                    for o in fused_list:
+                        if o.is_emergency and not emg_reason:
+                            emg_reason = f"{_vi_label(o.class_name)} {_lane_vi(o.lane)} ({o.distance_m:.2f} m)"
+                        obstacles.append({
+                            "track_id": int(o.track_id),
+                            "class_name": str(o.class_name),
+                            "confidence": round(float(o.confidence), 2),
+                            "bbox": [int(v) for v in o.bbox],
+                            "lane": str(o.lane),
+                            "distance_m": round(float(o.distance_m), 2),
+                            "risk_score": round(float(o.risk_score), 3),
+                            "ttc_seconds": round(float(o.ttc_seconds), 1),
+                            "is_emergency": bool(o.is_emergency),
+                            "source": str(o.source_status),
+                        })
+                    if any_emg and not emg_reason and us_dist is not None:
+                        emg_reason = f"Vật cản siêu âm ở {us_dist:.2f} m"
+                else:
+                    if us_dist is not None and us_dist < emg_thresh:
                         any_emg = True
-                        if not emg_reason:
-                            emg_reason = f"{trk.class_name} ở làn giữa ({dist:.2f} m)"
-                    obstacles.append({
-                        "track_id": int(trk.track_id),
-                        "class_name": str(trk.class_name),
-                        "confidence": round(float(trk.confidence), 2),
-                        "bbox": list(bbox),
-                        "lane": lane,
-                        "distance_m": dist,
-                        "risk_score": risk,
-                        "is_emergency": is_emg,
-                        "source": src,
-                    })
+                        emg_reason = f"Vật cản siêu âm ở {us_dist:.2f} m"
+                    center_candidates = []
+                    for trk in tracked_items:
+                        bbox = tuple(int(v) for v in trk.bbox)
+                        lane = _classify_lane(bbox, img_w)
+                        est_d = _estimate_distance_pinhole(bbox, img_w, img_h)
+                        if lane == "center":
+                            center_candidates.append((est_d, trk.track_id))
+                    center_candidates.sort(key=lambda x: x[0])
+                    us_target_tid = center_candidates[0][1] if (center_candidates and us_dist is not None) else None
 
-                obstacles.sort(key=lambda o: o["risk_score"], reverse=True)
+                    if us_dist is not None and us_dist < 1.8 and not center_candidates:
+                        obstacles.append({
+                            "track_id": -1,
+                            "class_name": "vật cản",
+                            "confidence": 1.0,
+                            "bbox": [int(img_w * 0.30), int(img_h * 0.25), int(img_w * 0.70), int(img_h * 0.85)],
+                            "lane": "center",
+                            "distance_m": round(us_dist, 2),
+                            "risk_score": 0.94 if us_dist < emg_thresh else 0.74,
+                            "is_emergency": us_dist < emg_thresh,
+                            "source": "unlabeled_obstacle",
+                        })
+
+                    for trk in tracked_items:
+                        bbox = tuple(int(v) for v in trk.bbox)
+                        lane = _classify_lane(bbox, img_w)
+                        est_d = _estimate_distance_pinhole(bbox, img_w, img_h)
+                        if trk.track_id == us_target_tid and us_dist is not None:
+                            dist = round(us_dist, 2)
+                            src = "two_sources_matched"
+                        else:
+                            dist = est_d
+                            src = "camera_only"
+                        risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
+                        is_emg = (dist < emg_thresh and lane == "center")
+                        if is_emg:
+                            any_emg = True
+                            if not emg_reason:
+                                emg_reason = f"{_vi_label(trk.class_name)} {_lane_vi(lane)} ({dist:.2f} m)"
+                        obstacles.append({
+                            "track_id": int(trk.track_id),
+                            "class_name": str(trk.class_name),
+                            "confidence": round(float(trk.confidence), 2),
+                            "bbox": list(bbox),
+                            "lane": lane,
+                            "distance_m": dist,
+                            "risk_score": risk,
+                            "is_emergency": is_emg,
+                            "source": src,
+                        })
+                    obstacles.sort(key=lambda o: o["risk_score"], reverse=True)
 
                 # 4. Update FPS
                 now = time.perf_counter()
@@ -801,8 +970,8 @@ class EdgePipelineEngine:
                     self._emergency_reason = emg_reason
                 self.events.clear_warning("engine.loop")
 
-                # 6. Auto voice navigation (browser Web Speech + Pi speaker queue)
-                self._maybe_announce_obstacles(obstacles, any_emg, us_dist, emg_thresh)
+                # 6. Exact 2_edge_device 3-tier Silent-Tracking Audio Policy
+                self._run_edge_audio_policy(obstacles, tracked_items, any_emg, us_dist, emg_thresh)
 
             except Exception as exc:
                 self.events.set_warning(
@@ -948,6 +1117,8 @@ class EdgePipelineEngine:
             "warnings": warnings,
             "degraded": len(warnings) > 0,
             "tts": {
+                "mode": self._audio_mode,
+                "beep_interval_s": self._beep_interval_s,
                 "last_id": self._last_tts_id,
                 "last_text": self._last_tts_text,
                 "last_ts": self._last_tts_ts,

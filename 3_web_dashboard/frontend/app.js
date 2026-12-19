@@ -23,6 +23,7 @@ const St = {
 	lastAlertFetch: 0,
 	browserVoice: false,
 	lastSpokenTtsId: 0,
+	lastBeepMs: 0,
 	audioCtx: null,
 	mapLayer: "g_road",
 };
@@ -180,13 +181,25 @@ async function loadModelsAndTrackers(showToast = false) {
 	try {
 		const mRes = await apiFetch("/api/models");
 		St.models = mRes.models || [];
+		const availCnt = St.models.filter((m) => m.available).length;
+		el("ai_cnt_tag").textContent = `${availCnt}/${St.models.length} models`;
 		if (!St.models.length) {
 			sm.innerHTML = `<option value="">Không tìm thấy file model trong weights/</option>`;
 		} else {
-			sm.innerHTML = St.models.map((m) => {
-				const dis = m.available ? "" : "disabled";
-				const badge = m.recommended ? " ⭐" : (m.available ? "" : " (thiếu runtime)");
-				return `<option value="${esc(m.id)}" ${m.id === mRes.active_model_id ? "selected" : ""} ${dis}>${esc(m.name)} · ${m.size_mb}MB${badge}</option>`;
+			// Group models cleanly into <optgroup>
+			const groups = new Map();
+			for (const m of St.models) {
+				const g = m.group || "Khác";
+				if (!groups.has(g)) groups.set(g, []);
+				groups.get(g).push(m);
+			}
+			sm.innerHTML = Array.from(groups.entries()).map(([gName, list]) => {
+				const opts = list.map((m) => {
+					const dis = m.available ? "" : "disabled";
+					const badge = m.recommended ? " ⭐" : (m.available ? "" : ` (thiếu ${m.runtime})`);
+					return `<option value="${esc(m.id)}" ${m.id === mRes.active_model_id ? "selected" : ""} ${dis}>${esc(m.name)} · ${m.size_mb}MB${badge}</option>`;
+				}).join("");
+				return `<optgroup label="${esc(gName)} (${list.length})">${opts}</optgroup>`;
 			}).join("");
 			if (mRes.active_model_id) sm.value = mRes.active_model_id;
 		}
@@ -295,6 +308,8 @@ async function loadSettings() {
 		el("cfg_echo").value = s.ultrasonic_echo_pin ?? 17;
 		el("cfg_us_hz").value = s.ultrasonic_poll_rate_hz ?? 15;
 		el("cfg_tts_cd").value = s.tts_cooldown_s ?? 2.8;
+		el("cfg_gps_port").value = s.gps_port ?? "auto";
+		el("cfg_gps_baud").value = String(s.gps_baudrate ?? 9600);
 	} catch (_) {}
 }
 
@@ -312,6 +327,8 @@ async function saveSettings() {
 		ultrasonic_echo_pin: parseInt(el("cfg_echo").value, 10),
 		ultrasonic_poll_rate_hz: parseInt(el("cfg_us_hz").value, 10),
 		tts_cooldown_s: parseFloat(el("cfg_tts_cd").value),
+		gps_port: el("cfg_gps_port").value.trim() || "auto",
+		gps_baudrate: parseInt(el("cfg_gps_baud").value, 10),
 	};
 	try {
 		await apiFetch("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
@@ -433,22 +450,38 @@ function updateUI(d) {
 	drawRadar(obs);
 	updateGpsUI(g, d.geofence_breach);
 
-	// Auto voice guidance sync from backend
+	// Auto voice guidance sync (3-tier edge_device policy: Emergency=BEEP only, Guidance=1-2 words once/track, Safe=silent)
 	const tts = d.tts || {};
-	if (tts.last_text) {
-		el("tts_last").textContent = `Câu cảnh báo gần nhất (${tts.last_priority === "emergency" ? "KHẨN" : "dẫn hướng"}): "${tts.last_text}"`;
-	}
-	if (tts.last_id && tts.last_id !== St.lastSpokenTtsId) {
-		if (St.lastSpokenTtsId !== 0) {
-			el("p_st").textContent = tts.last_priority === "emergency" ? "KHẨN CẤP" : "Đang đọc";
-			el("p_st").className = "tag " + (tts.last_priority === "emergency" ? "dng" : "inf");
-			speakBrowser(tts.last_text, tts.last_priority || "normal");
-			setTimeout(() => {
-				el("p_st").textContent = St.browserVoice ? "Loa web: BẬT" : "Sẵn sàng";
-				el("p_st").className = "tag ok";
-			}, 1600);
+	if (tts.mode === "emergency") {
+		el("p_st").textContent = "KHẨN CẤP (BÍP)";
+		el("p_st").className = "tag dng";
+		el("tts_last").textContent = `Chế độ khẩn cấp (<1m): phát tiếng BÍP dồn dập (${fmt(tts.beep_interval_s, 2)}s) — tắt câu nói dài`;
+		try { window.speechSynthesis?.cancel(); } catch (_) {}
+		const nowMs = Date.now();
+		const ivMs = Math.max(150, (tts.beep_interval_s || 0.3) * 1000);
+		if (St.browserVoice && nowMs - St.lastBeepMs >= ivMs) {
+			St.lastBeepMs = nowMs;
+			playEmergencyBeep(1450, 0.07);
 		}
-		St.lastSpokenTtsId = tts.last_id;
+	} else {
+		if (tts.last_text) {
+			el("tts_last").textContent = `Dẫn hướng gần nhất (Silent Tracking): "${tts.last_text}"`;
+		}
+		if (tts.last_id && tts.last_id !== St.lastSpokenTtsId) {
+			if (St.lastSpokenTtsId !== 0 && tts.last_text) {
+				el("p_st").textContent = "Đang đọc";
+				el("p_st").className = "tag inf";
+				speakBrowser(tts.last_text, tts.last_priority || "normal");
+				setTimeout(() => {
+					el("p_st").textContent = St.browserVoice ? "Loa web: BẬT" : "Sẵn sàng";
+					el("p_st").className = "tag ok";
+				}, 1400);
+			}
+			St.lastSpokenTtsId = tts.last_id;
+		} else {
+			el("p_st").textContent = St.browserVoice ? "Loa web: BẬT" : "Sẵn sàng";
+			el("p_st").className = "tag ok";
+		}
 	}
 
 	// Hardware tab

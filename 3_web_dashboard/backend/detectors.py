@@ -416,6 +416,69 @@ class UniversalNcnnDetector(BaseEdgeDetector):
         )
 
 
+class UniversalPyTorchDetector(BaseEdgeDetector):
+    """Hỗ trợ chạy trực tiếp checkpoint `.pt` qua Ultralytics YOLO (tiện test trên laptop/PC)."""
+
+    def __init__(
+        self,
+        spec: ModelSpec,
+        conf_thresh: float = 0.30,
+        nms_thresh: float = 0.45,
+        num_threads: int = 4,
+    ):
+        super().__init__(spec, conf_thresh, nms_thresh)
+        try:
+            from ultralytics import YOLO
+        except ImportError as exc:
+            raise ModelLoadError("Chưa cài ultralytics để chạy model PyTorch (.pt).", detail=str(exc)) from exc
+
+        if not os.path.exists(spec.path):
+            raise ModelLoadError(f"Không tìm thấy tệp model PyTorch: {spec.path}")
+
+        try:
+            self.model = YOLO(spec.path)
+            self.target_size = spec.imgsz
+        except Exception as exc:
+            raise ModelLoadError(f"Không thể nạp PyTorch model '{spec.name}'.", detail=str(exc)) from exc
+
+    def detect(self, frame: np.ndarray) -> List[Dict[str, Any]]:
+        if frame is None or frame.size == 0:
+            return []
+        t0 = time.perf_counter()
+        try:
+            preds = self.model.predict(
+                frame,
+                imgsz=self.target_size,
+                conf=self.conf_thresh,
+                iou=self.nms_thresh,
+                verbose=False,
+            )
+        except Exception as exc:
+            raise InferenceError(f"Lỗi suy luận PyTorch ({self.spec.id}): {exc}") from exc
+        self.last_inference_ms = round((time.perf_counter() - t0) * 1000.0, 2)
+
+        results: List[Dict[str, Any]] = []
+        if not preds:
+            return results
+        r0 = preds[0]
+        boxes = getattr(r0, "boxes", None)
+        names = getattr(r0, "names", None) or {}
+        if boxes is None or len(boxes) == 0:
+            return results
+        xyxy = boxes.xyxy.cpu().numpy()
+        confs = boxes.conf.cpu().numpy()
+        clss = boxes.cls.cpu().numpy().astype(int)
+        for b, c, cid in zip(xyxy, confs, clss):
+            cname = str(names.get(int(cid), self.spec.classes[int(cid)] if 0 <= int(cid) < len(self.spec.classes) else f"class_{cid}"))
+            results.append({
+                "class_id": int(cid),
+                "class_name": cname,
+                "confidence": float(c),
+                "bbox": [int(round(v)) for v in b],
+            })
+        return results
+
+
 def build_detector(
     spec: ModelSpec,
     conf_thresh: float = 0.30,
@@ -426,4 +489,6 @@ def build_detector(
         return UniversalNcnnDetector(spec, conf_thresh=conf_thresh, nms_thresh=nms_thresh, num_threads=num_threads)
     if spec.runtime == "onnx":
         return UniversalOnnxDetector(spec, conf_thresh=conf_thresh, nms_thresh=nms_thresh, num_threads=num_threads)
+    if spec.runtime == "pytorch":
+        return UniversalPyTorchDetector(spec, conf_thresh=conf_thresh, nms_thresh=nms_thresh, num_threads=num_threads)
     raise ModelLoadError(f"Runtime không được hỗ trợ: {spec.runtime}")

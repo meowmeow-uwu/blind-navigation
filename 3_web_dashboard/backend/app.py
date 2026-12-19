@@ -72,6 +72,8 @@ class SettingsUpdateRequest(BaseModel):
     ultrasonic_trig_pin: Optional[int] = Field(None, ge=2, le=27)
     ultrasonic_echo_pin: Optional[int] = Field(None, ge=2, le=27)
     ultrasonic_poll_rate_hz: Optional[int] = Field(None, ge=2, le=20)
+    gps_port: Optional[str] = None
+    gps_baudrate: Optional[int] = Field(None, ge=1200, le=230400)
     tts_enabled: Optional[bool] = None
     tts_cooldown_s: Optional[float] = Field(None, ge=1.0, le=30.0)
     home_lat: Optional[float] = None
@@ -316,7 +318,7 @@ async def reset_settings():
 
 @app.post("/api/tts")
 async def tts_speak(req: TtsRequest):
-    res = engine.speak_tts(req.text)
+    res = engine.speak_tts(req.text, priority="priority", auto=False)
     return res
 
 

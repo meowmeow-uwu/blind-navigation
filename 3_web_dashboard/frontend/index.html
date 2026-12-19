@@ -144,6 +144,7 @@
 					<div class="c_hd">
 						<div class="c_tt">Điều khiển Model YOLO &amp; Thuật toán Tracking (Đổi nóng trực tiếp)</div>
 						<div class="c_ac">
+							<span class="tag" id="ai_cnt_tag">-- models</span>
 							<span class="tag inf" id="ai_rt_tag">RUNTIME: --</span>
 							<span class="tag ok" id="ai_sz_tag">IMGSZ: --</span>
 							<button class="btn xs" id="b_reload_models" type="button" title="Tải lại danh sách model">↻ Tải lại</button>
@@ -395,7 +396,9 @@
 							<label class="fld">Chân TRIG (BCM)<input type="number" id="cfg_trig" min="2" max="27"></label>
 							<label class="fld">Chân ECHO (BCM)<input type="number" id="cfg_echo" min="2" max="27"></label>
 							<label class="fld">Tần số đọc HC-SR04 (Hz, khuyên dùng ≤15)<input type="number" id="cfg_us_hz" min="2" max="20"></label>
-							<label class="fld">Giãn cách giọng nói tự động (giây)<input type="number" step="0.5" id="cfg_tts_cd" min="1" max="30"></label>
+							<label class="fld">Giãn cách giọng nói dẫn hướng (giây)<input type="number" step="0.5" id="cfg_tts_cd" min="2.5" max="30"></label>
+							<label class="fld">Cổng GPS (auto / gpsd / /dev/serial0 / /dev/ttyS0)<input type="text" id="cfg_gps_port" placeholder="auto"></label>
+							<label class="fld">GPS Baudrate<select id="cfg_gps_baud"><option value="9600">9600 (NEO-6M/7M/8M)</option><option value="38400">38400</option><option value="115200">115200</option><option value="4800">4800</option></select></label>
 						</div>
 					</div>
 				</form>
