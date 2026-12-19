@@ -36,6 +36,7 @@ from modules.audio.dashboard_audio_client import DashboardAudioClient
 from modules.audio.edge_push_client import EdgePushClient
 from modules.vision_local.synthetic_camera import SyntheticCamera
 from modules.vision_local.freshest_camera import FreshestCameraReader
+from modules.vision_local.face_recognizer import AsyncFaceRecognizer
 
 LABEL_DISPLAY = {
     "person": "NGUOI", "chair": "GHE", "dining table": "BAN",
@@ -218,6 +219,18 @@ def main():
     is_mock = not hasattr(detector, "load_model")
     tracker = LightweightTracker(max_age=12, min_hits=2, iou_threshold=0.25)
     fusion_engine = SensorFusionEngine(config)
+    yunet_path = os.path.join(CURRENT_DIR, "modules/vision_local/models/face_detection_yunet_2023mar.onnx")
+    sface_path = os.path.join(CURRENT_DIR, "modules/vision_local/models/face_recognition_sface_2021dec.onnx")
+    gallery_dir = os.path.join(CURRENT_DIR, "data/family_faces")
+    face_rec = None
+    if os.path.exists(yunet_path) and os.path.exists(sface_path):
+        try:
+            face_rec = AsyncFaceRecognizer(yunet_path=yunet_path, sface_path=sface_path, gallery_dir=gallery_dir)
+            print("[FACE] ✅ Đã khởi tạo AsyncFaceRecognizer.")
+        except Exception as e:
+            print(f"[FACE] ⚠️ Không thể khởi tạo AsyncFaceRecognizer ({e}). Bỏ qua nhận diện khuôn mặt.")
+    else:
+        print("[FACE] ⚠️ Chưa có model YuNet/SFace trong modules/vision_local/models/. Bỏ qua nhận diện khuôn mặt.")
 
     # 2. Khởi tạo Audio Manager (Chống đè tiếng & Phân tầng phản hồi - Yêu cầu 5)
     audio = AudioManager(port=args.port, guidance_cooldown_s=2.5, enable_local_audio=not args.mute_local)
@@ -355,14 +368,6 @@ def main():
                 detections = []
             tracked_items = tracker.update(detections) if detections or tracker.tracks else []
 
-            face_rec = AsyncFaceRecognizer(
-                            yunet_path="modules/vision_local/models/face_detection_yunet_2023mar.onnx",
-                            sface_path="modules/vision_local/models/face_recognition_sface_2021dec.onnx",
-                            gallery_dir="data/family_faces",  # Cấu trúc: data/family_faces/Me/1.jpg, 2.jpg...
-                        )
-
-
-
             # Hợp nhất cảm biến siêu âm & Xếp hạng nguy cơ (Yêu cầu 2 & 4)
             fused_results, global_emergency = fusion_engine.fuse(tracked_items, raw_d)
 
@@ -476,6 +481,8 @@ def main():
         pass
     finally:
         print("\n[INFO] Đang đóng hệ thống an toàn...")
+        if face_rec:
+            face_rec.stop()
         if push_client:
             push_client.stop()
         audio_bridge.stop()
