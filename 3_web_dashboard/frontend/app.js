@@ -1072,13 +1072,15 @@ function init() {
 					nms_threshold: parseFloat(el("r_nms").value),
 				}),
 			});
-			el("b_rod_classes").addEventListener("click", () => {
-				el("train_classes").value = ROD_CLASS_NAMES.join("\n");
-			});
-			el("b_start_training").addEventListener("click", startTraining);
 			toast("Đã cập nhật ngưỡng Confidence / NMS!", "ok");
 		} catch (err) { toast(err.message, "err"); }
 	});
+
+	// Fine-tuning controls must be wired during startup, not after saving AI thresholds.
+	el("b_rod_classes").addEventListener("click", () => {
+		el("train_classes").value = ROD_CLASS_NAMES.join("\n");
+	});
+	el("b_start_training").addEventListener("click", startTraining);
 
 	// Camera actions
 	el("sel_cam_mode").addEventListener("change", async (e) => {
