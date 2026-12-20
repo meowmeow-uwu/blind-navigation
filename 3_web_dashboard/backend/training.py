@@ -26,6 +26,8 @@ logger = logging.getLogger("blindnav.training")
 MAX_UPLOAD_BYTES = 2 * 1024 * 1024 * 1024
 MAX_EXTRACTED_BYTES = 8 * 1024 * 1024 * 1024
 MAX_ARCHIVE_MEMBERS = 50_000
+MAX_UPLOAD_IMAGES = 200
+SUPPORTED_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
 
 
 def parse_class_names(value: str) -> List[str]:
@@ -40,6 +42,91 @@ def parse_class_names(value: str) -> List[str]:
     if len({name.casefold() for name in names}) != len(names):
         raise ValueError("Tên class không được trùng nhau.")
     return names
+
+
+def _build_auto_labeled_dataset(
+    image_paths: List[Path],
+    destination: Path,
+    model: Any,
+    class_names: List[str],
+    imgsz: int,
+) -> tuple[Path, int]:
+    """Create a small YOLO dataset by pseudo-labeling images with the selected model."""
+    if not image_paths:
+        raise ValueError("Tải lên ít nhất một ảnh.")
+    if not class_names:
+        raise ValueError("Checkpoint đã chọn không có thông tin class.")
+
+    destination.mkdir(parents=True, exist_ok=False)
+    train_images = destination / "images" / "train"
+    train_labels = destination / "labels" / "train"
+    val_images = destination / "images" / "val"
+    val_labels = destination / "labels" / "val"
+    for path in (train_images, train_labels, val_images, val_labels):
+        path.mkdir(parents=True, exist_ok=True)
+
+    # With fewer than five photos, use them for both splits so a one-image
+    # upload can still run. Larger uploads hold out roughly one fifth for val.
+    if len(image_paths) < 5:
+        val_indexes = set(range(len(image_paths)))
+    else:
+        val_indexes = set(range(4, len(image_paths), 5))
+
+    total_boxes = 0
+    for index, source_path in enumerate(image_paths):
+        results = model.predict(
+            source=str(source_path),
+            imgsz=imgsz,
+            conf=0.20,
+            verbose=False,
+            save=False,
+        )
+        if not results:
+            raise ValueError(f"Không đọc được ảnh: {source_path.name}")
+
+        boxes = results[0].boxes
+        label_rows: List[str] = []
+        if boxes is not None and len(boxes):
+            xywhn = boxes.xywhn.detach().cpu().tolist()
+            class_ids = boxes.cls.detach().cpu().tolist()
+            for class_id_value, coords in zip(class_ids, xywhn):
+                class_id = int(class_id_value)
+                if class_id < 0 or class_id >= len(class_names):
+                    continue
+                label_rows.append(
+                    f"{class_id} " + " ".join(f"{float(value):.6f}" for value in coords)
+                )
+        total_boxes += len(label_rows)
+
+        image_name = f"image_{index:04d}{source_path.suffix.lower()}"
+        label_name = f"image_{index:04d}.txt"
+        label_text = "\n".join(label_rows) + ("\n" if label_rows else "")
+        shutil.copy2(source_path, train_images / image_name)
+        (train_labels / label_name).write_text(label_text, encoding="utf-8")
+        if index in val_indexes:
+            shutil.copy2(source_path, val_images / image_name)
+            (val_labels / label_name).write_text(label_text, encoding="utf-8")
+
+    if total_boxes == 0:
+        raise ValueError(
+            "Model không tìm thấy vật thể nào trong ảnh. Hãy chọn ảnh có vật thể thuộc class của checkpoint."
+        )
+
+    data_yaml = destination / "data.yaml"
+    data_yaml.write_text(
+        yaml.safe_dump(
+            {
+                "path": str(destination.resolve()),
+                "train": "images/train",
+                "val": "images/val",
+                "names": class_names,
+            },
+            allow_unicode=True,
+            sort_keys=False,
+        ),
+        encoding="utf-8",
+    )
+    return data_yaml, total_boxes
 
 
 def _extract_dataset(archive_path: Path, destination: Path, class_names: List[str]) -> Path:
@@ -170,7 +257,7 @@ class TrainingManager:
     def start(
         self,
         *,
-        archive_path: Path,
+        image_paths: List[Path],
         model_id: str,
         model_path: Path,
         model_name: str,
@@ -193,10 +280,11 @@ class TrainingManager:
                 "progress": 0,
                 "epoch": 0,
                 "epochs": epochs,
-                "message": "Đã nhận dataset, đang chờ bắt đầu.",
+                "message": f"Đã nhận {len(image_paths)} ảnh, đang chờ bắt đầu.",
                 "model_id": model_id,
                 "model_name": model_name,
                 "class_names": class_names,
+                "image_count": len(image_paths),
                 "created_at": now,
                 "updated_at": now,
                 "metrics": {},
@@ -211,7 +299,7 @@ class TrainingManager:
             self._executor.submit(
                 self._run,
                 job_id,
-                archive_path,
+                image_paths,
                 model_path,
                 model_family,
                 class_names,
@@ -247,7 +335,7 @@ class TrainingManager:
     def _run(
         self,
         job_id: str,
-        archive_path: Path,
+        image_paths: List[Path],
         model_path: Path,
         model_family: str,
         class_names: List[str],
@@ -257,15 +345,23 @@ class TrainingManager:
         dataset_dir = self._upload_root / job_id
         run_dir = self._run_root / job_id
         try:
-            self._update(job_id, status="extracting", message="Đang giải nén và kiểm tra dataset.")
-            data_yaml = _extract_dataset(archive_path, dataset_dir, class_names)
-            self._update(job_id, status="training", message="Đang khởi tạo Ultralytics YOLO.")
-            self._log(job_id, f"Bắt đầu fine-tuning {model_path.name} với {len(class_names)} class.")
+            self._update(job_id, status="extracting", message="Model đang tự gán nhãn cho ảnh tải lên.")
+            self._log(job_id, f"Tự gán nhãn {len(image_paths)} ảnh bằng checkpoint {model_path.name}.")
 
             import torch
             from ultralytics import YOLO
 
             model = YOLO(str(model_path))
+            data_yaml, box_count = _build_auto_labeled_dataset(
+                image_paths=image_paths,
+                destination=dataset_dir,
+                model=model,
+                class_names=class_names,
+                imgsz=imgsz,
+            )
+            self._log(job_id, f"Tạo được {box_count} nhãn vật thể trên {len(image_paths)} ảnh.")
+            self._update(job_id, status="training", message="Đang fine-tuning model.")
+            self._log(job_id, f"Bắt đầu fine-tuning với {len(class_names)} class.")
             batch_size = 4 if torch.cuda.is_available() else 2
 
             def on_epoch_end(trainer: Any) -> None:
@@ -313,6 +409,8 @@ class TrainingManager:
                 "class_names": class_names,
                 "imgsz": imgsz,
                 "source_model": str(model_path),
+                "auto_labeled": True,
+                "training_images": len(image_paths),
                 "job_id": job_id,
                 "trained_at": time.time(),
             }
@@ -369,10 +467,13 @@ class TrainingManager:
             )
             self._log(job_id, f"Lỗi: {exc}")
         finally:
-            try:
-                archive_path.unlink(missing_ok=True)
-            except OSError:
-                logger.warning("Could not remove uploaded dataset archive %s", archive_path, exc_info=True)
+            if image_paths:
+                try:
+                    shutil.rmtree(image_paths[0].parent)
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    logger.warning("Could not remove uploaded images in %s", image_paths[0].parent, exc_info=True)
             try:
                 shutil.rmtree(dataset_dir)
             except FileNotFoundError:

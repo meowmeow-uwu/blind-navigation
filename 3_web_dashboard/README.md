@@ -46,9 +46,9 @@ Fine-tuning cần PyTorch/Ultralytics và nên chạy trên PC/GPU có đủ b�
 pip install -r backend/requirements-training.txt
 ```
 
-Trong tab **Fine-tuning Model**, tải lên ZIP dataset YOLO Detection tối đa 2 GiB. ZIP phải có đúng một `data.yaml`/`data.yml`, khai báo `train` và `val` trỏ tới các thư mục ảnh; nhãn `.txt` theo cấu trúc YOLO cần có tương ứng. Tên class nhập trên dashboard là thứ tự class ID trong annotation và số lượng phải khớp với `nc`/`names` trong YAML nếu có. Hỗ trợ `imgsz` 320 hoặc 640, tối đa 300 epoch.
+Trong tab **Fine-tuning Model**, chọn tối đa 200 ảnh JPG/PNG/BMP/WebP (tổng dung lượng tối đa 2 GiB). Checkpoint PyTorch đã chọn tự tạo nhãn YOLO cho các ảnh; danh sách class được lấy từ checkpoint nên không cần chuẩn bị ZIP, file nhãn hay nhập class. Ảnh cần có vật thể mà model đã chọn nhận diện được. Nhãn tự động có thể sai hoặc bỏ sót vật thể, và cách này không thêm được class mới ngoài các class của checkpoint. Hỗ trợ `imgsz` 320 hoặc 640, tối đa 300 epoch.
 
-Checkpoint `best.pt` và metadata được lưu tại `1_model_development/runs/dashboard_finetuning/`. Model mới sẽ xuất hiện trong registry và dashboard tự thử hot-swap sang model đó; nếu nạp model thất bại, checkpoint vẫn được giữ nguyên và trạng thái lỗi hiển thị trên trang tiến trình. Dataset ZIP đã tải lên và bản giải nén tạm sẽ được xóa sau khi tác vụ kết thúc.
+Checkpoint `best.pt` và metadata được lưu tại `1_model_development/runs/dashboard_finetuning/`. Model mới sẽ xuất hiện trong registry và dashboard tự thử hot-swap sang model đó; nếu nạp model thất bại, checkpoint vẫn được giữ nguyên và trạng thái lỗi hiển thị trên trang tiến trình. Ảnh tải lên và dataset tạm có nhãn tự động sẽ được xóa sau khi tác vụ kết thúc.
 
 ## Các API chính
 - `GET /api/health` — Kiểm tra tình trạng (`healthy` / `degraded`)
