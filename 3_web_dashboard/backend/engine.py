@@ -185,7 +185,7 @@ class EdgePipelineEngine:
         # Load initial model safely
         self._load_initial_model(cfg)
 
-        # Register ultrasonic emergency callback (<30ms)
+        # Register the ultrasonic callback; it runs outside the inference loop.
         self.ultrasonic.set_emergency_callback(self._on_ultrasonic_emergency)
 
         # Start hardware modules safely (each degrades gracefully with warnings)
@@ -233,7 +233,7 @@ class EdgePipelineEngine:
             )
 
     def _on_ultrasonic_emergency(self, distance_m: float) -> None:
-        # Lightweight non-blocking callback for <30ms emergency flagging
+        # Lightweight callback for emergency readings, outside the inference loop.
         with self._state_lock:
             self._emergency = True
             self._emergency_reason = f"Cảnh báo siêu âm tức thời: vật cản {distance_m:.2f} m"

@@ -64,11 +64,11 @@ Mức điện áp $3.33\text{V}$ hoàn toàn an toàn và nằm đúng chuẩn n
                        |     |     |     |
       5V (Pin 2/4) ----+     |     |     |
                              |     |     |
-      GPIO 23 (Pin 16) ------+     |     |
+      GPIO 27 (Pin 13) ------+     |     |
                                    |     |
                                 [1k Ohm] |
                                    |     |
-      GPIO 24 (Pin 18) <-----------+     |
+      GPIO 17 (Pin 11) <-----------+     |
                                    |     |
                                 [2k Ohm] |
                                    |     |
@@ -87,8 +87,8 @@ Mức điện áp $3.33\text{V}$ hoàn toàn an toàn và nằm đúng chuẩn n
 | :--- | :--- | :---: | :--- |
 | **VCC** | Nối trực tiếp dây cái - cái | **Pin 2** (hoặc Pin 4) | $5\text{V}$ Power |
 | **GND** | Nối chung với chân dưới của $R_2$ | **Pin 6** (hoặc Pin 9, 14, 20) | Ground ($0\text{V}$) |
-| **TRIG** | Nối trực tiếp dây cái - cái | **Pin 16** | **GPIO 23** (Output từ Pi sang cảm biến) |
-| **ECHO** | Đi vào đầu trở $R_1$ ($1\text{k}\Omega$) | Điểm giữa $R_1$ và $R_2$ nối vào **Pin 18** | **GPIO 24** (Input từ cảm biến về Pi) |
+| **TRIG** | Nối trực tiếp dây cái - cái | **Pin 13** | **GPIO 27** (Output từ Pi sang cảm biến) |
+| **ECHO** | Đi vào đầu trở $R_1$ ($1\text{k}\Omega$) | Điểm giữa $R_1$ và $R_2$ nối vào **Pin 11** | **GPIO 17** (Input từ cảm biến về Pi) |
 
 *(Chân TRIG là tín hiệu xuất từ Pi ở mức $3.3\text{V}$, cảm biến HC-SR04 nhận diện mức $> 2.5\text{V}$ là mức HIGH nên chân TRIG cắm trực tiếp được, không cần trở).*
 
@@ -194,7 +194,7 @@ Sau khi hàn và cắm dây xong, tuyệt đối **không chạy `main.py` ngay*
 
 ### Bước 1: Kiểm tra mạch điện và dây cắm (Cold Check)
 * Đảm bảo dây GND của Pi đã nối thông với GND của HC-SR04 và chân dưới điện trở $R_2$.
-* Đảm bảo chân ECHO đi qua điện trở $1\text{k}\Omega$ trước khi chạm vào GPIO 24.
+* Đảm bảo chân ECHO đi qua điện trở $1\text{k}\Omega$ trước khi chạm vào GPIO 17.
 * Cắm USB Webcam vào **cổng USB 3.0 màu xanh** của Raspberry Pi 4 để đảm bảo đủ băng thông truyền hình ảnh.
 
 ### Bước 2: Chạy công cụ kiểm tra độc lập phần cứng
@@ -237,7 +237,7 @@ python experiments/test_camera_mac_audio.py
 
 | Hiện tượng lỗi | Nguyên nhân gốc rễ | Cách xử lý triệt để |
 | :--- | :--- | :--- |
-| **Khoảng cách siêu âm luôn báo $0.0\text{ cm}$ hoặc `None`** | 1. Dây ECHO hoặc TRIG cắm nhầm chân GPIO.<br/>2. Cầu phân áp bị hở mass (GND chưa tiếp xúc).<br/>3. Cảm biến bị cháy do trước đó cắm trực tiếp $5\text{V}$ vào GPIO. | 1. Kiểm tra lại chân: Pin 16 (GPIO 23), Pin 18 (GPIO 24).<br/>2. Dùng đồng hồ VOM đo thông mạch chân GND.<br/>3. Thay thử một module HC-SR04 mới. |
+| **Khoảng cách siêu âm luôn báo $0.0\text{ cm}$ hoặc `None`** | 1. Dây ECHO hoặc TRIG cắm nhầm chân GPIO.<br/>2. Cầu phân áp bị hở mass (GND chưa tiếp xúc).<br/>3. Cảm biến bị cháy do trước đó cắm trực tiếp $5\text{V}$ vào GPIO. | 1. Kiểm tra lại chân: Pin 13 (GPIO 27), Pin 11 (GPIO 17).<br/>2. Dùng đồng hồ VOM đo thông mạch chân GND.<br/>3. Thay thử một module HC-SR04 mới. |
 | **Camera báo lỗi `can't open camera by index`** | 1. Cổng USB camera tiếp xúc lỏng.<br/>2. Cổng index không phải là 0 mà là 1, 2. | 1. Rút camera cắm sang cổng USB 3.0 khác.<br/>2. Chạy lệnh: `v4l2-ctl --list-devices` để xem danh sách cổng video khả dụng. |
 | **Số đo siêu âm bị nhảy loạn xạ (lúc $50\text{cm}$, lúc $200\text{cm}$)** | 1. Mặt phát siêu âm hướng vào vật liệu tiêu âm (rèm vải, áo len bông).<br/>2. Cảm biến bị rung lắc khi bước đi. | 1. Thử nghiệm trước một bức tường phẳng hoặc cánh cửa gỗ cứng.<br/>2. Siết chặt dây đai ngực để cảm biến cố định vào thân người. |
 | **Báo lỗi `RuntimeWarning: This channel is already in use`** | Lần chạy trước tắt bằng Ctrl+C đột ngột khiến chân GPIO chưa kịp giải phóng. | Mã nguồn đã được thêm lệnh `GPIO.setwarnings(False)`. Bạn có thể bỏ qua cảnh báo này hoặc chạy lệnh: `python -c "import RPi.GPIO as G; G.setmode(G.BCM); G.cleanup()"`. |

@@ -35,9 +35,9 @@ class UltrasonicManager:
     def __init__(
         self,
         events: EventLogger,
-        trig_pin: int = 23,
-        echo_pin: int = 24,
-        poll_rate_hz: int = 30,
+        trig_pin: int = 27,
+        echo_pin: int = 17,
+        poll_rate_hz: int = 15,
         emergency_distance_m: float = 1.0,
         beam_angle_deg: float = 30.0,
     ):

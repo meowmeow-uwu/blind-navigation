@@ -30,8 +30,8 @@ except (ImportError, RuntimeError):
 
 
 # Sơ đồ chân mặc định chuẩn PBL6 trên Raspberry Pi 4
-DEFAULT_TRIG_PIN = 23   # Pin vật lý 16
-DEFAULT_ECHO_PIN = 24   # Pin vật lý 18 (Qua cầu phân áp trở 1k / 2k xuống 3.3V)
+DEFAULT_TRIG_PIN = 27   # BCM GPIO27, chân vật lý 13
+DEFAULT_ECHO_PIN = 17   # BCM GPIO17, chân vật lý 11 (qua cầu phân áp trở 1k / 2k xuống 3.3V)
 
 
 WIRING_DIAGRAM = """
@@ -41,8 +41,8 @@ WIRING_DIAGRAM = """
   Cảm biến HC-SR04                         Raspberry Pi 4
   +---------------+                        +----------------------+
   |  VCC  (5V)    | ---------------------> | Pin 2  hoặc Pin 4 (5V)
-  |  TRIG (Kích)  | ---------------------> | Pin 16 (GPIO 23)     |
-  |  ECHO (Hồi)   | ---[ Trở 1kΩ ]---+---> | Pin 18 (GPIO 24)     |
+  |  TRIG (Kích)  | ---------------------> | Pin 13 (GPIO 27)     |
+  |  ECHO (Hồi)   | ---[ Trở 1kΩ ]---+---> | Pin 11 (GPIO 17)     |
   |               |                  |     |                      |
   |  GND  (Mass)  | --+--[ Trở 2kΩ ]-+---> | Pin 6  (GND)         |
   +---------------+   |                    +----------------------+
@@ -142,7 +142,7 @@ def run_live_test(trig_pin: int, echo_pin: int, poll_rate_hz: int = 15, enable_b
     """Vòng lặp đọc và hiển thị thước đo khoảng cách thời gian thực."""
     print("=" * 70)
     print("   KIỂM THỬ THỜI GIAN THỰC CẢM BIẾN SIÊU ÂM HC-SR04 (PBL6)   ")
-    print(f"   Chân GPIO sử dụng: TRIG = {trig_pin} (Pin 16) | ECHO = {echo_pin} (Pin 18)")
+    print(f"   Chân GPIO sử dụng: TRIG = BCM GPIO{trig_pin} | ECHO = BCM GPIO{echo_pin}")
     print(f"   Tần số đọc: {poll_rate_hz} Hz | Chế độ còi bíp: {'BẬT (Khẩn cấp < 1m)' if enable_beep else 'TẮT'}")
     print("=" * 70)
     print(" 👉 Đưa tay hoặc vật cản lại gần/ra xa cảm biến để quan sát cự ly.")
@@ -224,8 +224,8 @@ def run_live_test(trig_pin: int, echo_pin: int, poll_rate_hz: int = 15, enable_b
             print("\n 💡 HƯỚNG DẪN XỬ LÝ LỖI:")
             print(" 1. Kiểm tra chân VCC: Đã nối đúng Pin 2 hoặc Pin 4 (5V) chưa?")
             print(" 2. Kiểm tra chân GND: Đã nối vào Pin 6 và nối chung mass với trở 2kΩ chưa?")
-            print(" 3. Kiểm tra chân TRIG: Cắm vào Pin 16 (GPIO 23).")
-            print(" 4. Kiểm tra chân ECHO: Đã qua trở 1kΩ vào Pin 18 (GPIO 24) chưa?")
+            print(" 3. Kiểm tra chân TRIG: Cắm vào Pin 13 (GPIO 27).")
+            print(" 4. Kiểm tra chân ECHO: Đã qua trở 1kΩ vào Pin 11 (GPIO 17) chưa?")
         print("=" * 70)
 
 

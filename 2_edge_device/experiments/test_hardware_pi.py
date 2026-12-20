@@ -53,12 +53,12 @@ except Exception as e:
     print(f"  ❌ Lỗi OpenCV Camera: {e}")
 
 # 3. KIỂM TRA CẢM BIẾN SIÊU ÂM HC-SR04
-print("\n[3/3] Kiểm tra Cảm biến siêu âm HC-SR04 (GPIO 23 TRIG, GPIO 24 ECHO)...")
+print("\n[3/3] Kiểm tra Cảm biến siêu âm HC-SR04 (GPIO 27 TRIG, GPIO 17 ECHO)...")
 try:
     import RPi.GPIO as GPIO
     GPIO.setwarnings(False)
-    TRIG = 23
-    ECHO = 24
+    TRIG = 27
+    ECHO = 17
     GPIO.setmode(GPIO.BCM)
     GPIO.setup(TRIG, GPIO.OUT)
     GPIO.setup(ECHO, GPIO.IN)

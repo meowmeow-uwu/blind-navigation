@@ -2,7 +2,7 @@
 main.py - Hệ thống Hỗ trợ Người Khiếm thị Thông minh (PBL6)
 ============================================================
 Kiến trúc 5 trụ cột cốt lõi:
-1. Đa luồng bất đồng bộ: Cảm biến siêu âm HC-SR04 chạy độc lập 40Hz, báo khẩn cấp tức thời (<30ms).
+1. Đa luồng bất đồng bộ: Cảm biến siêu âm HC-SR04 chạy độc lập 15Hz, báo khẩn cấp ngay khi có số đo dưới ngưỡng.
 2. Hợp nhất đa phương thức: Chùm sóng nón siêu âm 30 độ gắn cự ly thực tế vào vật cản gần nhất.
 3. Bám vết thời gian thực: ByteTrack cấp Track ID duy nhất, chỉ nói 1 lần rồi bám vết ngầm.
 4. Đánh giá nguy cơ (Risk Prioritization): Xếp hạng theo mức độ nguy hại, cự ly và hướng di chuyển.
@@ -207,7 +207,7 @@ def main():
 
     print("=" * 68)
     print("   HỆ THỐNG ĐIỀU HƯỚNG KHIẾM THỊ THÔNG MINH (PBL6 EDGE-AI)")
-    print("   Cảm biến siêu âm HC-SR04 (30-50Hz) + Camera YOLOv8 NCNN")
+    print("   Cảm biến siêu âm HC-SR04 (15Hz) + Camera YOLOv8 NCNN")
     if args.mute_local:
         print("   📢 Chế độ âm thanh: Phát qua Web Dashboard (Loa máy Mac/Điện thoại)")
     else:
@@ -276,18 +276,18 @@ def main():
     if push_client:
         push_client.start()
 
-    # 3. Khởi tạo Cảm biến siêu âm HC-SR04 đa luồng (Yêu cầu 1: Bất đồng bộ 40Hz)
+    # 3. Khởi tạo Cảm biến siêu âm HC-SR04 đa luồng (mặc định 15Hz)
     is_demo = (args.source.lower() in ["demo", "synthetic"])
     sensor = HCSR04Sensor(
-        trig_pin=us_cfg.get("trig_pin", 23),
-        echo_pin=us_cfg.get("echo_pin", 24),
+        trig_pin=us_cfg.get("trig_pin", 27),
+        echo_pin=us_cfg.get("echo_pin", 17),
         min_range_m=us_cfg.get("min_range_m", 0.03),
         max_range_m=us_cfg.get("max_range_m", 4.0),
-        poll_rate_hz=us_cfg.get("poll_rate_hz", 16),
+        poll_rate_hz=us_cfg.get("poll_rate_hz", 15),
         emergency_distance_m=us_cfg.get("emergency_distance_m", 1.0),
         allow_simulation=is_demo
     )
-    # Callback khẩn cấp tức thời (<30ms) trực tiếp từ luồng siêu âm, không chờ AI
+    # Callback khẩn cấp trực tiếp từ luồng siêu âm, không chờ AI
     sensor.set_emergency_callback(lambda d: audio.trigger_emergency(d))
     sensor.start()
     if is_demo:

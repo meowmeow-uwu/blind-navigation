@@ -123,7 +123,7 @@ def record_single_scenario(
     if with_ultrasonic:
         try:
             from modules.sensors.ultrasonic_hcsr04 import HCSR04Sensor
-            sensor = HCSR04Sensor(trig_pin=23, echo_pin=24, poll_rate_hz=40, emergency_distance_m=1.0)
+            sensor = HCSR04Sensor(trig_pin=27, echo_pin=17, poll_rate_hz=15, emergency_distance_m=1.0)
             sensor.start()
             if sensor.is_simulated:
                 sensor.set_simulated_distance(2.2, manual=False)

@@ -1,9 +1,9 @@
 """
-ultrasonic_hcsr04.py - Driver cảm biến khoảng cách siêu âm / Laser (30-50 Hz)
+ultrasonic_hcsr04.py - Driver cảm biến khoảng cách siêu âm / Laser (15 Hz)
 =============================================================================
 Yêu cầu 1: Kiến trúc xử lý bất đồng bộ đa luồng (Multi-threaded Asynchronous)
-- Luồng cảm biến chạy độc lập ở tần số cao (30-50 Hz).
-- Tích hợp Callback ngắt khẩn cấp trực tiếp (< 30ms) khi phát hiện cự ly < ngưỡng,
+- Luồng cảm biến chạy độc lập ở tần số 15 Hz.
+- Tích hợp Callback khẩn cấp được gọi ngay sau khi có số đo dưới ngưỡng,
   hoàn toàn không bị phụ thuộc hay nghẽn bởi tốc độ suy luận của mô hình AI!
 - Bộ đệm dữ liệu an toàn luồng (Thread-safe) và cơ chế Non-blocking Queue.
 - Hỗ trợ cả phần cứng thật (RPi.GPIO) lẫn chế độ mô phỏng (Simulation/Keyboard/Web).
@@ -27,16 +27,16 @@ except (ImportError, RuntimeError):
 
 class HCSR04Sensor:
     """
-    Driver cảm biến khoảng cách chạy đa luồng độc lập (30-50 Hz).
-    Phản ứng khẩn cấp tức thời (< 30ms) qua callback độc lập với luồng AI.
+    Driver cảm biến khoảng cách chạy đa luồng độc lập (mặc định 15 Hz).
+    Gọi callback khẩn cấp ngay sau số đo dưới ngưỡng, độc lập với luồng AI.
     """
 
     def __init__(self,
-                 trig_pin: int = 23,
-                 echo_pin: int = 24,
+                 trig_pin: int = 27,
+                 echo_pin: int = 17,
                  min_range_m: float = 0.03,
                  max_range_m: float = 4.0,
-                 poll_rate_hz: int = 40,
+                 poll_rate_hz: int = 15,
                  emergency_distance_m: float = 1.0,
                  filter_window: int = 3,
                  allow_simulation: bool = True):
@@ -63,7 +63,7 @@ class HCSR04Sensor:
         # Hàng đợi bất đồng bộ (Non-blocking Queue)
         self.reading_queue: queue.Queue = queue.Queue(maxsize=10)
 
-        # Callback khẩn cấp trực tiếp phản ứng < 30ms (Yêu cầu 1)
+        # Callback khẩn cấp gọi sau mỗi số đo dưới ngưỡng.
         self._emergency_callback: Optional[Callable[[float], None]] = None
         self._last_emergency_cb_time = 0.0
 
@@ -84,7 +84,7 @@ class HCSR04Sensor:
             print(f"[ULTRASONIC] ❌ Không nạp được thư viện RPi.GPIO. Kiểm tra cài đặt rpi-lgpio / RPi.GPIO.")
 
     def set_emergency_callback(self, cb: Callable[[float], None]):
-        """Đăng ký callback gọi tức thời (< 30ms) khi cảm biến phát hiện cự ly khẩn cấp."""
+        """Đăng ký callback gọi sau khi cảm biến có số đo dưới ngưỡng khẩn cấp."""
         self._emergency_callback = cb
 
     def _setup_gpio(self):
@@ -173,7 +173,7 @@ class HCSR04Sensor:
             return None
 
     def _poll_loop(self):
-        """Vòng lặp đọc cảm biến tốc độ cao (30-50 Hz) chạy độc lập."""
+        """Vòng lặp đọc cảm biến theo chu kỳ đã cấu hình."""
         while self._running:
             t0 = time.perf_counter()
             dist = self._raw_measure()
@@ -198,8 +198,7 @@ class HCSR04Sensor:
                     except Exception:
                         pass
 
-                # KÍCH HOẠT KHẨN CẤP TỨC THỜI (< 30ms):
-                # Không chờ AI, gọi thẳng callback để phát tín hiệu an toàn ngay lập tức
+                # Gọi callback ngay sau số đo khẩn cấp, không chờ luồng AI.
                 if is_emer and self._emergency_callback:
                     now = time.time()
                     if now - self._last_emergency_cb_time >= 0.05:
