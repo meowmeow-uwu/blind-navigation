@@ -188,6 +188,12 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "camera_fy": float(os.getenv("BLINDNAV_CAM_FY", "480.0")),
     "camera_height_m": float(os.getenv("BLINDNAV_CAM_HEIGHT_M", "1.45")),
     "camera_tilt_deg": float(os.getenv("BLINDNAV_CAM_TILT_DEG", "5.0")),
+    # VLM Scene Description (Ollama GPU server qwen2.5vl:3b — OFF until user clicks toggle button)
+    "vlm_url": os.getenv("BLINDNAV_VLM_URL", os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")),
+    "vlm_model": os.getenv("BLINDNAV_VLM_MODEL", "qwen2.5vl:3b"),
+    "vlm_max_size": int(os.getenv("BLINDNAV_VLM_MAX_SIZE", "416")),
+    "vlm_timeout_s": float(os.getenv("BLINDNAV_VLM_TIMEOUT_S", "12.0")),
+    "vlm_keep_alive": os.getenv("OLLAMA_KEEP_ALIVE", "30m"),
     "speaker_volume": 85,
     "tts_enabled": True,
     "tts_cooldown_s": 8.0,

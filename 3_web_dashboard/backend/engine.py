@@ -75,6 +75,7 @@ try:
         normalize_lane_vi,
         resolve_audio_cache_path,
     )
+    from modules.vision_cloud.vision_cloud_runner import describe_scene as vlm_describe_scene, is_vlm_busy
     HAS_EDGE_DECISION = True
 except Exception as exc:
     SensorFusionEngine = None
@@ -92,6 +93,8 @@ except Exception as exc:
     normalize_label_vi = None
     normalize_lane_vi = None
     resolve_audio_cache_path = None
+    vlm_describe_scene = None
+    is_vlm_busy = lambda: False
     STATE_COUNTDOWN_SOS = "COUNTDOWN_SOS"
     STATE_SOS_TRIGGERED = "SOS_TRIGGERED"
     HAS_EDGE_DECISION = False
@@ -733,6 +736,17 @@ class EdgePipelineEngine:
         self._geofence_breached: bool = False
         self._last_geofence_tts_ts: float = 0.0
         self._last_geofence_alert_ts: float = 0.0
+        # On-demand VLM Scene Description (Ollama qwen2.5vl:3b — OFF until toggled by user)
+        self._vlm_lock = threading.RLock()
+        self._vlm_active: bool = False
+        self._vlm_running: bool = False
+        self._vlm_cancel_event: threading.Event = threading.Event()
+        self._vlm_thread: Optional[threading.Thread] = None
+        self._vlm_last_text: str = ""
+        self._vlm_last_error: str = ""
+        self._vlm_last_latency_s: float = 0.0
+        self._vlm_last_ts: float = 0.0
+        self._vlm_last_fallback: bool = False
         self._last_known_gps: Dict[str, Any] = {
             "lat": float(cfg["home_lat"]),
             "lon": float(cfg["home_lng"]),
@@ -1012,6 +1026,129 @@ class EdgePipelineEngine:
         else:
             raise ValueError(f"Hành động mô phỏng SOS không hợp lệ: {action}")
         return {"ok": True, "action": act, **self.get_sos_status()}
+
+    def get_vlm_status(self) -> Dict[str, Any]:
+        with self._vlm_lock:
+            return {
+                "active": self._vlm_active,
+                "running": self._vlm_running,
+                "busy": bool(is_vlm_busy()) or self._vlm_running,
+                "model": str(self.config_store.get("vlm_model", "qwen2.5vl:3b")),
+                "url": str(self.config_store.get("vlm_url", "http://127.0.0.1:11434")),
+                "max_size": int(self.config_store.get("vlm_max_size", 416)),
+                "last_text": self._vlm_last_text,
+                "last_error": self._vlm_last_error,
+                "last_latency_s": self._vlm_last_latency_s,
+                "last_ts": self._vlm_last_ts,
+                "last_fallback": self._vlm_last_fallback,
+            }
+
+    def _build_vlm_offline_fallback(self) -> str:
+        with self._state_lock:
+            obs = list(self._obstacles)
+        if obs:
+            top = obs[0]
+            lbl = _vi_label(top.get("class_name", "vật cản"))
+            l_vi = _lane_vi(top.get("lane", "center"))
+            return f"Mất kết nối mô tả. Có {lbl.lower()} {l_vi}."
+        return "Không kết nối được server mô tả."
+
+    def trigger_vlm_describe(self, action: str = "describe") -> Dict[str, Any]:
+        """
+        Điều khiển VLM bất đồng bộ (không bao giờ chặn vòng lặp YOLO / HC-SR04):
+        - action="toggle": đang tắt -> bật & mô tả ngay; đang chạy -> hủy & tắt ngay.
+        - action="stop": hủy yêu cầu hiện tại & tắt VLM.
+        - action="start"/"describe": bật & mô tả 1 lượt bằng qwen2.5vl:3b.
+        """
+        act = (action or "describe").strip().lower()
+        with self._vlm_lock:
+            if act == "stop" or (act == "toggle" and (self._vlm_active or self._vlm_running)):
+                self._vlm_active = False
+                self._vlm_running = False
+                self._vlm_cancel_event.set()
+                self.events.log("VLM", "INFO", "Đã tắt VLM mô tả cảnh.")
+                return {"ok": True, "action": "stopped", "message": "Đã tắt VLM.", "vlm": self.get_vlm_status()}
+
+            if self._vlm_running:
+                return {
+                    "ok": True,
+                    "action": "busy",
+                    "message": "VLM đang phân tích ảnh trước đó.",
+                    "vlm": self.get_vlm_status(),
+                }
+
+            if vlm_describe_scene is None:
+                self._vlm_last_error = "Chưa nạp được module vision_cloud_runner."
+                return {"ok": False, "action": "error", "message": self._vlm_last_error, "vlm": self.get_vlm_status()}
+
+            frame, _fid, _fts = self.camera.read_latest()
+            if frame is None or getattr(frame, "size", 0) == 0:
+                self._vlm_last_error = "Chưa có khung hình camera để mô tả."
+                return {"ok": False, "action": "no_frame", "message": self._vlm_last_error, "vlm": self.get_vlm_status()}
+
+            frame_copy = frame.copy()
+            cancel_ev = threading.Event()
+            self._vlm_cancel_event = cancel_ev
+            self._vlm_active = True
+            self._vlm_running = True
+            self._vlm_last_error = ""
+            self._vlm_last_fallback = False
+
+            cfg_vlm_url = str(self.config_store.get("vlm_url", "http://127.0.0.1:11434"))
+            cfg_vlm_model = str(self.config_store.get("vlm_model", "qwen2.5vl:3b"))
+            cfg_vlm_size = max(384, min(448, int(self.config_store.get("vlm_max_size", 416))))
+            cfg_vlm_timeout = float(self.config_store.get("vlm_timeout_s", 12.0))
+            cfg_vlm_keep = str(self.config_store.get("vlm_keep_alive", "30m"))
+
+        def _worker() -> None:
+            try:
+                res = vlm_describe_scene(
+                    frame_copy,
+                    base_url=cfg_vlm_url,
+                    model=cfg_vlm_model,
+                    max_size=cfg_vlm_size,
+                    timeout_s=cfg_vlm_timeout,
+                    keep_alive=cfg_vlm_keep,
+                    cancel_event=cancel_ev,
+                )
+                with self._vlm_lock:
+                    if cancel_ev.is_set() or not self._vlm_active:
+                        return
+                    self._vlm_last_latency_s = float(res.get("latency_s", 0.0))
+                    self._vlm_last_ts = time.time()
+                    if res.get("ok") and res.get("text"):
+                        desc = str(res["text"])
+                        self._vlm_last_text = desc
+                        self._vlm_last_error = ""
+                        self._vlm_last_fallback = False
+                        speak_txt = desc
+                    elif res.get("busy") or res.get("cancelled"):
+                        return
+                    else:
+                        err = str(res.get("error") or "Lỗi VLM")
+                        self._vlm_last_error = err
+                        self._vlm_last_fallback = True
+                        speak_txt = self._build_vlm_offline_fallback()
+                        self._vlm_last_text = speak_txt
+
+                if res.get("ok"):
+                    self.events.log("VLM", "INFO", f"Mô tả ({self._vlm_last_latency_s:.2f}s): \"{speak_txt}\"")
+                else:
+                    self.events.log("VLM", "WARN", f"VLM fallback ({self._vlm_last_error}): \"{speak_txt}\"")
+                if bool(self.config_store.get("tts_enabled", True)) and not cancel_ev.is_set():
+                    self.speak_tts(speak_txt, priority="priority", auto=True)
+            finally:
+                with self._vlm_lock:
+                    if self._vlm_cancel_event is cancel_ev:
+                        self._vlm_running = False
+                        self._vlm_active = False
+
+        t = threading.Thread(target=_worker, name="VlmWorker", daemon=True)
+        with self._vlm_lock:
+            self._vlm_thread = t
+        t.start()
+        self.events.log("VLM", "INFO", f"Đã bật VLM ({cfg_vlm_model} @ {cfg_vlm_url}) — đang phân tích...")
+        return {"ok": True, "action": "started", "message": "Đang mô tả cảnh bằng VLM...", "vlm": self.get_vlm_status()}
 
     def get_sos_latest_image_path(self) -> Optional[Path]:
         if self._sos_latest_image_path and self._sos_latest_image_path.exists():
@@ -2255,4 +2392,5 @@ class EdgePipelineEngine:
                 "last_backend": self._last_tts_backend,
                 "enabled": bool(self.config_store.get("tts_enabled", True)),
             },
+            "vlm": self.get_vlm_status(),
         }

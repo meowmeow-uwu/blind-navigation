@@ -72,6 +72,10 @@ class SosSimulateRequest(BaseModel):
     action: str = Field("fall", pattern="^(fall|trigger|head_shake)$")
 
 
+class VlmDescribeRequest(BaseModel):
+    action: str = Field("describe", pattern="^(describe|toggle|start|stop)$")
+
+
 class SettingsUpdateRequest(BaseModel):
     device_name: Optional[str] = None
     conf_threshold: Optional[float] = Field(None, ge=0.05, le=0.95)
@@ -99,6 +103,10 @@ class SettingsUpdateRequest(BaseModel):
     fall_still_confirm_s: Optional[float] = Field(None, ge=0.2, le=10.0)
     fall_sos_countdown_s: Optional[float] = Field(None, ge=2.0, le=60.0)
     fall_cancel_gyro_dps: Optional[float] = Field(None, ge=40.0, le=300.0)
+    vlm_url: Optional[str] = None
+    vlm_model: Optional[str] = None
+    vlm_max_size: Optional[int] = Field(None, ge=384, le=448)
+    vlm_timeout_s: Optional[float] = Field(None, ge=2.0, le=30.0)
     language: Optional[str] = None
     speaker_volume: Optional[int] = Field(None, ge=0, le=100)
     target_stream_fps: Optional[int] = Field(None, ge=2, le=25)
@@ -283,6 +291,17 @@ async def sos_simulate(req: SosSimulateRequest):
         return engine.simulate_sos(req.action)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/vlm/status")
+async def vlm_status():
+    return {"ok": True, "vlm": engine.get_vlm_status()}
+
+
+@app.post("/api/vlm/describe")
+async def vlm_describe(req: Optional[VlmDescribeRequest] = None):
+    act = req.action if req is not None else "describe"
+    return engine.trigger_vlm_describe(action=act)
 
 
 @app.get("/api/sos/latest_image")

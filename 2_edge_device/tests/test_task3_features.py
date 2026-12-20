@@ -266,3 +266,70 @@ def test_offline_native_wav_cache_covers_all_urgent_phrases():
         assert dt_ms < 20.0, f"Lookup too slow ({dt_ms:.1f} ms) for: {phrase}"
 
 
+def test_vlm_runner_resize_defaults_and_single_flight_lock():
+    import base64
+    import threading
+    import cv2
+    from modules.vision_cloud import vision_cloud_runner as vr
+
+    assert vr.DEFAULT_VLM_MODEL == "qwen2.5vl:3b"
+    assert "qwen.nguyendanh.dpdns.org" not in vr.DEFAULT_VLM_URL
+    assert vr._normalize_ollama_chat_url("http://100.84.133.34:11434/v1") == "http://100.84.133.34:11434/api/chat"
+    assert vr._normalize_ollama_chat_url("http://192.168.1.22:11434") == "http://192.168.1.22:11434/api/chat"
+
+    # Resize large 1280x720 frame down into 384..448px range
+    big = np.zeros((720, 1280, 3), dtype=np.uint8)
+    b64 = vr.process_and_encode_image(big, max_size=416)
+    arr = np.frombuffer(base64.b64decode(b64), dtype=np.uint8)
+    dec = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+    assert max(dec.shape[:2]) == 416
+
+    # Single-flight lock rejects concurrent request cleanly
+    assert vr._SINGLE_FLIGHT_LOCK.acquire(blocking=False)
+    try:
+        res = vr.describe_scene(big, base_url="http://127.0.0.1:11434")
+        assert res["ok"] is False and res["busy"] is True
+    finally:
+        vr._SINGLE_FLIGHT_LOCK.release()
+
+    # Pre-cancelled event exits immediately without network call
+    ev = threading.Event()
+    ev.set()
+    res_c = vr.describe_scene(big, cancel_event=ev)
+    assert res_c["cancelled"] is True
+
+
+def test_engine_vlm_toggle_and_offline_fallback(monkeypatch):
+    from backend import engine as eng_mod
+
+    eng = eng_mod.EdgePipelineEngine()
+    spoken = []
+    eng.speak_tts = lambda text, priority="normal", auto=False: spoken.append((text, priority)) or {"ok": True}
+    eng.camera.read_latest = lambda: (np.zeros((480, 640, 3), dtype=np.uint8), 1, time.time())
+    eng._obstacles = [{"class_name": "person", "lane": "center"}]
+
+    # Force network failure -> async fallback must speak via priority TTS
+    def fake_fail(frame, **kwargs):
+        time.sleep(0.05)
+        return {"ok": False, "text": "", "latency_s": 0.05, "error": "offline", "busy": False, "cancelled": False}
+
+    monkeypatch.setattr(eng_mod, "vlm_describe_scene", fake_fail)
+    r_start = eng.trigger_vlm_describe("toggle")
+    assert r_start["ok"] is True and r_start["action"] == "started"
+    # Second toggle while running immediately stops/cancels VLM!
+    r_stop = eng.trigger_vlm_describe("toggle")
+    assert r_stop["ok"] is True and r_stop["action"] == "stopped"
+    time.sleep(0.12)
+    assert spoken == []  # cancelled run must NOT speak!
+
+    # Run to completion (offline fallback speaks priority message)
+    r2 = eng.trigger_vlm_describe("start")
+    assert r2["action"] == "started"
+    time.sleep(0.15)
+    assert len(spoken) == 1
+    assert spoken[0][1] == "priority"
+    assert "người" in spoken[0][0].lower()
+    assert eng.get_vlm_status()["last_fallback"] is True
+
+
+

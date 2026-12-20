@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="/static/styles.css?v=6.6">
+<link rel="stylesheet" href="/static/styles.css?v=6.7">
 </head>
 <body>
 <canvas id="bg-canvas"></canvas>
@@ -185,6 +185,7 @@
 										<option value="video">Video mẫu</option>
 										<option value="standby">Standby</option>
 									</select>
+									<button class="btn sm pri" id="b_vlm_toggle" type="button" title="Bấm để bật mô tả VLM cực ngắn; bấm lần nữa để tắt">Mô tả VLM</button>
 									<button class="btn sm" id="b_snp" type="button">Chụp ảnh</button>
 									<button class="btn sm" id="b_ful" type="button">Toàn màn hình</button>
 								</div>
@@ -211,6 +212,10 @@
 									<span class="tag" id="fp_prio">Mức: NONE</span>
 									<span class="tag inf" id="fp_ttc">TTC: ∞</span>
 								</div>
+							</div>
+							<div class="fp-meta" id="vlm_bar" style="margin-top:8px;padding:7px 10px;border-radius:8px;background:var(--srf-in);display:flex;align-items:center;gap:8px">
+								<span class="tag" id="vlm_state">VLM: TẮT</span>
+								<span id="vlm_txt" style="font-size:12.5px;color:var(--tx);flex:1">Bấm nút "Mô tả VLM" để phân tích cảnh ngắn gọn (qwen2.5vl:3b).</span>
 							</div>
 							<div class="scn_b">
 								<span class="lbl">Test kịch bản nhanh (khi thiếu cảm biến):</span>
@@ -481,6 +486,6 @@
 
 <div id="toast-box"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="/static/app.js?v=6.6"></script>
+<script src="/static/app.js?v=6.7"></script>
 </body>
 </html>

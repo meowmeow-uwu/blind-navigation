@@ -587,6 +587,38 @@ function updateUI(d) {
 	el("fp_dir").textContent = dirTxt;
 	el("fp_dir").className = `tag ${dirCls}`;
 	const prio = fp.priority || "NONE";
+
+	// On-demand VLM Scene Description (qwen2.5vl:3b toggle button & status line)
+	const vlm = d.vlm || {};
+	const vlmBtn = el("b_vlm_toggle");
+	const vlmSt = el("vlm_state");
+	const vlmTxt = el("vlm_txt");
+	if (vlmBtn && vlmSt && vlmTxt) {
+		if (vlm.running || vlm.active) {
+			vlmBtn.textContent = "Tắt VLM";
+			vlmBtn.className = "btn sm dng";
+			vlmSt.textContent = "VLM: ĐANG MÔ TẢ...";
+			vlmSt.className = "tag inf";
+		} else {
+			vlmBtn.textContent = "Mô tả VLM";
+			vlmBtn.className = "btn sm pri";
+			if (vlm.last_fallback) {
+				vlmSt.textContent = "VLM: FALLBACK";
+				vlmSt.className = "tag wrn";
+			} else if (vlm.last_text) {
+				vlmSt.textContent = `VLM: ${fmt(vlm.last_latency_s, 1)}s`;
+				vlmSt.className = "tag ok";
+			} else {
+				vlmSt.textContent = "VLM: TẮT";
+				vlmSt.className = "tag";
+			}
+		}
+		if (vlm.last_text) {
+			vlmTxt.textContent = vlm.last_text;
+		} else if (vlm.last_error) {
+			vlmTxt.textContent = `Lỗi VLM: ${vlm.last_error}`;
+		}
+	}
 	el("fp_prio").textContent = `Mức: ${prio}`;
 	el("fp_prio").className = `tag ${prio === "P0" ? "dng" : (prio === "P1" ? "wrn" : (prio === "P2" ? "inf" : ""))}`;
 	el("fp_ttc").textContent = (fp.top_ttc_sec != null && Number.isFinite(fp.top_ttc_sec)) ? `TTC: ${fmt(fp.top_ttc_sec, 1)}s` : "TTC: ∞";
@@ -976,6 +1008,26 @@ function init() {
 			el("sos-modal").classList.add("hid");
 			toast("Đã hủy cảnh báo SOS.", "ok");
 		} catch (err) { toast(err.message, "err"); }
+	});
+
+	// On-demand VLM Toggle Button (click once to run ultra-short description, click again to stop/cancel)
+	el("b_vlm_toggle").addEventListener("click", async () => {
+		try {
+			const res = await apiFetch("/api/vlm/describe", {
+				method: "POST",
+				body: JSON.stringify({ action: "toggle" }),
+			});
+			if (res.action === "stopped") {
+				try { window.speechSynthesis?.cancel(); } catch (_) {}
+				toast("Đã tắt VLM.", "wrn");
+			} else if (res.action === "started") {
+				toast("Đang mô tả cảnh bằng qwen2.5vl:3b...", "ok");
+			} else if (res.message) {
+				toast(res.message, res.ok ? "ok" : "wrn");
+			}
+		} catch (err) {
+			toast("Lỗi VLM: " + err.message, "err");
+		}
 	});
 
 	// TTS + Browser Audio
