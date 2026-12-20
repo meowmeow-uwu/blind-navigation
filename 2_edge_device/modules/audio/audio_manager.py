@@ -151,6 +151,20 @@ LANE_SCENE_VI = {
 }
 
 
+def format_distance_vi(distance_m: float) -> str:
+    r = round(max(0.05, float(distance_m)), 1)
+    if r.is_integer():
+        return f"{int(r)} mét"
+    return f"{r:.1f}".replace(".", ",") + " mét"
+
+
+def format_obstacle_distance_phrase(class_name: str, lane: str, distance_m: float, is_unlabeled: bool = False) -> str:
+    cls_key = str(class_name).strip().lower()
+    obj_vi = "vật cản" if (is_unlabeled or cls_key == "vật cản") else LABEL_SHORT_VI.get(cls_key, str(class_name).strip()).lower()
+    lane_vi = LANE_SCENE_VI.get(lane, "ở giữa")
+    return f"{obj_vi} {lane_vi} cách {format_distance_vi(distance_m)}"
+
+
 def format_scene_phrase(class_name: str, lane: str, count: int, is_unlabeled: bool = False) -> str:
     cls_key = str(class_name).strip().lower()
     obj_vi = LABEL_SHORT_VI.get(cls_key, str(class_name).strip()).lower()
@@ -648,6 +662,7 @@ class AudioManager:
         self._current_is_priority: bool = False
         self._current_allow_emg: bool = False
         self._proc_lock = threading.Lock()
+        self._tts_cache_lock = threading.Lock()
         self._ptt_active: bool = False
         self._ptt_proc: Optional[subprocess.Popen] = None
         self._ptt_lock = threading.Lock()
@@ -663,7 +678,7 @@ class AudioManager:
         self.is_running = True
 
         # Hàng đợi âm thanh tuần tự hoá (Serialized Audio Queue)
-        self._speech_queue: queue.Queue = queue.Queue(maxsize=5)
+        self._speech_queue: queue.Queue = queue.Queue(maxsize=12)
         self._worker_thread = threading.Thread(target=self._speech_worker, daemon=True)
         self._worker_thread.start()
         self._beep_thread = threading.Thread(target=self._beep_loop, daemon=True)
@@ -870,103 +885,146 @@ class AudioManager:
         h = hashlib.sha1(key.encode("utf-8")).hexdigest()[:20]
         return os.path.join(TTS_CACHE_DIR, f"{h}.wav")
 
+    def _synthesize_espeak_raw(self, text: str) -> Optional[bytes]:
+        es_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+        if not es_bin:
+            return None
+        cand = self._resolved_espeak_voice or self.espeak_voice or "vi"
+        try:
+            r = subprocess.run(
+                [es_bin, "-v", cand, "-a", str(self.volume),
+                 "-s", str(self.speech_rate), "-p", str(self.espeak_pitch), "--stdout", text],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=4.0
+            )
+            if r.returncode == 0 and r.stdout[:4] == b"RIFF":
+                return r.stdout
+            if r.stderr:
+                print(f"[TTS] ⚠️ espeak lỗi: {r.stderr.decode('utf-8', errors='ignore').strip()[:120]}")
+        except Exception as e:
+            print(f"[TTS] ⚠️ espeak exception: {e}")
+        return None
+
     def _synthesize_wav(self, text: str) -> Optional[bytes]:
-        """Sinh WAV PCM16 thống nhất 1 giọng tiếng Việt và chuẩn hóa âm lượng RMS."""
+        """Sinh WAV PCM16 thống nhất 1 giọng tiếng Việt và chuẩn hóa âm lượng RMS, tự fallback espeak nếu engine chính lỗi."""
         raw_path = self._cache_wav_path(text)
         raw_wav = None
-        if os.path.isfile(raw_path) and os.path.getsize(raw_path) > 44:
-            try:
-                with open(raw_path, "rb") as f:
-                    raw_wav = f.read()
-            except Exception:
-                raw_wav = None
-        if raw_wav is None:
-            if self._active_engine == "piper":
+        with self._tts_cache_lock:
+            if os.path.isfile(raw_path) and os.path.getsize(raw_path) > 44:
                 try:
-                    p = subprocess.run(
-                        ["piper", "--model", self.piper_model, "--output_file", raw_path],
-                        input=text.encode("utf-8"),
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=6.0,
-                    )
-                    if p.returncode == 0 and os.path.isfile(raw_path):
-                        with open(raw_path, "rb") as f:
-                            raw_wav = f.read()
+                    with open(raw_path, "rb") as f:
+                        raw_wav = f.read()
                 except Exception:
                     raw_wav = None
-            elif self._active_engine == "edge":
-                mp3_path = raw_path + ".mp3"
-                try:
-                    if shutil.which("edge-tts"):
-                        r = subprocess.run(
-                            ["edge-tts", "--voice", self.tts_voice, "--text", text, "--write-media", mp3_path],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0
+            if raw_wav is None:
+                tmp_out = f"{raw_path}.{threading.get_ident()}.tmp"
+                if self._active_engine == "piper":
+                    try:
+                        p = subprocess.run(
+                            ["piper", "--model", self.piper_model, "--output_file", tmp_out],
+                            input=text.encode("utf-8"),
+                            stdout=subprocess.DEVNULL,
+                            stderr=subprocess.PIPE,
+                            timeout=6.0,
                         )
-                        ok_mp3 = (r.returncode == 0 and os.path.isfile(mp3_path))
-                    else:
-                        import asyncio
-                        import edge_tts
-                        asyncio.run(edge_tts.Communicate(text, self.tts_voice).save(mp3_path))
-                        ok_mp3 = os.path.isfile(mp3_path)
-                    if ok_mp3 and shutil.which("ffmpeg"):
-                        rc = subprocess.run(
-                            ["ffmpeg", "-y", "-i", mp3_path, "-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le", raw_path],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0
-                        )
-                        if rc.returncode == 0 and os.path.isfile(raw_path):
-                            with open(raw_path, "rb") as f:
+                        if p.returncode == 0 and os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 44:
+                            with open(tmp_out, "rb") as f:
                                 raw_wav = f.read()
-                except Exception:
-                    raw_wav = None
-                finally:
-                    if os.path.exists(mp3_path):
-                        try:
-                            os.remove(mp3_path)
-                        except Exception:
-                            pass
-            elif self._active_engine == "say":
-                try:
-                    r = subprocess.run(
-                        ["say", "-v", "Linh", "-r", "175", "-o", raw_path, "--data-format=LEI16@22050", text],
-                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0
-                    )
-                    if r.returncode == 0 and os.path.isfile(raw_path):
-                        with open(raw_path, "rb") as f:
-                            raw_wav = f.read()
-                except Exception:
-                    raw_wav = None
-            elif self._active_engine == "espeak":
-                es_bin = shutil.which("espeak-ng") or shutil.which("espeak")
-                if es_bin:
+                            os.replace(tmp_out, raw_path)
+                        else:
+                            print(f"[TTS] ⚠️ piper lỗi (rc={p.returncode}), chuyển sang dự phòng espeak")
+                    except Exception as e:
+                        print(f"[TTS] ⚠️ piper exception ({e}), chuyển sang dự phòng espeak")
+                    finally:
+                        if os.path.exists(tmp_out):
+                            try:
+                                os.remove(tmp_out)
+                            except Exception:
+                                pass
+                elif self._active_engine == "edge":
+                    mp3_path = f"{raw_path}.{threading.get_ident()}.mp3"
+                    try:
+                        if shutil.which("edge-tts"):
+                            r = subprocess.run(
+                                ["edge-tts", "--voice", self.tts_voice, "--text", text, "--write-media", mp3_path],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=6.0
+                            )
+                            ok_mp3 = (r.returncode == 0 and os.path.isfile(mp3_path) and os.path.getsize(mp3_path) > 0)
+                            if not ok_mp3:
+                                print(f"[TTS] ⚠️ edge-tts lỗi (rc={r.returncode}): {r.stderr.decode('utf-8', errors='ignore').strip()[:120]}")
+                        else:
+                            import asyncio
+                            import edge_tts
+                            asyncio.run(edge_tts.Communicate(text, self.tts_voice).save(mp3_path))
+                            ok_mp3 = os.path.isfile(mp3_path) and os.path.getsize(mp3_path) > 0
+                        if ok_mp3 and shutil.which("ffmpeg"):
+                            rc = subprocess.run(
+                                ["ffmpeg", "-y", "-i", mp3_path, "-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le", tmp_out],
+                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=5.0
+                            )
+                            if rc.returncode == 0 and os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 44:
+                                with open(tmp_out, "rb") as f:
+                                    raw_wav = f.read()
+                                os.replace(tmp_out, raw_path)
+                            else:
+                                print(f"[TTS] ⚠️ ffmpeg lỗi (rc={rc.returncode}), chuyển sang dự phòng espeak")
+                    except Exception as e:
+                        print(f"[TTS] ⚠️ edge-tts exception ({e}), chuyển sang dự phòng espeak")
+                    finally:
+                        for fp in (mp3_path, tmp_out):
+                            if os.path.exists(fp):
+                                try:
+                                    os.remove(fp)
+                                except Exception:
+                                    pass
+                elif self._active_engine == "say":
                     try:
                         r = subprocess.run(
-                            [es_bin, "-v", self._resolved_espeak_voice, "-a", str(self.volume),
-                             "-s", str(self.speech_rate), "-p", str(self.espeak_pitch), "--stdout", text],
-                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4.0
+                            ["say", "-v", "Linh", "-r", "175", "-o", tmp_out, "--data-format=LEI16@22050", text],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0
                         )
-                        if r.returncode == 0 and r.stdout[:4] == b"RIFF":
-                            raw_wav = r.stdout
-                            with open(raw_path, "wb") as f:
-                                f.write(raw_wav)
+                        if r.returncode == 0 and os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 44:
+                            with open(tmp_out, "rb") as f:
+                                raw_wav = f.read()
+                            os.replace(tmp_out, raw_path)
                     except Exception:
                         raw_wav = None
+                    finally:
+                        if os.path.exists(tmp_out):
+                            try:
+                                os.remove(tmp_out)
+                            except Exception:
+                                pass
+                elif self._active_engine == "espeak":
+                    raw_wav = self._synthesize_espeak_raw(text)
+                    if raw_wav:
+                        try:
+                            with open(tmp_out, "wb") as f:
+                                f.write(raw_wav)
+                            os.replace(tmp_out, raw_path)
+                        except Exception:
+                            pass
+            if not raw_wav and self._active_engine != "espeak":
+                raw_wav = self._synthesize_espeak_raw(text)
         if not raw_wav:
+            print(f"[TTS] ❌ Không tổng hợp được giọng nói cho: '{text}' (engine={self._active_engine})")
             return None
         return normalize_wav_bytes(raw_wav, target_rms=self.tts_target_rms, volume_pct=100)
 
-    def _play_wav_bytes(self, wav_bytes: bytes):
+    def _play_wav_bytes(self, wav_bytes: bytes, use_pw_fallback: bool = False):
         if not wav_bytes:
             return None
         tmp_wav = os.path.join(TTS_CACHE_DIR, f"_play_{threading.get_ident()}.wav")
         with open(tmp_wav, "wb") as f:
             f.write(wav_bytes)
         if IS_MAC:
-            return subprocess.Popen(["afplay", "-q", "1", tmp_wav], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return subprocess.Popen(["afplay", "-q", "1", tmp_wav], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        if use_pw_fallback and shutil.which("pw-play"):
+            return subprocess.Popen(["pw-play", tmp_wav], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         if shutil.which("aplay"):
-            return subprocess.Popen(["aplay", "-q", tmp_wav], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return subprocess.Popen(["aplay", "-q", tmp_wav], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
         if shutil.which("pw-play"):
-            return subprocess.Popen(["pw-play", tmp_wav], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            return subprocess.Popen(["pw-play", tmp_wav], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        print("[TTS] ❌ Không tìm thấy trình phát âm thanh (aplay / pw-play / afplay)")
         return None
 
     def announce_guidance(self, track_id: int, class_name: str, lane: str, distance_m: float, force: bool = False) -> bool:
@@ -1029,6 +1087,23 @@ class AudioManager:
                 except Exception:
                     pass
         threading.Thread(target=_warm, daemon=True).start()
+
+    def begin_scan(self, start_phrase: str = "Bắt đầu nhận diện") -> bool:
+        return self.speak_priority(start_phrase)
+
+    def enqueue_scan_phrase(self, text: str) -> bool:
+        msg = (text or "").strip()
+        if not msg:
+            return False
+        self.last_voice_time = time.time()
+        self.guidance_id += 1
+        self.current_guidance_text = msg
+        print(f"🔊 [QUÉT #{self.guidance_id}]: '{msg}'")
+        try:
+            self._speech_queue.put_nowait((msg, False, True))
+            return True
+        except queue.Full:
+            return False
 
     def announce_scene(self, text: str, allow_during_emergency: bool = True) -> bool:
         msg = (text or "").strip()
@@ -1272,7 +1347,7 @@ class AudioManager:
                 if is_priority:
                     self._priority_until = 0.0
                 continue
-            if not is_priority and not self.recognition_enabled:
+            if not is_priority and not allow_emg and not self.recognition_enabled:
                 continue
             if self.is_emergency and not is_priority and not allow_emg:
                 continue
@@ -1282,7 +1357,7 @@ class AudioManager:
                 if is_priority:
                     self._priority_until = 0.0
                 continue
-            if not is_priority and (not self.recognition_enabled or self._ptt_active or (self.is_emergency and not allow_emg)):
+            if not is_priority and (self._ptt_active or (not allow_emg and (not self.recognition_enabled or self.is_emergency))):
                 continue
 
             proc = None
@@ -1291,13 +1366,24 @@ class AudioManager:
                 self._current_allow_emg = allow_emg
                 try:
                     self._current_proc = self._play_wav_bytes(wav_bytes)
-                except Exception:
+                except Exception as e:
+                    print(f"[TTS] ⚠️ Lỗi mở loa: {e}")
                     self._current_proc = None
                 proc = self._current_proc
 
             if proc:
                 try:
-                    proc.wait(timeout=6.0)
+                    rc = proc.wait(timeout=6.0)
+                    if rc not in (0, -15, None) and proc.stderr:
+                        err = proc.stderr.read().decode("utf-8", errors="ignore").strip()
+                        print(f"[TTS] ⚠️ Phát âm lỗi (rc={rc}): {err[:140]}")
+                        if (not IS_MAC) and shutil.which("pw-play"):
+                            try:
+                                fb = self._play_wav_bytes(wav_bytes, use_pw_fallback=True)
+                                if fb:
+                                    fb.wait(timeout=6.0)
+                            except Exception:
+                                pass
                 except Exception:
                     self._preempt_speech()
             with self._proc_lock:

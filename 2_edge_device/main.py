@@ -15,6 +15,7 @@ Kiến trúc 5 trụ cột cốt lõi:
 import os
 import sys
 import time
+import threading
 import argparse
 import yaml
 import numpy as np
@@ -32,7 +33,7 @@ from modules.sensors.ultrasonic_hcsr04 import HCSR04Sensor
 from modules.sensors.mode_button import ModeToggleButton
 from modules.tracking.byte_tracker import LightweightTracker
 from core.fusion_engine import SensorFusionEngine
-from modules.audio.audio_manager import AudioManager, SceneSpeaker
+from modules.audio.audio_manager import AudioManager, format_obstacle_distance_phrase
 from modules.audio.dashboard_audio_client import DashboardAudioClient
 from modules.audio.edge_push_client import EdgePushClient
 from modules.vision_local.synthetic_camera import SyntheticCamera
@@ -179,7 +180,7 @@ def draw_hud(frame: np.ndarray, fused_results: list, us_dist: float, is_emergenc
     hdr_color = (0, 0, 160) if is_emergency else (30, 30, 30)
     cv2.rectangle(vis, (0, 0), (w, 30), hdr_color, -1)
     us_str = f"{us_dist:.2f}m" if us_dist is not None else "--"
-    status_msg = f"PBL6 NAV | FPS: {fps:.1f} | SIEU AM: {us_str} | NHAN DIEN: {'BAT' if recognition_enabled else 'TAT'}"
+    status_msg = f"PBL6 NAV | FPS: {fps:.1f} | SIEU AM: {us_str} | CHE DO: BAM NUT"
     if is_emergency:
         status_msg += " | [!] KHAN CAP: DUNG LAI (BEEP)"
     cv2.putText(vis, status_msg, (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (255, 255, 255), 1)
@@ -233,44 +234,28 @@ def main():
     else:
         print("[FACE] ⚠️ Chưa có model YuNet/SFace trong modules/vision_local/models/. Bỏ qua nhận diện khuôn mặt.")
 
-    # 2. Khởi tạo Audio Manager (Chống đè tiếng & Phân tầng phản hồi - Yêu cầu 5)
+    # 2. Khởi tạo Audio Manager (Chỉ đọc nhận diện mỗi khi bấm nút GPIO 12)
     audio_cfg = config.get("audio", {}) if isinstance(config.get("audio"), dict) else {}
     us_cfg = config.get("ultrasonic", {}) if isinstance(config.get("ultrasonic"), dict) else {}
     emg_thresh = float(us_cfg.get("emergency_distance_m", 1.0))
+    max_scan_dist = float(audio_cfg.get("max_announce_dist_m", 5.0))
     audio = AudioManager(port=args.port, guidance_cooldown_s=2.5, enable_local_audio=not args.mute_local)
     audio.apply_audio_config(audio_cfg)
     audio.set_beep_max_distance(emg_thresh)
-    scene_speaker = SceneSpeaker(
-        confirm_s=float(audio_cfg.get("confirm_s", 0.25)),
-        absent_s=float(audio_cfg.get("absent_rearm_s", 3.0)),
-        max_dist_m=float(audio_cfg.get("max_announce_dist_m", 5.0)),
-    )
+    audio.set_recognition_enabled(False)
+    scan_event = threading.Event()
     btn_cfg = config.get("button", {}) if isinstance(config.get("button"), dict) else {}
-    def _on_toggle_recognition(enabled: bool):
-        if enabled:
-            scene_speaker.reset()
-            audio.announced_track_ids.clear()
-            for t in tracker.tracks:
-                t.announced = False
-            audio.speak_priority("Đã bật chế độ nhận diện")
-            audio.set_recognition_enabled(True)
-            print("[BUTTON GPIO 12] Đã bật chế độ nhận diện")
-        else:
-            audio.set_recognition_enabled(False)
-            scene_speaker.reset()
-            audio.announced_track_ids.clear()
-            for t in tracker.tracks:
-                t.announced = False
-            audio.speak_priority("Đã tắt chế độ nhận diện")
-            print("[BUTTON GPIO 12] Đã tắt chế độ nhận diện (chỉ giữ bíp báo động gần)")
-    audio.warmup_phrases(["Đã bật chế độ nhận diện", "Đã tắt chế độ nhận diện"])
+    def _on_press_scan():
+        audio.begin_scan("Bắt đầu nhận diện")
+        scan_event.set()
+        print("[BUTTON GPIO 12] Bắt đầu nhận diện theo yêu cầu bấm nút")
+    audio.warmup_phrases(["Bắt đầu nhận diện", "không thấy vật cản"])
     mode_btn = ModeToggleButton(
         pin=btn_cfg.get("recognition_pin", 12),
         debounce_s=btn_cfg.get("debounce_s", 0.25),
-        initial_enabled=btn_cfg.get("initial_enabled", False),
-        on_toggle=_on_toggle_recognition,
+        initial_enabled=False,
+        on_press=_on_press_scan,
     )
-    audio.set_recognition_enabled(mode_btn.enabled)
     mode_btn.start()
     print(f"[TTS] Engine: {audio._active_engine} | Voice: {audio.tts_voice if audio._active_engine=='edge' else audio._resolved_espeak_voice} | Gender: {audio.tts_gender} | Volume: {audio.speaker_volume}%")
     dash_cfg = config.get("dashboard", {}) if isinstance(config.get("dashboard"), dict) else {}
@@ -341,7 +326,7 @@ def main():
     has_display = bool(os.environ.get("DISPLAY")) or (sys.platform == "darwin")
     debug_view = (not args.headless) and HAS_CV2 and has_display
     dev_name = config.get("system", {}).get("device_name", "raspi")
-    print(f"[BUTTON GPIO 12] Trạng thái nhận diện ban đầu: {'BẬT' if mode_btn.enabled else 'TẮT (nhấn nút GPIO 12 để bật)'}")
+    print("[BUTTON GPIO 12] Chế độ bấm nút: không bấm thì im lặng (chỉ bíp siêu âm gần), mỗi lần bấm đọc khoảng cách vật thể")
 
     try:
         while True:
@@ -409,16 +394,33 @@ def main():
             # Hợp nhất cảm biến siêu âm & Xếp hạng nguy cơ (Yêu cầu 2 & 4)
             fused_results, global_emergency = fusion_engine.fuse(tracked_items, raw_d)
 
-            # Điều phối phản hồi thích ứng đa giác quan (Yêu cầu 5)
+            # Điều phối phản hồi: chỉ bíp siêu âm khi quá gần; chỉ đọc nhận diện khi người dùng bấm nút GPIO 12
             is_any_emergency = global_emergency or is_sensor_emergency or (raw_d is not None and raw_d < emg_thresh)
             if is_any_emergency:
                 audio.trigger_emergency(raw_d if raw_d is not None else 0.8)
             else:
                 audio.clear_emergency()
-            if mode_btn.enabled:
-                phrases = scene_speaker.update(fused_results)
+            if scan_event.is_set():
+                scan_event.clear()
+                near_obs = sorted(
+                    [o for o in fused_results if o.distance_m <= max_scan_dist],
+                    key=lambda o: o.distance_m,
+                )
+                phrases = [
+                    format_obstacle_distance_phrase(
+                        o.class_name,
+                        o.lane,
+                        o.distance_m,
+                        is_unlabeled=(o.track_id == -1),
+                    )
+                    for o in near_obs[:6]
+                ]
+                if not phrases and raw_d is not None and raw_d < 2.0:
+                    phrases = [format_obstacle_distance_phrase("vật cản", "center", raw_d, True)]
+                if not phrases:
+                    phrases = ["không thấy vật cản"]
                 for ph in phrases:
-                    audio.announce_scene(ph, allow_during_emergency=True)
+                    audio.enqueue_scan_phrase(ph)
 
             # Tính FPS và vẽ HUD hoặc màn hình báo lỗi camera
             t_elapsed = time.perf_counter() - t_start
@@ -500,7 +502,7 @@ def main():
                 if key in [ord('q'), 27]:
                     break
                 elif key == ord('r'):
-                    mode_btn.toggle(force=True)
+                    mode_btn.press(force=True)
                 elif is_demo and key == ord('1'):
                     sensor.set_simulated_distance(3.0, manual=True)
                 elif is_demo and key == ord('2'):

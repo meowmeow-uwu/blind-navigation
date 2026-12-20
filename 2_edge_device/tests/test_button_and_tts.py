@@ -100,3 +100,44 @@ def test_scene_allowed_during_emergency():
 		assert aud.announce_scene("2 người bên trái",allow_during_emergency=True) is False
 	finally:
 		aud.stop()
+def test_press_mode_and_distance_phrases():
+	from modules.audio.audio_manager import format_obstacle_distance_phrase
+	Hits=[]
+	btn=ModeToggleButton(pin=12,debounce_s=0.1,on_press=lambda:Hits.append(1))
+	assert btn.press() is True
+	assert btn.press() is False
+	time.sleep(0.12)
+	assert btn.press() is True
+	time.sleep(0.12)
+	assert btn.press() is True
+	assert len(Hits)==3
+	btn.stop()
+	assert format_obstacle_distance_phrase("person","left",1.5)=="người bên trái cách 1,5 mét"
+	assert format_obstacle_distance_phrase("chair","right",2.0)=="ghế bên phải cách 2 mét"
+	assert format_obstacle_distance_phrase("vật cản","center",0.8,True)=="vật cản ở giữa cách 0,8 mét"
+	aud=AudioManager(port=0,guidance_cooldown_s=0.0,enable_local_audio=False)
+	try:
+		assert aud.recognition_enabled is False
+		aud.trigger_emergency(0.5)
+		assert aud.begin_scan("Bắt đầu nhận diện") is True
+		assert aud.enqueue_scan_phrase("người bên trái cách 1,5 mét") is True
+		assert aud.enqueue_scan_phrase("người bên trái cách 1,5 mét") is True
+		assert aud.current_guidance_text=="người bên trái cách 1,5 mét"
+		assert aud.announce_guidance(10,"chair","right",1.5) is False
+	finally:
+		aud.stop()
+def test_tts_falls_back_to_espeak_on_primary_fail():
+	import io,wave
+	aud=AudioManager(port=0,enable_local_audio=False)
+	try:
+		bio=io.BytesIO()
+		with wave.open(bio,"wb") as wf:
+			wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(22050)
+			wf.writeframes((np.sin(np.linspace(0,20,4410))*8000).astype(np.int16).tobytes())
+		fake_wav=bio.getvalue()
+		aud._active_engine="edge"
+		aud._synthesize_espeak_raw=lambda _t:fake_wav
+		out=aud._synthesize_wav("Bắt đầu nhận diện thử nghiệm")
+		assert out is not None and out[:4]==b"RIFF"
+	finally:
+		aud.stop()
