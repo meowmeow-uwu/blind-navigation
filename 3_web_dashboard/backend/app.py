@@ -11,19 +11,24 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
+import uuid
+import zipfile
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .config import FRONTEND_DIR
+from .config import FRONTEND_DIR, MODEL_DEV_DIR
 from .engine import EdgePipelineEngine
 from .exceptions import EdgeAppError
+from .model_registry import check_runtime_available
+from .training import MAX_UPLOAD_BYTES, TrainingManager, parse_class_names
 
 logging.basicConfig(
     level=logging.INFO,
@@ -32,6 +37,7 @@ logging.basicConfig(
 logger = logging.getLogger("blindnav.api")
 
 engine = EdgePipelineEngine()
+training_manager = TrainingManager(engine.registry, lambda model_id: engine.select_model(model_id))
 
 
 # ------------------------------------------------------------------
@@ -240,6 +246,94 @@ async def select_model(req: SelectModelRequest):
         nms_threshold=req.nms_threshold,
     )
     return {"ok": True, "active": info, "message": f"Đã chuyển sang model: {info['name']}"}
+
+
+@app.get("/api/training/models")
+async def training_models():
+    models = await asyncio.to_thread(training_manager.list_models)
+    return {
+        "ok": True,
+        "training_available": check_runtime_available("pytorch"),
+        "models": models,
+    }
+
+
+@app.post("/api/training/jobs", status_code=202)
+async def create_training_job(
+    dataset: UploadFile = File(...),
+    model_id: str = Form(..., min_length=1),
+    class_names: str = Form(..., min_length=1),
+    epochs: int = Form(50, ge=1, le=300),
+    imgsz: int = Form(320),
+):
+    if not check_runtime_available("pytorch"):
+        raise HTTPException(
+            status_code=503,
+            detail="Máy chủ chưa cài Ultralytics/PyTorch nên chưa thể fine-tuning.",
+        )
+    if imgsz not in {320, 640}:
+        raise HTTPException(status_code=422, detail="imgsz chỉ hỗ trợ 320 hoặc 640.")
+    try:
+        names = parse_class_names(class_names)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    await asyncio.to_thread(engine.registry.refresh)
+    spec = engine.registry.get(model_id)
+    if spec is None or spec.runtime != "pytorch":
+        raise HTTPException(status_code=400, detail="Chọn một model PyTorch (.pt) để fine-tuning.")
+    if not spec.available or not Path(spec.path).is_file():
+        raise HTTPException(status_code=503, detail=f"Model {spec.name} không sẵn sàng trên máy chủ.")
+
+    upload_dir = MODEL_DEV_DIR / "datasets" / "dashboard_uploads" / "incoming"
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    archive_path = upload_dir / f"{uuid.uuid4().hex}.zip"
+    size = 0
+    submitted = False
+    try:
+        with archive_path.open("wb") as target:
+            while chunk := await dataset.read(1024 * 1024):
+                size += len(chunk)
+                if size > MAX_UPLOAD_BYTES:
+                    raise HTTPException(status_code=413, detail="Dataset ZIP vượt quá giới hạn 2 GiB.")
+                target.write(chunk)
+        if size == 0 or not zipfile.is_zipfile(archive_path):
+            raise HTTPException(status_code=400, detail="Tệp tải lên phải là dataset ZIP hợp lệ.")
+        try:
+            job = training_manager.start(
+                archive_path=archive_path,
+                model_id=spec.id,
+                model_path=Path(spec.path),
+                model_name=spec.name,
+                model_family=spec.family,
+                class_names=names,
+                epochs=epochs,
+                imgsz=imgsz,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        submitted = True
+        return {"ok": True, "job": job}
+    finally:
+        await dataset.close()
+        if not submitted:
+            try:
+                archive_path.unlink(missing_ok=True)
+            except OSError:
+                logger.warning("Could not remove rejected dataset upload %s", archive_path, exc_info=True)
+
+
+@app.get("/api/training/jobs")
+async def list_training_jobs():
+    return {"ok": True, "jobs": training_manager.list_jobs()}
+
+
+@app.get("/api/training/jobs/{job_id}")
+async def get_training_job(job_id: str):
+    job = training_manager.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ fine-tuning.")
+    return {"ok": True, "job": job}
 
 
 @app.get("/api/trackers")

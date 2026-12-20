@@ -18,6 +18,7 @@ Backend FastAPI + Frontend Dashboard phục vụ trực tiếp trên thiết b�
   - Lỗi nạp model mới → **giữ nguyên model cũ đang chạy** và trả thông báo lỗi rõ ràng qua API.
 - **Global Exception Handlers**: mọi lỗi REST API trả JSON có cấu trúc `{ok: false, code, severity, error, detail}`.
 - **Realtime**: MJPEG stream (`/api/video_feed`) kèm bounding box + track ID + khoảng cách, và WebSocket telemetry (`/ws/telemetry`).
+- **Fine-tuning trên Dashboard**: upload dataset YOLO ZIP, nhập tên class, chọn checkpoint PyTorch, theo dõi epoch và tự đăng ký/nạp model mới sau khi train thành công.
 
 ## Cài đặt & Chạy
 
@@ -34,10 +35,23 @@ python3 -m uvicorn backend.app:app --host 0.0.0.0 --port 8080
 
 Sau đó mở trình duyệt: `http://<ip-cua-pi>:8080` (hoặc `http://127.0.0.1:8080`).
 
+### Fine-tuning model từ web
+
+Fine-tuning cần PyTorch/Ultralytics và nên chạy trên PC/GPU có đủ bộ nhớ; dashboard vẫn chạy bình thường nếu máy chưa cài runtime này. Cài thêm dependencies trên backend:
+
+```bash
+pip install -r backend/requirements-training.txt
+```
+
+Trong tab **Fine-tuning Model**, tải lên ZIP dataset YOLO Detection tối đa 2 GiB. ZIP phải có đúng một `data.yaml`/`data.yml`, khai báo `train` và `val` trỏ tới các thư mục ảnh; nhãn `.txt` theo cấu trúc YOLO cần có tương ứng. Tên class nhập trên dashboard là thứ tự class ID trong annotation và số lượng phải khớp với `nc`/`names` trong YAML nếu có. Hỗ trợ `imgsz` 320 hoặc 640, tối đa 300 epoch.
+
+Checkpoint `best.pt` và metadata được lưu tại `1_model_development/runs/dashboard_finetuning/`. Model mới sẽ xuất hiện trong registry và dashboard tự thử hot-swap sang model đó; nếu nạp model thất bại, checkpoint vẫn được giữ nguyên và trạng thái lỗi hiển thị trên trang tiến trình. Dataset ZIP đã tải lên và bản giải nén tạm sẽ được xóa sau khi tác vụ kết thúc.
+
 ## Các API chính
 - `GET /api/health` — Kiểm tra tình trạng (`healthy` / `degraded`)
 - `GET /api/status` — Toàn bộ telemetry (model, tracker, camera, ultrasonic, GPS, warnings, CPU/RAM/Temp)
 - `GET /api/models` · `POST /api/models/select` — Danh sách & đổi nóng model YOLO
+- `GET /api/training/models` · `POST /api/training/jobs` · `GET /api/training/jobs/{job_id}` — Chọn checkpoint, fine-tuning nền và xem tiến trình
 - `GET /api/trackers` · `POST /api/trackers/select` — Danh sách & đổi nóng thuật toán tracking
 - `GET /api/hardware` · `POST /api/hardware/reconnect` — Trạng thái & kết nối lại phần cứng
 - `POST /api/hardware/camera/source` — Đổi nguồn (`auto` / `camera` / `video` / `standby`)

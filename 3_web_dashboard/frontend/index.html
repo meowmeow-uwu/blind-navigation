@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="/static/styles.css?v=6.7">
+<link rel="stylesheet" href="/static/styles.css?v=6.8">
 </head>
 <body>
 <canvas id="bg-canvas"></canvas>
@@ -31,6 +31,10 @@
 			<button class="tab act" data-tab="live">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
 				Tổng quan &amp; AI
+			</button>
+			<button class="tab" data-tab="train">
+				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M5 17v3h14v-3"/></svg>
+				Fine-tuning Model
 			</button>
 			<button class="tab" data-tab="map">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-5.6-7-11a7 7 0 1 1 14 0c0 5.4-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg>
@@ -297,6 +301,52 @@
 				</div>
 			</section>
 
+			<section class="pg" id="p_train">
+				<div class="cfg_top">
+					<div>
+						<h2 class="h2">Fine-tuning YOLO từ Dashboard</h2>
+						<p class="mut">Tải dataset YOLO dạng ZIP lên, nhập tên class theo đúng thứ tự class ID trong annotation, chọn checkpoint PyTorch rồi bắt đầu.</p>
+					</div>
+				</div>
+				<div class="grd_2">
+					<div class="crd">
+						<div class="c_tt mb">Cấu hình huấn luyện</div>
+						<div class="train-form">
+							<label class="fld">Dataset ZIP
+								<input id="train_dataset" type="file" accept=".zip,application/zip" required>
+							</label>
+							<div class="mut">ZIP cần có đúng một <code>data.yaml</code> (hoặc <code>data.yml</code>) khai báo <code>train</code> và <code>val</code>; ảnh và nhãn theo cấu trúc YOLO Detection.</div>
+							<label class="fld">Tên class (mỗi dòng hoặc phân cách bằng dấu phẩy; theo thứ tự ID)
+								<textarea id="train_classes" rows="6" placeholder="person&#10;car&#10;stairs"></textarea>
+							</label>
+							<button class="btn xs" id="b_rod_classes" type="button">Điền class ROD-25</button>
+							<label class="fld">Checkpoint PyTorch (.pt)
+								<select id="train_model"><option value="">Đang tải model...</option></select>
+							</label>
+							<div class="train-options">
+								<label class="fld">Epoch<input id="train_epochs" type="number" min="1" max="300" value="50"></label>
+								<label class="fld">Kích thước ảnh
+									<select id="train_imgsz"><option value="320">320 (nhẹ hơn)</option><option value="640">640</option></select>
+								</label>
+							</div>
+							<div class="mut" id="train_runtime_note">Đang kiểm tra môi trường huấn luyện...</div>
+							<button class="btn pri" id="b_start_training" type="button" disabled>Bắt đầu fine-tuning</button>
+						</div>
+					</div>
+					<div class="crd">
+						<div class="c_hd">
+							<div class="c_tt">Tiến trình</div>
+							<span class="tag" id="train_state">Chưa chạy</span>
+						</div>
+						<div id="train_job_message" class="mut">Chọn dataset, class và model để bắt đầu.</div>
+						<div class="train-progress"><div id="train_progress_bar"></div></div>
+						<div class="train-stats" id="train_job_stats"></div>
+						<div class="mut" id="train_activation"></div>
+						<pre class="train-log" id="train_job_logs">Log fine-tuning sẽ hiển thị tại đây.</pre>
+					</div>
+				</div>
+			</section>
+
 			<!-- TAB 2: GPS MAP -->
 			<section class="pg" id="p_map">
 				<div class="grd_m">
@@ -486,6 +536,6 @@
 
 <div id="toast-box"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="/static/app.js?v=6.7"></script>
+<script src="/static/app.js?v=6.8"></script>
 </body>
 </html>

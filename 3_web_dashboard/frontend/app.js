@@ -6,6 +6,7 @@ const Titles = {
 	hw: "Phần cứng & Cảnh báo",
 	log: "Nhật ký hệ thống",
 	cfg: "Cài đặt hệ thống",
+	train: "Fine-tuning Model",
 };
 
 const St = {
@@ -27,6 +28,10 @@ const St = {
 	lastBeepMs: 0,
 	audioCtx: null,
 	mapLayer: "g_road",
+	trainingJobId: null,
+	trainingPollTimer: null,
+	trainingCanTrain: false,
+	trainingActive: false,
 };
 
 const MapRef = { osm: null, tile: null, usr: null, trl: null, hom: null };
@@ -837,6 +842,126 @@ async function fetchAlerts() {
 	} catch (_) {}
 }
 
+const ROD_CLASS_NAMES = [
+	"Bike", "Building", "Car", "Person", "Stairs", "Traffic sign", "Electrical Pole", "Road",
+	"Motorcycle", "Dustbin", "Dog", "Manhole", "Tree", "Guard rail", "Pedestrian crosswalk",
+	"Truck", "Bus", "Bench", "Traffic Cone", "Fire hydrant", "Teraffic Barrel", "Plant Pot",
+	"Electrical Box", "Chair", "Bicycle Rack",
+];
+
+async function loadTrainingModels() {
+	const select = el("train_model");
+	try {
+		const res = await apiFetch("/api/training/models");
+		const firstAvailable = res.models.find((model) => model.available);
+		select.innerHTML = res.models.length
+			? res.models.map((model) => `<option value="${esc(model.id)}" ${model.available ? "" : "disabled"} ${model.id === firstAvailable?.id ? "selected" : ""}>${esc(model.name)}${model.available ? "" : " (runtime chưa sẵn sàng)"}</option>`).join("")
+			: `<option value="">Không tìm thấy checkpoint PyTorch (.pt)</option>`;
+		el("train_runtime_note").textContent = res.training_available
+			? "Ultralytics/PyTorch sẵn sàng. Tác vụ chạy nền; model live hiện tại chỉ đổi sau khi train thành công."
+			: "Máy chủ chưa có Ultralytics/PyTorch. Hãy cài dependencies huấn luyện trên backend trước khi bắt đầu.";
+		St.trainingCanTrain = res.training_available && res.models.some((model) => model.available);
+		el("b_start_training").disabled = !St.trainingCanTrain || St.trainingActive;
+	} catch (err) {
+		select.innerHTML = `<option value="">Lỗi tải model: ${esc(err.message)}</option>`;
+		el("train_runtime_note").textContent = "Không tải được danh sách model: " + err.message;
+		St.trainingCanTrain = false;
+		St.trainingActive = false;
+		el("b_start_training").disabled = true;
+	}
+}
+
+function renderTrainingJob(job) {
+	if (!job) return;
+	St.trainingJobId = job.id;
+	const labels = {
+		queued: "Đang chờ",
+		extracting: "Kiểm tra dataset",
+		training: "Đang huấn luyện",
+		completed: "Hoàn tất",
+		failed: "Thất bại",
+	};
+	const state = el("train_state");
+	state.textContent = labels[job.status] || job.status;
+	state.className = "tag " + (job.status === "completed" ? "ok" : (job.status === "failed" ? "dng" : "inf"));
+	St.trainingActive = ["queued", "extracting", "training"].includes(job.status);
+	el("b_start_training").disabled = !St.trainingCanTrain || St.trainingActive;
+	el("train_job_message").textContent = job.error
+		? `${job.message} ${job.error}`
+		: job.message;
+	el("train_progress_bar").style.width = `${Math.max(0, Math.min(100, job.progress || 0))}%`;
+	const metrics = Object.entries(job.metrics || {}).map(([key, value]) => `${key}: ${fmt(value, 4)}`);
+	const stats = [
+		`Tiến độ: ${job.progress || 0}%`,
+		`Epoch: ${job.epoch || 0}/${job.epochs}`,
+		`Model gốc: ${job.model_name}`,
+		...metrics,
+	];
+	if (job.trained_model_id) stats.push(`Model mới: ${job.trained_model_id}`);
+	el("train_job_stats").innerHTML = stats.map((item) => `<span class="train-stat">${esc(item)}</span>`).join("");
+	el("train_activation").textContent = job.activation === "activated"
+		? "Model mới đã được nạp vào pipeline live."
+		: job.activation === "failed"
+			? `Đã lưu model mới nhưng không thể chuyển model live: ${job.activation_error}`
+			: "";
+	el("train_job_logs").textContent = (job.logs || []).join("\n") || "Chưa có log.";
+	if (job.status === "completed") {
+		loadModelsAndTrackers();
+	}
+}
+
+async function pollTrainingJob() {
+	try {
+		const job = St.trainingJobId
+			? await apiFetch(`/api/training/jobs/${encodeURIComponent(St.trainingJobId)}`).then((item) => item.job)
+			: (await apiFetch("/api/training/jobs")).jobs?.[0];
+		if (!job) return;
+		renderTrainingJob(job);
+		if (["queued", "extracting", "training"].includes(job.status)) {
+			if (!St.trainingPollTimer) St.trainingPollTimer = setInterval(pollTrainingJob, 2000);
+		} else if (St.trainingPollTimer) {
+			clearInterval(St.trainingPollTimer);
+			St.trainingPollTimer = null;
+		}
+	} catch (err) {
+		el("train_job_message").textContent = `Không đọc được tiến trình: ${err.message}`;
+	}
+}
+
+async function startTraining() {
+	const file = el("train_dataset").files[0];
+	const classNames = el("train_classes").value.trim();
+	if (!file) return toast("Hãy chọn dataset ZIP trước.", "wrn");
+	if (!classNames) return toast("Hãy nhập danh sách class theo thứ tự ID.", "wrn");
+	const button = el("b_start_training");
+	button.disabled = true;
+	button.textContent = "Đang tải dataset...";
+	const form = new FormData();
+	form.append("dataset", file);
+	form.append("model_id", el("train_model").value);
+	form.append("class_names", classNames);
+	form.append("epochs", el("train_epochs").value);
+	form.append("imgsz", el("train_imgsz").value);
+	try {
+		const response = await fetch(apiUrl("/api/training/jobs"), { method: "POST", body: form });
+		const data = await response.json();
+		if (!response.ok || data.ok === false) {
+			throw new Error(data.error || data.detail || `HTTP ${response.status}`);
+		}
+		St.trainingJobId = data.job.id;
+		renderTrainingJob(data.job);
+		toast("Đã nhận dataset. Fine-tuning chạy nền.", "ok");
+		if (St.trainingPollTimer) clearInterval(St.trainingPollTimer);
+		St.trainingPollTimer = setInterval(pollTrainingJob, 2000);
+	} catch (err) {
+		el("train_job_message").textContent = `Không thể bắt đầu fine-tuning: ${err.message}`;
+		toast(err.message, "err");
+	} finally {
+		button.disabled = !St.trainingCanTrain || St.trainingActive;
+		button.textContent = "Bắt đầu fine-tuning";
+	}
+}
+
 /* ===== WEBSOCKET + FALLBACK POLLING ===== */
 function connectWS() {
 	const wsHost = API_BASE ? new URL(API_BASE).host : location.host;
@@ -894,6 +1019,10 @@ function setTab(t) {
 	if (t === "log") fetchLogs();
 	if (t === "alr") fetchAlerts();
 	if (t === "cfg") loadSettings();
+	if (t === "train") {
+		loadTrainingModels();
+		pollTrainingJob();
+	}
 }
 
 function init() {
@@ -943,6 +1072,10 @@ function init() {
 					nms_threshold: parseFloat(el("r_nms").value),
 				}),
 			});
+			el("b_rod_classes").addEventListener("click", () => {
+				el("train_classes").value = ROD_CLASS_NAMES.join("\n");
+			});
+			el("b_start_training").addEventListener("click", startTraining);
 			toast("Đã cập nhật ngưỡng Confidence / NMS!", "ok");
 		} catch (err) { toast(err.message, "err"); }
 	});
