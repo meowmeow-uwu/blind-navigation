@@ -2,7 +2,7 @@
   "device_name": "BlindNav-Pi4-01",
   "model_id": "ncnn_yolo26n_kdsat_320_fp32",
   "tracker_id": "edge_bytetrack",
-  "conf_threshold": 0.5,
+  "conf_threshold": 0.6,
   "per_class_conf_enabled": true,
   "per_class_conf": {
     "person": 0.2,
