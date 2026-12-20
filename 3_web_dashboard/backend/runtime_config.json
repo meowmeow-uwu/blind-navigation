@@ -74,7 +74,7 @@
   "camera_tilt_deg": 5.0,
   "vlm_url": "http://127.0.0.1:11434",
   "vlm_model": "qwen2.5vl:3b",
-  "vlm_max_size": 416,
+  "vlm_max_size": 448,
   "vlm_timeout_s": 12.0,
   "vlm_keep_alive": "30m",
   "vlm_button_pin": 12,

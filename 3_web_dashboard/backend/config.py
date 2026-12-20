@@ -191,7 +191,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # VLM Scene Description (Ollama GPU server qwen2.5vl:3b — OFF until user clicks toggle button)
     "vlm_url": os.getenv("BLINDNAV_VLM_URL", os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")),
     "vlm_model": os.getenv("BLINDNAV_VLM_MODEL", "qwen2.5vl:3b"),
-    "vlm_max_size": int(os.getenv("BLINDNAV_VLM_MAX_SIZE", "416")),
+    "vlm_max_size": int(os.getenv("BLINDNAV_VLM_MAX_SIZE", "448")),
     "vlm_timeout_s": float(os.getenv("BLINDNAV_VLM_TIMEOUT_S", "12.0")),
     "vlm_keep_alive": os.getenv("OLLAMA_KEEP_ALIVE", "30m"),
     "vlm_button_pin": int(os.getenv("BLINDNAV_VLM_BUTTON_PIN", "12")),

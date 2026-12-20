@@ -28,14 +28,14 @@ DEFAULT_VLM_MODEL = os.getenv("BLINDNAV_VLM_MODEL", "qwen2.5vl:3b")
 DEFAULT_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
 
 SYSTEM_PROMPT = (
-    "Bạn đang dẫn đường cho người khiếm thị. "
-    "Mô tả cảnh bằng đúng 1 đến 2 câu tiếng Việt thật tự nhiên, tối đa 25 từ. "
-    "Chỉ nêu vật cản quan trọng nhất và nên đi trái, phải hay đi thẳng. "
-    "Tuyệt đối không liệt kê kiểu 'Vị trí trái:', 'Vị trí giữa:', không đánh số, không giải thích dài."
+    "Quan sát ảnh và mô tả ngắn gọn, tự nhiên bằng 1 đến 2 câu tiếng Việt dễ hiểu. "
+    "Nêu những gì thực sự thấy rõ trước mặt (như người, xe, bàn ghế, cửa, tường, cây) và vị trí bên trái, ở giữa hay bên phải. "
+    "Chỉ nói điều chắc chắn thấy trong ảnh, không suy đoán hướng đi hay thêm lời chào. "
+    "Ví dụ: Trước mặt có hai người đứng gần cửa, bên phải có một chiếc xe máy."
 )
 
 
-def _trim_vlm_text(raw_text: str, max_sentences: int = 2, max_chars: int = 140) -> str:
+def _trim_vlm_text(raw_text: str, max_sentences: int = 2, max_chars: int = 160) -> str:
     """Hard-limit VLM speech to 1-2 short natural sentences so TTS stays fast & uncluttered."""
     cleaned = " ".join(ln.strip(" -*•\t") for ln in (raw_text or "").splitlines() if ln.strip()).strip()
     if not cleaned:
@@ -97,7 +97,7 @@ def describe_scene(
     *,
     base_url: Optional[str] = None,
     model: Optional[str] = None,
-    max_size: int = 416,
+    max_size: int = 448,
     timeout_s: float = 12.0,
     keep_alive: str = DEFAULT_KEEP_ALIVE,
     cancel_event: Optional[threading.Event] = None,
@@ -147,15 +147,15 @@ def describe_scene(
                 }
             ],
             "options": {
-                "temperature": 0.25,
-                "num_predict": 48,
+                "temperature": 0.15,
+                "num_predict": 80,
             },
         }
         resp = requests.post(endpoint, json=payload, timeout=(2.5, float(timeout_s)))
         resp.raise_for_status()
         data = resp.json()
         raw_text = str((data.get("message") or {}).get("content") or "").strip()
-        text = _trim_vlm_text(raw_text, max_sentences=2, max_chars=140)
+        text = _trim_vlm_text(raw_text, max_sentences=2, max_chars=160)
         latency = round(time.perf_counter() - t0, 2)
 
         if cancel_event is not None and cancel_event.is_set():
