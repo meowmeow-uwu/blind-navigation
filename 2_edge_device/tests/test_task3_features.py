@@ -1,0 +1,193 @@
+"""Tests for task_3.md: per_class_conf, temporal class voting, lazy neural TTS cache, and pitch-compensated Kalman distance."""
+
+from __future__ import annotations
+
+import math
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import numpy as np
+
+EDGE_ROOT = Path(__file__).resolve().parents[1]
+DASH_ROOT = EDGE_ROOT.parent / "3_web_dashboard"
+for p in (str(EDGE_ROOT), str(DASH_ROOT)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from backend.config import DEFAULT_PER_CLASS_CONF, DEFAULT_SETTINGS, ROD_CLASSES
+from backend.detectors import _decode_standard_yolo
+from backend.tracker_manager import TrackerManager
+from backend.tts_cache import LazyNeuralTTSCache
+from core.kalman_fusion import (
+    CameraDistanceEstimator,
+    OnlineScaleCalibrator,
+    TrackDistanceKalmanFilter,
+)
+
+
+def test_task3_default_model_is_yolo26n_kdsat():
+    assert DEFAULT_SETTINGS["model_id"] == "ncnn_yolo26n_kdsat_320_fp32"
+    assert DEFAULT_SETTINGS["per_class_conf_enabled"] is True
+    assert DEFAULT_PER_CLASS_CONF["stairs"] <= 0.22
+    assert DEFAULT_PER_CLASS_CONF["person"] <= 0.22
+    assert DEFAULT_PER_CLASS_CONF["dustbin"] >= 0.35
+    assert DEFAULT_PER_CLASS_CONF["road"] >= 0.40
+
+
+def test_task3_per_class_conf_end2end_and_standard_yolo():
+    # End-to-end [300, 6]: x1, y1, x2, y2, conf, cls_id
+    stairs_id = ROD_CLASSES.index("Stairs")
+    person_id = ROD_CLASSES.index("Person")
+    dustbin_id = ROD_CLASSES.index("Dustbin")
+    road_id = ROD_CLASSES.index("Road")
+
+    rows = np.array([
+        [50, 50, 150, 200, 0.19, stairs_id],   # KEEP (stairs thresh 0.18)
+        [160, 50, 220, 250, 0.21, person_id],  # KEEP (person thresh 0.20)
+        [230, 100, 280, 190, 0.30, dustbin_id],  # DROP (dustbin thresh 0.38)
+        [10, 200, 300, 310, 0.38, road_id],    # DROP (road thresh 0.45)
+    ], dtype=np.float32)
+
+    kept = _decode_standard_yolo(
+        rows, ROD_CLASSES, img_w=640, img_h=480,
+        ratio=1.0, pad=(0.0, 0.0),
+        conf_thresh=0.30, nms_thresh=0.45,
+        per_class_conf=DEFAULT_PER_CLASS_CONF,
+    )
+    names = {d["class_name"] for d in kept}
+    assert names == {"Stairs", "Person"}
+
+    # Standard [29, N] layout (N > 29, matching real YOLO anchors)
+    mat = np.zeros((29, 40), dtype=np.float32)
+    mat[:4, 0] = [100, 120, 40, 80]
+    mat[4 + person_id, 0] = 0.21   # KEEP
+    mat[:4, 1] = [200, 120, 50, 70]
+    mat[4 + dustbin_id, 1] = 0.30  # DROP
+    mat[:4, 2] = [300, 150, 60, 60]
+    mat[4 + dustbin_id, 2] = 0.42  # KEEP
+
+    kept2 = _decode_standard_yolo(
+        mat, ROD_CLASSES, img_w=640, img_h=480,
+        ratio=1.0, pad=(0.0, 0.0),
+        conf_thresh=0.30, nms_thresh=0.45,
+        per_class_conf=DEFAULT_PER_CLASS_CONF,
+    )
+    names2 = {d["class_name"] for d in kept2}
+    assert names2 == {"Person", "Dustbin"}
+
+
+def test_task3_temporal_class_voting_5_frames():
+    tm = TrackerManager(tracker_id="edge_bytetrack")
+    # 1-frame flicker Bike -> Motorcycle -> Bike stays Bike
+    seq = ["Bike", "Bike", "Motorcycle", "Bike", "Bike"]
+    out_names = []
+    for cls in seq:
+        trk = SimpleNamespace(track_id=7, bbox=(10, 10, 100, 100), class_name=cls, confidence=0.8)
+        tm.apply_temporal_voting([trk], now=1.0)
+        out_names.append(trk.class_name)
+    assert out_names == ["Bike", "Bike", "Bike", "Bike", "Bike"]
+
+    # Sustained change to Motorcycle (needs >= 3/5 votes)
+    sw_names = []
+    for cls in ["Motorcycle", "Motorcycle", "Motorcycle"]:
+        trk = SimpleNamespace(track_id=7, bbox=(10, 10, 100, 100), class_name=cls, confidence=0.8)
+        tm.apply_temporal_voting([trk], now=2.0)
+        sw_names.append(trk.class_name)
+    assert sw_names[-1] == "Motorcycle"
+
+    # raw_yolo baseline does NOT vote/lock
+    tm_raw = TrackerManager(tracker_id="raw_yolo")
+    trk_r = SimpleNamespace(track_id=1, bbox=(0, 0, 10, 10), class_name="Chair", confidence=0.5)
+    tm_raw.apply_temporal_voting([trk_r], now=1.0)
+    assert trk_r.class_name == "Chair"
+
+
+def test_task3_lazy_neural_tts_cache_key_and_hit(tmp_path: Path):
+    tts = LazyNeuralTTSCache(
+        tmp_path,
+        backend="auto",
+        edge_voice="vi-VN-NamMinhNeural",
+        edge_pitch="+8Hz",
+        espeak_voice="vi+m3",
+        espeak_pitch=62,
+    )
+    # Different pitch/voice must produce different MD5 keys so voices never mix
+    k1 = tts.cache_key("Người trước mặt", "edge_tts")
+    tts_other = LazyNeuralTTSCache(tmp_path, backend="edge_tts", edge_voice="vi-VN-HoaiMyNeural", edge_pitch="+0Hz")
+    k2 = tts_other.cache_key("Người trước mặt", "edge_tts")
+    assert k1 != k2
+
+    # Cache hit returns in < 20 ms without synthesis
+    target = tts.cache_path("Người trước mặt", tts.active_backend_name())
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(b"RIFF" + b"\x00" * 2048)
+
+    if tts.active_backend_name() in ("piper", "edge_tts"):
+        t0 = time.perf_counter()
+        p, label = tts.lookup_cached("Người trước mặt")
+        elapsed_ms = (time.perf_counter() - t0) * 1000.0
+        assert p == target
+        assert label.endswith("_cache")
+        assert elapsed_ms < 20.0
+
+
+def test_task3_class_height_distance_and_pitch_compensation():
+    est = CameraDistanceEstimator(
+        f_x=480.0, f_y=480.0, c_x=320.0, c_y=240.0,
+        camera_height_m=1.45, tilt_angle_deg=5.0,
+        frame_height=480, frame_width=640,
+    )
+    # TC-03: Person (H=1.68m) at 2.0m, 3.0m, 4.0m (bbox calibrated with f_y=480 & h=1.45m)
+    errs = []
+    for true_d in (2.0, 3.0, 4.0):
+        box_h = 480.0 * 1.68 / true_d
+        # Foot position on ground plane with 5° tilt
+        theta_y = math.atan(1.45 / true_d) - math.radians(5.0)
+        y2 = int(round(240.0 + 480.0 * math.tan(theta_y)))
+        y1 = max(0, int(round(y2 - box_h)))
+        d_est, method = est.estimate_distance((280, y1, 360, y2), "person", pitch_deg=0.0)
+        # At 2.0m with f_y=480, y2 falls below bottom frame edge so estimator cleanly falls back to pinhole_height
+        assert method in (("pinhole_height", "gp_pinhole_fused") if true_d <= 2.1 else ("gp_pinhole_fused",))
+        errs.append(abs(d_est - true_d) / true_d)
+    assert (sum(errs) / len(errs)) < 0.15, f"Mean error too high: {errs}"
+
+    # Chair (H=0.85m) at 2.5m must NOT be overestimated like a 1.68m person
+    chair_h = 480.0 * 0.85 / 2.5
+    y2_c = int(round(240.0 + 480.0 * math.tan(math.atan(1.45 / 2.5) - math.radians(5.0))))
+    y1_c = max(0, int(round(y2_c - chair_h)))
+    d_chair, _ = est.estimate_distance((280, y1_c, 360, y2_c), "chair", pitch_deg=0.0)
+    assert abs(d_chair - 2.5) / 2.5 < 0.15
+
+    # TC-04: Head nods +15° down while looking at person at 3.0m -> stays stable!
+    true_d = 3.0
+    box_h = 480.0 * 1.68 / true_d
+    alpha_tilted = math.radians(5.0 + 15.0)
+    theta_tilted = math.atan(1.45 / true_d) - alpha_tilted
+    y2_t = int(round(240.0 + 480.0 * math.tan(theta_tilted)))
+    y1_t = max(0, int(round(y2_t - box_h)))
+    d_comp, _ = est.estimate_distance((280, y1_t, 360, y2_t), "person", pitch_deg=15.0)
+    d_nocomp, _ = est.estimate_distance((280, y1_t, 360, y2_t), "person", pitch_deg=0.0)
+    assert abs(d_comp - true_d) < abs(d_nocomp - true_d)
+    assert abs(d_comp - true_d) / true_d < 0.15
+
+
+def test_task3_kalman_smoothing_and_per_class_calibrator():
+    kf = TrackDistanceKalmanFilter(initial_distance=3.0)
+    noisy = [3.4, 2.7, 3.3, 2.8, 3.1, 2.9, 3.2, 2.95]
+    outs = []
+    for z in noisy:
+        kf.predict(0.1)
+        kf.update_camera(z)
+        outs.append(kf.distance)
+    assert np.std(outs[2:]) < np.std(noisy)
+
+    cal = OnlineScaleCalibrator(learning_rate=0.2, min_stable_frames=3)
+    # Outside 0.8..1.8m -> ignored
+    cal.update_for_class("person", d_us=2.5, d_cam=2.0, track_age=5)
+    assert "person" not in cal.class_scales
+    # Inside 0.8..1.8m -> updates only "person", keeps "chair" isolated
+    cal.update_for_class("person", d_us=1.2, d_cam=1.0, track_age=5)
+    assert cal.get_scale("person") > 1.0
+    assert cal.get_scale("chair") == 1.0

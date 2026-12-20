@@ -44,6 +44,21 @@ def letterbox(
     return padded, r, (dw, dh)
 
 
+def _resolve_class_conf(class_name: str, default_conf: float, per_class_conf: Optional[Dict[str, float]]) -> float:
+    if not per_class_conf:
+        return float(default_conf)
+    return float(per_class_conf.get(str(class_name).strip().lower(), default_conf))
+
+
+def _effective_conf_floor(default_conf: float, per_class_conf: Optional[Dict[str, float]]) -> float:
+    if not per_class_conf:
+        return float(default_conf)
+    vals = [float(v) for v in per_class_conf.values() if v is not None]
+    if not vals:
+        return float(default_conf)
+    return max(0.05, min(float(default_conf), min(vals)))
+
+
 def _decode_standard_yolo(
     preds: np.ndarray,
     classes: List[str],
@@ -55,6 +70,7 @@ def _decode_standard_yolo(
     nms_thresh: float,
     scale_directly: bool = False,
     target_size: int = 320,
+    per_class_conf: Optional[Dict[str, float]] = None,
 ) -> List[Dict[str, Any]]:
     arr = np.squeeze(np.asarray(preds, dtype=np.float32))
     if arr.size == 0:
@@ -63,6 +79,8 @@ def _decode_standard_yolo(
         arr = arr.reshape(1, -1)
     if arr.ndim != 2:
         raise InferenceError(f"Unsupported YOLO output shape: {arr.shape}")
+
+    floor_conf = _effective_conf_floor(conf_thresh, per_class_conf)
 
     # End-to-end NMS-free output: [300, 6] => [x1, y1, x2, y2, conf, cls_id]
     if arr.shape[1] == 6 or (arr.shape[0] == 6 and arr.shape[1] > 6):
@@ -73,7 +91,11 @@ def _decode_standard_yolo(
             if not np.isfinite([x1, y1, x2, y2, conf, cls_val]).all():
                 continue
             c = float(conf)
-            if c < conf_thresh:
+            if c < floor_conf:
+                continue
+            cid = int(round(float(cls_val)))
+            cname = classes[cid] if 0 <= cid < len(classes) else f"class_{cid}"
+            if c < _resolve_class_conf(cname, conf_thresh, per_class_conf):
                 continue
             if scale_directly:
                 sx = img_w / float(target_size)
@@ -90,8 +112,6 @@ def _decode_standard_yolo(
             by2 = int(np.clip(round(by2), 0, img_h))
             if bx2 <= bx1 or by2 <= by1:
                 continue
-            cid = int(round(float(cls_val)))
-            cname = classes[cid] if 0 <= cid < len(classes) else f"class_{cid}"
             results.append({
                 "class_id": cid,
                 "class_name": cname,
@@ -112,13 +132,39 @@ def _decode_standard_yolo(
     max_scores = np.max(scores_mat, axis=1)
     class_ids = np.argmax(scores_mat, axis=1)
 
-    mask = max_scores >= conf_thresh
+    mask = max_scores >= floor_conf
     if not np.any(mask):
         return []
+
+    # Infer class palette if model output dim disagrees with metadata
+    num_out_cls = scores_mat.shape[1]
+    palette = classes
+    if num_out_cls == 80 and len(classes) != 80:
+        palette = COCO_CLASSES
+    elif num_out_cls == 25 and len(classes) != 25:
+        palette = ROD_CLASSES
 
     fb = raw_boxes[mask]
     fs = max_scores[mask]
     fc = class_ids[mask]
+
+    if per_class_conf:
+        keep_mask = np.array(
+            [
+                float(fs[i]) >= _resolve_class_conf(
+                    palette[int(fc[i])] if 0 <= int(fc[i]) < len(palette) else f"class_{int(fc[i])}",
+                    conf_thresh,
+                    per_class_conf,
+                )
+                for i in range(len(fs))
+            ],
+            dtype=bool,
+        )
+        if not np.any(keep_mask):
+            return []
+        fb = fb[keep_mask]
+        fs = fs[keep_mask]
+        fc = fc[keep_mask]
 
     x1 = fb[:, 0] - fb[:, 2] / 2.0
     y1 = fb[:, 1] - fb[:, 3] / 2.0
@@ -143,17 +189,9 @@ def _decode_standard_yolo(
     y2 = np.clip(y2, 0, img_h)
 
     nms_boxes = np.column_stack([x1, y1, x2 - x1, y2 - y1]).tolist()
-    indices = cv2.dnn.NMSBoxes(nms_boxes, fs.tolist(), float(conf_thresh), float(nms_thresh))
+    indices = cv2.dnn.NMSBoxes(nms_boxes, fs.tolist(), float(floor_conf), float(nms_thresh))
     if len(indices) == 0:
         return []
-
-    # Infer class palette if model output dim disagrees with metadata
-    num_out_cls = scores_mat.shape[1]
-    palette = classes
-    if num_out_cls == 80 and len(classes) != 80:
-        palette = COCO_CLASSES
-    elif num_out_cls == 25 and len(classes) != 25:
-        palette = ROD_CLASSES
 
     results = []
     for idx in np.array(indices).flatten():
@@ -172,10 +210,19 @@ def _decode_standard_yolo(
 
 
 class BaseEdgeDetector:
-    def __init__(self, spec: ModelSpec, conf_thresh: float = 0.30, nms_thresh: float = 0.45):
+    def __init__(
+        self,
+        spec: ModelSpec,
+        conf_thresh: float = 0.30,
+        nms_thresh: float = 0.45,
+        per_class_conf: Optional[Dict[str, float]] = None,
+    ):
         self.spec = spec
         self.conf_thresh = float(conf_thresh)
         self.nms_thresh = float(nms_thresh)
+        self.per_class_conf: Optional[Dict[str, float]] = (
+            {str(k).strip().lower(): float(v) for k, v in per_class_conf.items()} if per_class_conf else None
+        )
         self.last_inference_ms: float = 0.0
 
     def detect(self, frame: np.ndarray) -> List[Dict[str, Any]]:
@@ -200,8 +247,9 @@ class UniversalOnnxDetector(BaseEdgeDetector):
         conf_thresh: float = 0.30,
         nms_thresh: float = 0.45,
         num_threads: int = 4,
+        per_class_conf: Optional[Dict[str, float]] = None,
     ):
-        super().__init__(spec, conf_thresh, nms_thresh)
+        super().__init__(spec, conf_thresh, nms_thresh, per_class_conf=per_class_conf)
         try:
             import onnxruntime as ort
         except ImportError as exc:
@@ -257,6 +305,7 @@ class UniversalOnnxDetector(BaseEdgeDetector):
             self.nms_thresh,
             scale_directly=False,
             target_size=self.target_size,
+            per_class_conf=self.per_class_conf,
         )
 
 
@@ -269,8 +318,9 @@ class UniversalNcnnDetector(BaseEdgeDetector):
         conf_thresh: float = 0.30,
         nms_thresh: float = 0.45,
         num_threads: int = 4,
+        per_class_conf: Optional[Dict[str, float]] = None,
     ):
-        super().__init__(spec, conf_thresh, nms_thresh)
+        super().__init__(spec, conf_thresh, nms_thresh, per_class_conf=per_class_conf)
         try:
             import ncnn
         except ImportError as exc:
@@ -322,7 +372,8 @@ class UniversalNcnnDetector(BaseEdgeDetector):
         raw_scores = out_data[:, 64:]
         cls_scores = 1.0 / (1.0 + np.exp(-np.clip(raw_scores, -20.0, 20.0)))
         max_scores = np.max(cls_scores, axis=1)
-        mask = max_scores >= self.conf_thresh
+        floor_conf = _effective_conf_floor(self.conf_thresh, self.per_class_conf)
+        mask = max_scores >= floor_conf
         if not np.any(mask):
             return []
 
@@ -343,10 +394,15 @@ class UniversalNcnnDetector(BaseEdgeDetector):
         confs = max_scores[mask].tolist()
         cids = np.argmax(cls_scores[mask], axis=1).tolist()
 
-        indices = cv2.dnn.NMSBoxes(boxes, confs, self.conf_thresh, self.nms_thresh)
+        indices = cv2.dnn.NMSBoxes(boxes, confs, floor_conf, self.nms_thresh)
         results: List[Dict[str, Any]] = []
         if len(indices) > 0:
             for i in np.array(indices).flatten():
+                cid = int(cids[i])
+                cname = COCO_CLASSES[cid] if 0 <= cid < len(COCO_CLASSES) else f"class_{cid}"
+                cval = float(confs[i])
+                if cval < _resolve_class_conf(cname, self.conf_thresh, self.per_class_conf):
+                    continue
                 b = boxes[i]
                 bx1 = max(0, b[0])
                 by1 = max(0, b[1])
@@ -354,12 +410,10 @@ class UniversalNcnnDetector(BaseEdgeDetector):
                 by2 = min(img_h, b[1] + b[3])
                 if bx2 <= bx1 or by2 <= by1:
                     continue
-                cid = int(cids[i])
-                cname = COCO_CLASSES[cid] if 0 <= cid < len(COCO_CLASSES) else f"class_{cid}"
                 results.append({
                     "class_id": cid,
                     "class_name": cname,
-                    "confidence": float(confs[i]),
+                    "confidence": cval,
                     "bbox": [bx1, by1, bx2, by2],
                 })
         return results
@@ -413,6 +467,7 @@ class UniversalNcnnDetector(BaseEdgeDetector):
             self.nms_thresh,
             scale_directly=False,
             target_size=self.target_size,
+            per_class_conf=self.per_class_conf,
         )
 
 
@@ -425,8 +480,9 @@ class UniversalPyTorchDetector(BaseEdgeDetector):
         conf_thresh: float = 0.30,
         nms_thresh: float = 0.45,
         num_threads: int = 4,
+        per_class_conf: Optional[Dict[str, float]] = None,
     ):
-        super().__init__(spec, conf_thresh, nms_thresh)
+        super().__init__(spec, conf_thresh, nms_thresh, per_class_conf=per_class_conf)
         try:
             from ultralytics import YOLO
         except ImportError as exc:
@@ -445,11 +501,12 @@ class UniversalPyTorchDetector(BaseEdgeDetector):
         if frame is None or frame.size == 0:
             return []
         t0 = time.perf_counter()
+        floor_conf = _effective_conf_floor(self.conf_thresh, self.per_class_conf)
         try:
             preds = self.model.predict(
                 frame,
                 imgsz=self.target_size,
-                conf=self.conf_thresh,
+                conf=floor_conf,
                 iou=self.nms_thresh,
                 verbose=False,
             )
@@ -470,6 +527,8 @@ class UniversalPyTorchDetector(BaseEdgeDetector):
         clss = boxes.cls.cpu().numpy().astype(int)
         for b, c, cid in zip(xyxy, confs, clss):
             cname = str(names.get(int(cid), self.spec.classes[int(cid)] if 0 <= int(cid) < len(self.spec.classes) else f"class_{cid}"))
+            if float(c) < _resolve_class_conf(cname, self.conf_thresh, self.per_class_conf):
+                continue
             results.append({
                 "class_id": int(cid),
                 "class_name": cname,
@@ -484,11 +543,12 @@ def build_detector(
     conf_thresh: float = 0.30,
     nms_thresh: float = 0.45,
     num_threads: int = 4,
+    per_class_conf: Optional[Dict[str, float]] = None,
 ) -> BaseEdgeDetector:
     if spec.runtime == "ncnn":
-        return UniversalNcnnDetector(spec, conf_thresh=conf_thresh, nms_thresh=nms_thresh, num_threads=num_threads)
+        return UniversalNcnnDetector(spec, conf_thresh=conf_thresh, nms_thresh=nms_thresh, num_threads=num_threads, per_class_conf=per_class_conf)
     if spec.runtime == "onnx":
-        return UniversalOnnxDetector(spec, conf_thresh=conf_thresh, nms_thresh=nms_thresh, num_threads=num_threads)
+        return UniversalOnnxDetector(spec, conf_thresh=conf_thresh, nms_thresh=nms_thresh, num_threads=num_threads, per_class_conf=per_class_conf)
     if spec.runtime == "pytorch":
-        return UniversalPyTorchDetector(spec, conf_thresh=conf_thresh, nms_thresh=nms_thresh, num_threads=num_threads)
+        return UniversalPyTorchDetector(spec, conf_thresh=conf_thresh, nms_thresh=nms_thresh, num_threads=num_threads, per_class_conf=per_class_conf)
     raise ModelLoadError(f"Runtime không được hỗ trợ: {spec.runtime}")

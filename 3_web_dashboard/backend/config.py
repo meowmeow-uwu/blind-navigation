@@ -102,11 +102,39 @@ DEFAULT_CLASS_DANGER_WEIGHTS: Dict[str, float] = {
     "default": 0.50,
 }
 
+# Per-class confidence thresholds (Task 3 - Section 2.2):
+# - Lower for dangerous / small classes to boost Recall
+# - Higher for noisy / easily-confused background classes to reduce False Positives
+DEFAULT_PER_CLASS_CONF: Dict[str, float] = {
+    "person": 0.20,
+    "car": 0.20,
+    "motorcycle": 0.20,
+    "stairs": 0.18,
+    "manhole": 0.18,
+    "electrical pole": 0.22,
+    "pole": 0.22,
+    "bike": 0.22,
+    "bicycle": 0.22,
+    "dog": 0.22,
+    "guard rail": 0.22,
+    "dustbin": 0.38,
+    "tree": 0.40,
+    "chair": 0.36,
+    "plant pot": 0.40,
+    "potted plant": 0.40,
+    "road": 0.45,
+    "building": 0.45,
+    "bench": 0.35,
+    "pedestrian crosswalk": 0.32,
+}
+
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "device_name": os.getenv("BLINDNAV_DEVICE_NAME", "BlindNav-Pi4-01"),
-    "model_id": os.getenv("BLINDNAV_MODEL_ID", "ncnn_yolov8n_rod_320_fp32"),
+    "model_id": os.getenv("BLINDNAV_MODEL_ID", "ncnn_yolo26n_kdsat_320_fp32"),
     "tracker_id": os.getenv("BLINDNAV_TRACKER_ID", "edge_bytetrack"),
     "conf_threshold": 0.30,
+    "per_class_conf_enabled": True,
+    "per_class_conf": dict(DEFAULT_PER_CLASS_CONF),
     "nms_threshold": 0.45,
     "num_threads": 4,
     "tracker_max_age": 22,
@@ -130,9 +158,21 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "home_lng": 108.1499,
     "geofence_radius_m": 250.0,
     "language": "vi",
+    # TTS (Task 3): "auto" (Piper offline if installed -> edge-tts + lazy cache -> espeak-ng fallback)
+    "tts_backend": os.getenv("BLINDNAV_TTS_BACKEND", "auto"),
     "tts_voice": os.getenv("BLINDNAV_TTS_VOICE", "vi+m3"),
+    "tts_edge_voice": os.getenv("BLINDNAV_TTS_EDGE_VOICE", "vi-VN-NamMinhNeural"),
+    "tts_edge_pitch": os.getenv("BLINDNAV_TTS_EDGE_PITCH", "+8Hz"),
+    "tts_edge_rate": os.getenv("BLINDNAV_TTS_EDGE_RATE", "+5%"),
+    "tts_piper_model": os.getenv("BLINDNAV_PIPER_MODEL", ""),
     "tts_pitch": int(os.getenv("BLINDNAV_TTS_PITCH", "62")),
     "tts_use_wav_cache": False,
+    "tts_lazy_cache_enabled": True,
+    # Camera calibration defaults (Task 3 - Section 4.2)
+    "camera_fx": float(os.getenv("BLINDNAV_CAM_FX", "480.0")),
+    "camera_fy": float(os.getenv("BLINDNAV_CAM_FY", "480.0")),
+    "camera_height_m": float(os.getenv("BLINDNAV_CAM_HEIGHT_M", "1.45")),
+    "camera_tilt_deg": float(os.getenv("BLINDNAV_CAM_TILT_DEG", "5.0")),
     "speaker_volume": 85,
     "tts_enabled": True,
     "tts_cooldown_s": 8.0,

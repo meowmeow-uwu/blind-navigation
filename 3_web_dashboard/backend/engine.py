@@ -50,6 +50,7 @@ from .hardware.system_monitor import SystemMonitor
 from .hardware.ultrasonic import UltrasonicManager
 from .model_registry import ModelRegistry, ModelSpec
 from .tracker_manager import TrackerManager
+from .tts_cache import LazyNeuralTTSCache
 
 logger = logging.getLogger("blindnav.engine")
 
@@ -58,6 +59,11 @@ if str(EDGE_DEVICE_DIR) not in sys.path:
 
 try:
     from core.fusion_engine import SensorFusionEngine
+    from core.kalman_fusion import (
+        CameraDistanceEstimator,
+        OnlineScaleCalibrator,
+        TrackDistanceKalmanFilter,
+    )
     from core.free_path_advisor import FreePathAdvisor, compute_ttc, map_corridor_zone
     from modules.decision.track_state_manager import TrackStateManager
     from modules.tracking.byte_tracker import TrackedItem
@@ -72,6 +78,9 @@ try:
     HAS_EDGE_DECISION = True
 except Exception as exc:
     SensorFusionEngine = None
+    CameraDistanceEstimator = None
+    OnlineScaleCalibrator = None
+    TrackDistanceKalmanFilter = None
     FreePathAdvisor = None
     compute_ttc = None
     map_corridor_zone = None
@@ -605,6 +614,17 @@ class EdgePipelineEngine:
         self._aplay_bin: Optional[str] = shutil.which("aplay") or shutil.which("afplay")
         self._last_tts_backend: str = "browser"
         self._last_tts_hw_played: bool = False
+        self._lazy_tts = LazyNeuralTTSCache(
+            BLIND_NAV_ROOT / "audio_cache",
+            backend=str(cfg.get("tts_backend", "auto")),
+            piper_model_path=str(cfg.get("tts_piper_model", "") or ""),
+            edge_voice=str(cfg.get("tts_edge_voice", "vi-VN-NamMinhNeural") or "vi-VN-NamMinhNeural"),
+            edge_pitch=str(cfg.get("tts_edge_pitch", "+8Hz") or "+8Hz"),
+            edge_rate=str(cfg.get("tts_edge_rate", "+5%") or "+5%"),
+            espeak_voice=str(cfg.get("tts_voice", "vi+m3") or "vi+m3"),
+            espeak_pitch=int(cfg.get("tts_pitch", 62)),
+            enabled=bool(cfg.get("tts_lazy_cache_enabled", True)),
+        )
         _ensure_beep_wav()
 
         # Reuse real 2_edge_device decision & fusion engines
@@ -627,6 +647,23 @@ class EdgePipelineEngine:
             init_dmode = "ultrasonic_only"
         self._distance_mode: str = init_dmode
         self._track_dist_ema: Dict[int, float] = {}
+        self._cam_dist_est = (
+            CameraDistanceEstimator(
+                f_x=float(cfg.get("camera_fx", 480.0)),
+                f_y=float(cfg.get("camera_fy", 480.0)),
+                c_x=float(cfg.get("camera_width", 640)) / 2.0,
+                c_y=float(cfg.get("camera_height", 480)) / 2.0,
+                camera_height_m=float(cfg.get("camera_height_m", 1.45)),
+                tilt_angle_deg=float(cfg.get("camera_tilt_deg", 5.0)),
+                frame_height=int(cfg.get("camera_height", 480)),
+                frame_width=int(cfg.get("camera_width", 640)),
+            )
+            if CameraDistanceEstimator is not None
+            else None
+        )
+        self._track_kalman: Dict[int, Any] = {}
+        self._track_kalman_ts: Dict[int, float] = {}
+        self._scale_calib = OnlineScaleCalibrator() if OnlineScaleCalibrator is not None else None
         self._last_valid_us_dist: Optional[float] = None
         self._last_valid_us_ts: float = 0.0
         self._cam_emg_streak: int = 0
@@ -947,11 +984,14 @@ class EdgePipelineEngine:
         nms_thresh: float,
         num_threads: int,
     ) -> Dict[str, Any]:
+        cfg_now = self.config_store.get_all()
+        pcc = cfg_now.get("per_class_conf") if bool(cfg_now.get("per_class_conf_enabled", True)) else None
         new_det = build_detector(
             spec,
             conf_thresh=conf_thresh,
             nms_thresh=nms_thresh,
             num_threads=num_threads,
+            per_class_conf=pcc,
         )
         # Warm-up dummy frame to verify shapes/runtime BEFORE swapping live detector
         dummy = np.zeros((320, 320, 3), dtype=np.uint8)
@@ -1145,13 +1185,16 @@ class EdgePipelineEngine:
                 continue
 
             wav_path = self._resolve_cache_wav(text)
+            lazy_backend = "none"
+            if wav_path is None and self._aplay_bin:
+                wav_path, lazy_backend = self._lazy_tts.get_or_synthesize(text)
             proc = None
             with self._tts_proc_lock:
                 try:
                     if wav_path is not None and self._aplay_bin:
                         cmd = [self._aplay_bin, "-q", str(wav_path)] if self._aplay_bin.endswith("aplay") else [self._aplay_bin, str(wav_path)]
                         self._tts_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        self._last_tts_backend = "wav_cache"
+                        self._last_tts_backend = lazy_backend if lazy_backend != "none" else "wav_cache"
                         proc = self._tts_proc
                     else:
                         if not self._speaker_bin:
@@ -1230,8 +1273,13 @@ class EdgePipelineEngine:
 
         lang = str(self.config_store.get("language", "vi") or "vi")
         has_wav = self._resolve_cache_wav(clean) is not None and bool(self._aplay_bin)
+        has_lazy_neural = bool(
+            self._aplay_bin
+            and self._lazy_tts.enabled
+            and (self._lazy_tts.has_piper() or self._lazy_tts.has_edge_tts())
+        )
         spoken = False
-        if has_wav or self._speaker_bin:
+        if has_wav or has_lazy_neural or self._speaker_bin:
             if is_prio:
                 self._preempt_speech()
                 while not self._tts_queue.empty():
@@ -1355,6 +1403,24 @@ class EdgePipelineEngine:
                 self._detector.conf_thresh = max(0.05, min(0.95, float(clean["conf_threshold"])))
             if "nms_threshold" in clean:
                 self._detector.nms_thresh = max(0.10, min(0.95, float(clean["nms_threshold"])))
+            if any(k in clean for k in ("per_class_conf", "per_class_conf_enabled")):
+                pcc = updated.get("per_class_conf") if bool(updated.get("per_class_conf_enabled", True)) else None
+                self._detector.per_class_conf = (
+                    {str(k).strip().lower(): float(v) for k, v in pcc.items()} if isinstance(pcc, dict) and pcc else None
+                )
+        if self._cam_dist_est is not None and any(k in clean for k in ("camera_fx", "camera_fy", "camera_height_m", "camera_tilt_deg")):
+            self._cam_dist_est.f_x = float(updated.get("camera_fx", self._cam_dist_est.f_x))
+            self._cam_dist_est.f_y = float(updated.get("camera_fy", self._cam_dist_est.f_y))
+            self._cam_dist_est.camera_height_m = float(updated.get("camera_height_m", self._cam_dist_est.camera_height_m))
+            self._cam_dist_est.tilt_angle_rad = math.radians(float(updated.get("camera_tilt_deg", 5.0)))
+        if any(k in clean for k in ("tts_backend", "tts_voice", "tts_pitch", "tts_edge_voice", "tts_edge_pitch", "tts_edge_rate", "tts_lazy_cache_enabled")):
+            self._lazy_tts.backend_pref = str(updated.get("tts_backend", "auto")).lower()
+            self._lazy_tts.espeak_voice = str(updated.get("tts_voice", "vi+m3"))
+            self._lazy_tts.espeak_pitch = max(0, min(99, int(updated.get("tts_pitch", 62))))
+            self._lazy_tts.edge_voice = str(updated.get("tts_edge_voice", "vi-VN-NamMinhNeural"))
+            self._lazy_tts.edge_pitch = str(updated.get("tts_edge_pitch", "+8Hz"))
+            self._lazy_tts.edge_rate = str(updated.get("tts_edge_rate", "+5%"))
+            self._lazy_tts.enabled = bool(updated.get("tts_lazy_cache_enabled", True))
         if "emergency_distance_m" in clean:
             self.ultrasonic.set_emergency_distance(float(clean["emergency_distance_m"]))
             if self._fusion_engine is not None:
@@ -1461,15 +1527,66 @@ class EdgePipelineEngine:
                     else None
                 )
 
-                # Prune stale EMA cache
+                # Prune stale EMA / Kalman caches
                 if len(self._track_dist_ema) > 80:
                     active_ids = {int(t.track_id) for t in tracked_items}
                     self._track_dist_ema = {k: v for k, v in self._track_dist_ema.items() if k in active_ids}
+                    self._track_kalman = {k: v for k, v in self._track_kalman.items() if k in active_ids}
+                    self._track_kalman_ts = {k: v for k, v in self._track_kalman_ts.items() if k in active_ids}
 
-                def smooth_cam_dist(tid: int, bbox: Tuple[int, int, int, int]) -> float:
-                    raw = _estimate_distance_pinhole(bbox, img_w, img_h)
-                    prev = self._track_dist_ema.get(tid)
-                    val = raw if prev is None else (0.72 * prev + 0.28 * raw)
+                live_pitch_deg = float(self._mpu.get_status().get("pitch_deg", 0.0)) if self._mpu is not None else 0.0
+                if self._cam_dist_est is not None:
+                    self._cam_dist_est.frame_width = img_w
+                    self._cam_dist_est.frame_height = img_h
+                    self._cam_dist_est.c_x = img_w / 2.0
+                    self._cam_dist_est.c_y = img_h / 2.0
+
+                def smooth_cam_dist(
+                    tid: int,
+                    bbox: Tuple[int, int, int, int],
+                    class_name: str = "",
+                    us_dist_m: Optional[float] = None,
+                    track_hits: int = 1,
+                ) -> float:
+                    if self._cam_dist_est is not None:
+                        scale = self._scale_calib.get_scale(class_name) if self._scale_calib is not None else 1.0
+                        raw, _method = self._cam_dist_est.estimate_distance(
+                            bbox,
+                            class_name or "default",
+                            scale_factor=scale,
+                            pitch_deg=live_pitch_deg,
+                        )
+                    else:
+                        raw = _estimate_distance_pinhole(bbox, img_w, img_h)
+
+                    # Online per-class scale calibration strictly in reliable HC-SR04 zone (0.8..1.8m)
+                    if (
+                        self._scale_calib is not None
+                        and us_dist_m is not None
+                        and (0.8 <= us_dist_m <= 1.8)
+                        and class_name
+                    ):
+                        self._scale_calib.update_for_class(class_name, us_dist_m, raw, track_age=track_hits)
+
+                    # Smooth with 1D Kalman Filter [d, d_dot] (fallback to EMA if unavailable)
+                    if TrackDistanceKalmanFilter is not None and tid >= 0:
+                        t_now_k = time.monotonic()
+                        kf = self._track_kalman.get(tid)
+                        if kf is None:
+                            kf = TrackDistanceKalmanFilter(initial_distance=raw)
+                            self._track_kalman[tid] = kf
+                            self._track_kalman_ts[tid] = t_now_k
+                        else:
+                            dt_k = max(0.01, min(1.0, t_now_k - self._track_kalman_ts.get(tid, t_now_k)))
+                            kf.predict(dt_k)
+                            kf.update_camera(raw)
+                            self._track_kalman_ts[tid] = t_now_k
+                        if us_dist_m is not None and us_dist_m < 1.8:
+                            kf.update_ultrasonic(us_dist_m)
+                        val = kf.distance
+                    else:
+                        prev = self._track_dist_ema.get(tid)
+                        val = raw if prev is None else (0.72 * prev + 0.28 * raw)
                     self._track_dist_ema[tid] = val
                     return round(val, 2)
 
@@ -1562,7 +1679,7 @@ class EdgePipelineEngine:
                         bbox = tuple(int(v) for v in trk.bbox)
                         tid = int(trk.track_id)
                         lane = classify_track_lane(tid, bbox)
-                        dist = smooth_cam_dist(tid, bbox)
+                        dist = smooth_cam_dist(tid, bbox, class_name=str(trk.class_name), track_hits=int(getattr(trk, "hits", 1)))
                         risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
                         is_emg = (dist < emg_thresh and lane == "center")
                         if is_emg and not frame_cam_emg:
@@ -1589,19 +1706,27 @@ class EdgePipelineEngine:
                         for o in obstacles:
                             o["is_emergency"] = False
 
-                else:  # auto_fusion (prefer HC-SR04 with hold window + smoothed/debounced camera fallback)
-                    eff_us = held_us_dist if raw_us_dist is None else float(raw_us_dist)
+                else:  # auto_fusion (HC-SR04 < 1.8m zone + pitch-compensated Camera & Kalman 1D for 1.8..5.0m)
+                    raw_eff_us = held_us_dist if raw_us_dist is None else float(raw_us_dist)
+                    # Task 3 Section 4.2: HC-SR04 is trusted primarily in near zone (< 1.8m)
+                    eff_us = raw_eff_us if (raw_eff_us is not None and raw_eff_us < 1.8) else None
                     if eff_us is not None and eff_us < emg_thresh:
                         any_emg = True
                         emg_reason = f"Vật cản siêu âm ở {eff_us:.2f} m"
                         self._cam_emg_streak = 0
 
-                    self._last_center_mem.observe_ultrasonic(eff_us)
+                    self._last_center_mem.observe_ultrasonic(raw_eff_us)
                     center_candidates = []
                     for trk in tracked_items:
                         bbox = tuple(int(v) for v in trk.bbox)
                         lane = classify_track_lane(int(trk.track_id), bbox)
-                        est_d = smooth_cam_dist(int(trk.track_id), bbox)
+                        est_d = smooth_cam_dist(
+                            int(trk.track_id),
+                            bbox,
+                            class_name=str(trk.class_name),
+                            us_dist_m=eff_us if lane == "center" else None,
+                            track_hits=int(getattr(trk, "hits", 1)),
+                        )
                         if lane == "center":
                             center_candidates.append((est_d, int(trk.track_id)))
                             self._last_center_mem.update_from_center(trk.class_name, est_d)
@@ -1631,14 +1756,19 @@ class EdgePipelineEngine:
                         bbox = tuple(int(v) for v in trk.bbox)
                         tid = int(trk.track_id)
                         lane = classify_track_lane(tid, bbox)
-                        est_d = self._track_dist_ema.get(tid) or smooth_cam_dist(tid, bbox)
+                        est_d = self._track_dist_ema.get(tid) or smooth_cam_dist(
+                            tid,
+                            bbox,
+                            class_name=str(trk.class_name),
+                            track_hits=int(getattr(trk, "hits", 1)),
+                        )
                         if tid == us_target_tid and eff_us is not None:
                             dist = round(eff_us, 2)
                             src = "fused_us+cam" if raw_us_dist is not None else "us_hold"
                             is_emg = (eff_us < emg_thresh)
                         else:
                             dist = est_d
-                            src = "camera_only"
+                            src = "camera_kalman"
                             # Only allow camera to warn emergency when ultrasonic has NO valid reading at all
                             is_emg = (eff_us is None and dist < emg_thresh and lane == "center")
                             if is_emg and not cam_emg_cand:
@@ -1772,11 +1902,15 @@ class EdgePipelineEngine:
                                 if lbl_vi is not None:
                                     l_key = (cue.top_zone or "CENTER").lower()
                                     l_vi = _lane_vi(l_key)
-                                    d_mem = cue.top_distance_m if cue.top_distance_m is not None else 2.0
-                                    # MotionChangeGate (Δd/Δt) — stationary objects stay completely silent!
-                                    if self._motion_gate.should_speak(lbl_vi, l_key, d_mem):
-                                        short_phrase = f"{lbl_vi} {l_vi}"
-                                        self.speak_tts(short_phrase, priority="guidance", auto=True)
+                                    # Far zone (> 5.0m): never announce exact meters (treated as safe/far)
+                                    if cue.top_distance_m is not None and cue.top_distance_m > 5.0:
+                                        self._audio_mode = "safe"
+                                    else:
+                                        d_mem = cue.top_distance_m if cue.top_distance_m is not None else 2.0
+                                        # MotionChangeGate (Δd/Δt) — stationary objects stay completely silent!
+                                        if self._motion_gate.should_speak(lbl_vi, l_key, d_mem):
+                                            short_phrase = f"{lbl_vi} {l_vi}"
+                                            self.speak_tts(short_phrase, priority="guidance", auto=True)
                             else:
                                 self._motion_gate.should_beep(False, None)
                                 self._motion_gate.prune_absent(time.monotonic())
@@ -1855,7 +1989,7 @@ class EdgePipelineEngine:
             cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
             tid_lbl = f"#{obs['track_id']} " if obs["track_id"] >= 0 else ""
             dm = obs.get("distance_m")
-            dist_lbl = f" {dm:.2f}m" if dm is not None else ""
+            dist_lbl = (" >5m" if dm > 5.0 else f" {dm:.2f}m") if dm is not None else ""
             disp_name = _ascii_display_label(obs["class_name"])
             label = f"{tid_lbl}{disp_name}{dist_lbl}"
             (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.48, 1)
@@ -1965,6 +2099,8 @@ class EdgePipelineEngine:
                 "last_priority": self._last_tts_priority,
                 "hardware_played": self._last_tts_hw_played,
                 "beep_hardware_played": bool(self._aplay_bin and os.path.exists(BEEP_WAV_PATH)),
+                "backend": self._lazy_tts.active_backend_name(),
+                "last_backend": self._last_tts_backend,
                 "enabled": bool(self.config_store.get("tts_enabled", True)),
             },
         }
