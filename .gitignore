@@ -235,3 +235,9 @@ datasets/
 # Experiment outputs
 runs/
 1_model_development/benchmarks/raw/
+
+# Ignore large scenario videos
+*.mp4
+Kịch bản /
+.DS_Store
+*.zip

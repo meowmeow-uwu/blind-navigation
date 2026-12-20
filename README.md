@@ -69,19 +69,21 @@ Thư mục `blind-navigation/` là một Git Repository độc lập quản lý 
 
 | Nhánh Git (Branch) | Phân hệ đảm nhiệm | Hiện trạng triển khai | Nội dung chính |
 | :--- | :--- | :---: | :--- |
-| **`feat/model-development`**<br>*(Nhánh hiện tại)* | **Module 1: Model Development** | **✅ Hoàn thành trọn vẹn** | • Xử lý & làm sạch bộ dữ liệu **ROD-Dataset** 25 lớp (`rod_clean_v1`).<br>• Khóa kết quả độ chính xác tham chiếu 4 model: **YOLOv8n, YOLOv9t, YOLOv12n, YOLOv26n** (mAP50 > 90%).<br>• Xuất ONNX FP32 (320x320) & xác thực tương đương PyTorch.<br>• Chuyển đổi NCNN FP32 cho cả 4 model.<br>• Lượng tử hóa INT8 Post-Training Quantization (PTQ) nén 3.0 - 3.6x.<br>• Đánh giá biên Pareto Frontier (YOLOv26n tối ưu nhất).<br>• Đóng gói bộ harness và trọng số cho Raspberry Pi (`artifacts/pi_phase_a.tar.gz`). |
+| **`feat/model-development`** | **Module 1: Model Development** | **🔬 Nhánh chuyên trách** | • Chứa pipeline và báo cáo phát triển model ROD; các artifact được liệt kê trong manifest không phải tất cả đều được commit trực tiếp vào repo. |
 | **`feat/edge_device`** | **Module 2: Edge Device Runtime Engine** | **✅ Đã triển khai đầy đủ** | • Kiến trúc hướng đối tượng Dependency Injection (`PipelineRunner`).<br>• Bộ suy luận `YoloNcnnRunner` (SIMD NEON 4 luồng) & `YoloOnnxRunner`.<br>• Bám vết đa đối tượng `ByteTrackerWrapper`.<br>• Bộ máy ra quyết định: `PriorityScorer`, `TrackStateManager`, `NavigationPolicy`.<br>• Máy chủ âm thanh nền Web Audio qua HTTP (cổng 8080) và MediaSession API.<br>• Bộ công cụ `PipelineProfiler`, `StreamLoader`, `Visualizer`.<br>• Bộ unit tests toàn diện (`tests/test_decision.py`, `tests/test_onnx_runner.py`, v.v.). |
 | **`feature/fusion`** | **Mở rộng: Cảm biến Dung hợp** | **🔬 Nghiên cứu & Thực nghiệm** | • Thuật toán Kalman Filter dung hợp đa cảm biến ToF / Siêu âm (Ultrasonic) và Camera.<br>• Ước lượng khoảng cách vật cản dựa trên bounding box và cảm biến khoảng cách.<br>• Bộ đọc camera zero-latency (`FreshestCameraReader`). |
-| **`dev` / `main`** | **Tích hợp toàn hệ thống** | **🚀 Sẵn sàng Merge** | • Nhánh tích hợp chuẩn bị sáp nhập Module 1 và Module 2 thành sản phẩm hoàn chỉnh. |
+| **`feat/tracking-experiments`** | **Tracking, fusion & báo cáo** | **🔬 Nhánh mở rộng** | • Bổ sung benchmark tracking, dữ liệu ground truth, fusion cảm biến và tài liệu/báo cáo dự án. |
+| **`dev_v2`**<br>*(Nhánh tích hợp hiện tại)* | **Tích hợp toàn hệ thống** | **🧩 Đã gộp các nhánh hiện có** | • Kết hợp model development, edge runtime, app web, fusion cảm biến và tracking experiments.<br>• Có model YOLOv8n `.pt`/`.onnx`/NCNN cùng các model NCNN YOLOv8n/s. |
+| **`dev` / `main`** | **Các nhánh tích hợp trước** | **📚 Lịch sử phát triển** | • Giữ lại để đối chiếu lịch sử và các thay đổi tích hợp trước đó. |
 
 > [!NOTE]
-> Khi ở trên nhánh `feat/model-development`, thư mục `2_edge_device/` chứa khung cơ sở (BaseDetector, YoloNcnnRunner, model NCNN và script benchmark thực nghiệm webcam/camera). Toàn bộ mã nguồn chi tiết của vòng lặp Pipeline, ByteTracker và Decision Engine được lưu trữ đầy đủ tại nhánh `feat/edge_device`.
+> Nhánh `dev_v2` đã gộp các nhánh đang có trong repository. Các mô hình NCNN cục bộ trong `2_edge_device/modules/vision_local/models/` nhận diện 80 lớp COCO; chúng không phải model fine-tune 25 lớp ROD.
 
 ---
 
 ## 📂 4. Cấu trúc thư mục thực tế (Accurate Directory Structure)
 
-Cấu trúc thực tế của thư mục `blind-navigation/` trên nhánh hiện tại (`feat/model-development`):
+Cấu trúc thực tế của thư mục `blind-navigation/` trên nhánh hiện tại (`dev_v2`):
 
 ```text
 blind-navigation/
@@ -165,18 +167,16 @@ blind-navigation/
 │   │   └── vision_local/                 # Bộ suy luận cục bộ thời gian thực
 │   │       ├── base_detector.py          # Abstract Base Class cho bộ nhận diện biên
 │   │       ├── yolo_ncnn_runner.py       # Bộ chạy YOLOv8 qua thư viện NCNN (4 luồng SIMD NEON)
-│   │       └── models/                   # Trọng số NCNN cục bộ (yolov8n.param, yolov8n.bin, yolov8s)
+│   │       └── models/                   # Trọng số YOLOv8n PT/ONNX/NCNN và YOLOv8s NCNN
 │   ├── 📁 experiments/
 │   │   └── test_yolo_ncnn.py             # Script kiểm thử và benchmark trực tiếp với Camera OV5647/Webcam
-│   ├── 📁 core/                          # [Scaffold] Chờ tích hợp từ nhánh feat/edge_device
-│   ├── 📁 modules/decision/              # [Scaffold] Chờ tích hợp từ nhánh feat/edge_device
-│   ├── 📁 modules/utils/                 # [Scaffold] Chờ tích hợp từ nhánh feat/edge_device
-│   └── main.py                           # [Scaffold] Điểm khởi chạy thiết bị biên (Xem chi tiết tại feat/edge_device)
+│   ├── 📁 core/                          # Pipeline và fusion cảm biến
+│   ├── 📁 modules/decision/              # Scoring rủi ro, trạng thái track, navigation policy
+│   ├── 📁 modules/utils/                 # Profiler, stream loader và visualizer
+│   └── main.py                           # Điểm khởi chạy thiết bị biên
 │
-├── 📁 3_web_dashboard/                   # [MODULE 3] Giao diện giám sát từ xa cho người thân
-│   ├── 📁 backend/                       # [Scaffold] Node.js / FastAPI nhận MQTT và phát WebSocket
-│   ├── 📁 frontend/                      # [Scaffold] Giao diện web hiển thị pin, CPU, radar cảnh báo
-│   └── docker-compose.yml                # Cấu hình container hóa Broker MQTT, Backend và Frontend
+├── Ứng dụng giám sát người thân đã tách sang repo riêng: https://github.com/nck345/pbl6-web-app.git
+│   (Thiết bị Pi 4 chủ động đẩy telemetry/frame và nhận TTS/PTT qua WebSocket mà không cần clone mã nguồn web/app)
 │
 ├── patch_manifest.json                   # Báo cáo audit chuyển đổi 5,138 polygon sang YOLO bbox cho 24,326 file nhãn
 ├── rod_label_schema_audit.csv            # Bảng kiểm tra chi tiết từng file nhãn trong dataset ROD
@@ -239,13 +239,14 @@ Bốn mô hình kiến trúc YOLO tiên tiến nhất được kiểm thử trê
 
 ## ⚡ 6. Chi tiết Module 2: Phần mềm Thiết bị Biên (Edge Device)
 
-### 6.1. Hiện trạng trên nhánh `feat/model-development`
-- `modules/vision_local/base_detector.py`: Định nghĩa giao diện trừu tượng chuẩn hóa đầu ra `[{'class_name': str, 'bbox': [x1, y1, x2, y2], 'confidence': float}]`.
-- `modules/vision_local/yolo_ncnn_runner.py`: Hiện thực hóa bộ suy luận NCNN tối ưu cho CPU ARM Cortex-A72, cấu hình 4 luồng tính toán SIMD.
-- `experiments/test_yolo_ncnn.py`: Kịch bản thực nghiệm đo FPS thực tế trên camera góc rộng OV5647 hoặc webcam máy tính.
+### 6.1. Runtime đã tích hợp trên `dev_v2`
+- `modules/vision_local/base_detector.py`: Chuẩn hóa giao diện bộ phát hiện vật thể.
+- `modules/vision_local/yolo_ncnn_runner.py` và `yolo_onnx_runner.py`: Chạy model NCNN/ONNX.
+- `modules/tracking/`, `modules/decision/` và `core/`: Bám vết, xếp hạng nguy cơ, policy điều hướng và fusion cảm biến.
+- `main.py` và `pipeline_runner.py`: Hai entry point/runtime được giữ lại từ các nhánh tích hợp.
 
-### 6.2. Toàn bộ mã nguồn mở rộng trên nhánh `feat/edge_device`
-Trên nhánh `feat/edge_device`, toàn bộ kiến trúc biên đã được hoàn thiện:
+### 6.2. Các thành phần edge runtime được gộp từ `feat/edge_device`
+Nhánh `dev_v2` giữ lại các thành phần edge runtime:
 - **`ByteTrackerWrapper`:** Bám vết đối tượng đa khung hình, duy trì Track ID ổn định kể cả khi vật cản bị che khuất tạm thời.
 - **`PriorityScorer`:** Thuật toán tính điểm nguy hại dựa trên 3 trọng số: Loại nhãn ($w_{class}=0.40$), Độ lệch tâm di chuyển ($w_{pos}=0.35$), Kích thước khung hình ($w_{size}=0.25$).
 - **`TrackStateManager`:** Máy trạng thái quản lý chu kỳ lặp lại cảnh báo (cooldown 3s), chen ngang khẩn cấp ($\Delta priority \ge 0.25$), và tự động dọn dẹp track cũ (TTL 30s).
@@ -334,10 +335,9 @@ cd blind-navigation/2_edge_device
 python experiments/test_yolo_ncnn.py
 ```
 
-### 9.6. Chuyển sang nhánh `feat/edge_device` để chạy toàn diện Runtime Pipeline
-Khi muốn chạy thử nghiệm đầy đủ vòng lặp ByteTrack + Phân làn + Âm thanh nền:
+### 9.6. Chạy Runtime Pipeline trên `dev_v2`
+Chạy vòng lặp ByteTrack + phân làn + âm thanh nền:
 ```bash
-git checkout feat/edge_device
 cd 2_edge_device
 python main.py --source 0  # Chạy với Webcam/Camera
 ```

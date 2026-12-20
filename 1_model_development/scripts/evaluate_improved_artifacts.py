@@ -131,11 +131,7 @@ def main() -> None:
     output = REPORT_DIR / f"artifact_accuracy_{model_name}_{variant}.json"
     output.write_text(json.dumps(report, indent=2))
     (REPORT_DIR / f"export_equivalence_{model_name}_{variant}.json").write_text(json.dumps(report, indent=2))
-    combined = {}
-    for eq_path in sorted(REPORT_DIR.glob("export_equivalence_*.json")):
-        key = eq_path.stem.replace("export_equivalence_", "", 1)
-        combined[key] = json.loads(eq_path.read_text())
-    (REPORT_DIR / "export_equivalence.json").write_text(json.dumps(combined, indent=2))
+    (REPORT_DIR / "export_equivalence.json").write_text(json.dumps(report, indent=2))
 
     lines = [
         f"# Native Artifact Test: {model_name} {variant}", "",

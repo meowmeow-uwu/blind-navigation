@@ -32,28 +32,32 @@ class HCSR04Sensor:
     """
 
     def __init__(self,
-                 trig_pin: int = 23,
-                 echo_pin: int = 24,
-                 min_range_m: float = 0.03,
+                 trig_pin: int = 27,
+                 echo_pin: int = 17,
+                 min_range_m: float = 0.02,
                  max_range_m: float = 4.0,
-                 poll_rate_hz: int = 40,
+                 poll_rate_hz: int = 15,
                  emergency_distance_m: float = 1.0,
-                 filter_window: int = 3):
+                 filter_window: int = 3,
+                 allow_simulation: bool = True):
         self.trig_pin = trig_pin
         self.echo_pin = echo_pin
         self.min_range_m = min_range_m
         self.max_range_m = max_range_m
-        self.poll_interval = 1.0 / max(10, min(poll_rate_hz, 100))
+        # HC-SR04 datasheet requires >= 60ms between triggers (~15-16 Hz max)
+        self.poll_interval = 1.0 / max(2, min(poll_rate_hz, 20))
         self.emergency_distance_m = emergency_distance_m
         self.filter_window = filter_window
+        self.allow_simulation = allow_simulation
 
         self._running = False
         self._thread: Optional[threading.Thread] = None
         self._lock = threading.Lock()
 
         # Dữ liệu đo mới nhất
-        self._latest_distance_m: Optional[float] = 2.5 if (not HAS_RPI_GPIO) else None
-        self._latest_timestamp: float = time.time()
+        use_sim = (not HAS_RPI_GPIO) and allow_simulation
+        self._latest_distance_m: Optional[float] = 2.5 if use_sim else None
+        self._latest_timestamp: float = 0.0 if not use_sim else time.time()
         self._history = deque(maxlen=filter_window)
         self._is_emergency: bool = False
 
@@ -66,8 +70,19 @@ class HCSR04Sensor:
 
         # Mô phỏng (Simulation)
         self._simulated_distance: float = 2.5
-        self._is_simulated = not HAS_RPI_GPIO
+        self._is_simulated = use_sim
+        self._gpio_ok = False
+        self._error_message = "" if (HAS_RPI_GPIO or allow_simulation) else "Chưa có RPi.GPIO / cảm biến siêu âm"
         self.is_manually_overridden = False
+        # Diagnostic counters to pinpoint real HC-SR04 timeout causes
+        self._diag = {
+            "ok_count": 0,
+            "echo_stuck_low": 0,
+            "echo_stuck_high": 0,
+            "out_of_range": 0,
+            "gpio_errors": 0,
+            "last_reason": "",
+        }
 
         if HAS_RPI_GPIO:
             self._setup_gpio()
@@ -78,45 +93,81 @@ class HCSR04Sensor:
 
     def _setup_gpio(self):
         try:
+            GPIO.setwarnings(False)
             GPIO.setmode(GPIO.BCM)
-            GPIO.setup(self.trig_pin, GPIO.OUT)
-            GPIO.setup(self.echo_pin, GPIO.IN)
+            GPIO.setup(self.trig_pin, GPIO.OUT, initial=GPIO.LOW)
+            GPIO.setup(self.echo_pin, GPIO.IN, pull_up_down=GPIO.PUD_DOWN)
             GPIO.output(self.trig_pin, GPIO.LOW)
-            time.sleep(0.05)
+            time.sleep(0.06)
+            self._gpio_ok = True
+            self._error_message = ""
         except Exception as e:
-            logger.error(f"[DISTANCE SENSOR] Lỗi GPIO: {e}. Chuyển sang mô phỏng.")
-            self._is_simulated = True
+            self._gpio_ok = False
+            if self.allow_simulation:
+                logger.error(f"[DISTANCE SENSOR] Lỗi GPIO: {e}. Chuyển sang mô phỏng.")
+                self._is_simulated = True
+            else:
+                logger.error(f"[DISTANCE SENSOR] Lỗi GPIO: {e}. Không chuyển sang mô phỏng.")
+                self._is_simulated = False
+                self._error_message = f"Lỗi GPIO cảm biến siêu âm: {e}"
 
     def _raw_measure(self) -> Optional[float]:
         if self._is_simulated:
             return self._simulated_distance
+        if not self._gpio_ok:
+            return None
 
         try:
+            # 1. Đảm bảo TRIG ở mức LOW ổn định trước khi phát xung
+            GPIO.output(self.trig_pin, GPIO.LOW)
+            time.sleep(0.000005)
+
+            # 2. Phát xung kích TRIG 10-12 us
             GPIO.output(self.trig_pin, GPIO.HIGH)
-            time.sleep(0.00001)
+            time.sleep(0.000012)
             GPIO.output(self.trig_pin, GPIO.LOW)
 
-            pulse_start = time.time()
-            timeout = pulse_start + 0.03
-
+            # 3. Chờ ECHO lên mức HIGH (deadline RIÊNG 35ms, dùng perf_counter đơn điệu)
+            t0 = time.perf_counter()
+            deadline_high = t0 + 0.035
             while GPIO.input(self.echo_pin) == GPIO.LOW:
-                pulse_start = time.time()
-                if pulse_start > timeout:
+                if time.perf_counter() > deadline_high:
+                    self._diag["echo_stuck_low"] += 1
+                    self._diag["last_reason"] = (
+                        f"ECHO (BCM {self.echo_pin}) không lên HIGH — kiểm tra VCC 5V, GND chung, "
+                        f"đảo nhầm TRIG/ECHO ({self.trig_pin}/{self.echo_pin}), hoặc trở phân áp quá lớn"
+                    )
                     return None
+            pulse_start = time.perf_counter()
 
-            pulse_end = time.time()
+            # 4. Chờ ECHO xuống mức LOW (deadline RIÊNG 35ms kể từ lúc bắt đầu xung)
+            deadline_low = pulse_start + 0.035
             while GPIO.input(self.echo_pin) == GPIO.HIGH:
-                pulse_end = time.time()
-                if pulse_end > timeout:
+                if time.perf_counter() > deadline_low:
+                    self._diag["echo_stuck_high"] += 1
+                    self._diag["last_reason"] = (
+                        f"ECHO (BCM {self.echo_pin}) kẹt ở mức HIGH — kiểm tra dây GND, "
+                        f"cầu phân áp 1k/2k, hoặc vật cản quá sát (<2cm)"
+                    )
                     return None
+            pulse_end = time.perf_counter()
 
             duration = pulse_end - pulse_start
             distance_m = (duration * 343.0) / 2.0
             if self.min_range_m <= distance_m <= self.max_range_m:
+                self._diag["ok_count"] += 1
+                self._diag["last_reason"] = "ok"
                 return distance_m
+            self._diag["out_of_range"] += 1
+            self._diag["last_reason"] = f"Ngoài phạm vi đo ({distance_m:.2f}m)"
             return None
-        except Exception:
+        except Exception as e:
+            self._diag["gpio_errors"] += 1
+            self._diag["last_reason"] = f"Lỗi GPIO: {e}"
             return None
+
+    def get_diagnostics(self) -> dict:
+        return dict(self._diag)
 
     def _poll_loop(self):
         """Vòng lặp đọc cảm biến tốc độ cao (30-50 Hz) chạy độc lập."""
