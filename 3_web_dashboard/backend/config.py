@@ -174,7 +174,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     # Tier 1: pre-generated audio_cache/vi/*.wav (< 10ms, 100% offline, native Vietnamese!)
     # Tier 2: Piper offline (if installed) or edge-tts (vi-VN-HoaiMyNeural) + lazy MD5 cache
     # Tier 3: espeak-ng vi+f3 only as last-resort fallback when no WAV cache/Piper/Internet exists
-    "tts_backend": os.getenv("BLINDNAV_TTS_BACKEND", "auto"),
+    "tts_backend": os.getenv("BLINDNAV_TTS_BACKEND", "google_tts"),
     "tts_voice": os.getenv("BLINDNAV_TTS_VOICE", "vi+f3"),
     "tts_edge_voice": os.getenv("BLINDNAV_TTS_EDGE_VOICE", "vi-VN-HoaiMyNeural"),
     "tts_edge_pitch": os.getenv("BLINDNAV_TTS_EDGE_PITCH", "+0Hz"),

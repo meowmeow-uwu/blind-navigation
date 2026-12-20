@@ -206,6 +206,7 @@ def test_task2_locked_single_voice_flags():
     engine_src = (DASH_ROOT / "backend" / "engine.py").read_text(encoding="utf-8")
     config_src = (DASH_ROOT / "backend" / "config.py").read_text(encoding="utf-8")
     audio_src = (EDGE_ROOT / "modules" / "audio" / "audio_manager.py").read_text(encoding="utf-8")
+    edge_main_src = (EDGE_ROOT / "main.py").read_text(encoding="utf-8")
     app_js = (DASH_ROOT / "frontend" / "app.js").read_text(encoding="utf-8")
 
     # Single natural native Vietnamese female voice (HoaiMyNeural):
@@ -220,6 +221,8 @@ def test_task2_locked_single_voice_flags():
     assert 'getattr(self, "use_wav_cache", True)' in audio_src
     assert "tts.hardware_played" in app_js
     assert "tts.beep_hardware_played" in app_js
+    assert "enable_local_audio = not args.mute_local and not push_on" in edge_main_src
+    assert "if push_on:\n        audio_bridge.start()" in edge_main_src
     assert "selectedViVoice" in app_js
     assert "utt.pitch = 1.0" in app_js
     assert 'osc.type = "sine"' in app_js

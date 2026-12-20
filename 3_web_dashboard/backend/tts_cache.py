@@ -32,7 +32,8 @@ from typing import Optional, Tuple
 
 logger = logging.getLogger("blindnav.tts_cache")
 
-LOUDNORM_FILTER = "loudnorm=I=-14:TP=-1:LRA=7"
+LOUDNORM_FILTER = "loudnorm=I=-9:TP=-1:LRA=7"
+LOUDNESS_CACHE_VERSION = "lufs-9"
 
 
 def _find_piper_model(cache_root: Path, explicit_path: str = "") -> Optional[Path]:
@@ -94,6 +95,7 @@ class LazyNeuralTTSCache:
         self._piper_voice_loaded = False
         self._ffmpeg_bin: Optional[str] = shutil.which("ffmpeg")
         self._has_edge_tts: bool = bool(importlib.util.find_spec("edge_tts"))
+        self._has_google_tts: bool = bool(importlib.util.find_spec("gtts"))
         # Circuit breaker: avoid blocking urgent speech on repeated network timeouts
         self._edge_fail_streak: int = 0
         self._edge_disabled_until: float = 0.0
@@ -134,17 +136,25 @@ class LazyNeuralTTSCache:
     def has_edge_tts(self) -> bool:
         return self._has_edge_tts
 
+    def has_google_tts(self) -> bool:
+        return self._has_google_tts
+
     def active_backend_name(self) -> str:
         pref = self.backend_pref
         if pref == "piper" and self.has_piper():
             return "piper"
         if pref == "edge_tts" and self.has_edge_tts():
             return "edge_tts"
+        if pref in ("google_tts", "google", "gtts") and self.has_google_tts():
+            return "google_tts"
         if pref == "espeak":
             return "espeak"
-        # "auto" / "hybrid": prefer Piper offline on Pi 4 when installed, else edge-tts + lazy cache
+        # "auto" / "hybrid": prefer Piper offline on Pi 4 when installed,
+        # then Google gTTS, edge-tts, and espeak-ng fallback.
         if self.has_piper():
             return "piper"
+        if self.has_google_tts():
+            return "google_tts"
         if self.has_edge_tts():
             return "edge_tts"
         return "espeak"
@@ -152,11 +162,13 @@ class LazyNeuralTTSCache:
     def cache_key(self, text: str, backend: str) -> str:
         clean = " ".join((text or "").strip().split())
         if backend == "piper":
-            sig = f"piper:{self._piper_model.name if self._piper_model else 'none'}:{clean}"
+            sig = f"piper:{self._piper_model.name if self._piper_model else 'none'}:{LOUDNESS_CACHE_VERSION}:{clean}"
         elif backend == "edge_tts":
-            sig = f"edge:{self.edge_voice}:{self.edge_pitch}:{self.edge_rate}:{clean}"
+            sig = f"edge:{self.edge_voice}:{self.edge_pitch}:{self.edge_rate}:{LOUDNESS_CACHE_VERSION}:{clean}"
+        elif backend == "google_tts":
+            sig = f"google:vi:{LOUDNESS_CACHE_VERSION}:{clean}"
         else:
-            sig = f"espeak:{self.espeak_voice}:{self.espeak_pitch}:{clean}"
+            sig = f"espeak:{self.espeak_voice}:{self.espeak_pitch}:{LOUDNESS_CACHE_VERSION}:{clean}"
         return hashlib.md5(sig.encode("utf-8")).hexdigest()
 
     def cache_path(self, text: str, backend: Optional[str] = None) -> Path:
@@ -169,10 +181,11 @@ class LazyNeuralTTSCache:
             return None, "none"
         primary = self.active_backend_name()
         candidates = []
-        if primary in ("piper", "edge_tts"):
+        if primary in ("piper", "edge_tts", "google_tts"):
             candidates.append(primary)
-        if "edge_tts" not in candidates:
-            candidates.append("edge_tts")
+        for b in ("piper", "google_tts", "edge_tts"):
+            if b not in candidates:
+                candidates.append(b)
         for b in candidates:
             p = self.cache_path(text, b)
             if p.is_file() and p.stat().st_size > 1000:
@@ -290,6 +303,25 @@ class LazyNeuralTTSCache:
                     pass
         return False
 
+    def _synth_google_tts(self, text: str, out_wav: Path) -> bool:
+        if not self._has_google_tts:
+            return False
+        from gtts import gTTS
+
+        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
+            raw_mp3 = Path(tf.name)
+        try:
+            gTTS(text=text, lang="vi", slow=False).save(str(raw_mp3))
+            return self._normalize_to_wav(raw_mp3, out_wav)
+        except Exception as exc:
+            logger.debug("Google gTTS synthesis failed: %s", exc)
+        finally:
+            try:
+                raw_mp3.unlink(missing_ok=True)
+            except Exception:
+                pass
+        return False
+
     def get_or_synthesize(self, text: str) -> Tuple[Optional[Path], str]:
         """
         Return `(wav_path, backend_label)` for `text` using MD5 lazy cache.
@@ -308,6 +340,12 @@ class LazyNeuralTTSCache:
         order = []
         if primary == "piper":
             order = ["piper"]
+        elif primary == "google_tts":
+            order = ["google_tts"]
+            if self.has_piper():
+                order.insert(0, "piper")
+            if self.has_edge_tts():
+                order.append("edge_tts")
         elif primary == "edge_tts":
             order = ["edge_tts"]
             if self.has_piper():
@@ -322,7 +360,12 @@ class LazyNeuralTTSCache:
 
             for b in order:
                 dst = self.cache_path(clean, b)
-                ok = self._synth_piper(clean, dst) if b == "piper" else self._synth_edge_tts(clean, dst)
+                if b == "piper":
+                    ok = self._synth_piper(clean, dst)
+                elif b == "google_tts":
+                    ok = self._synth_google_tts(clean, dst)
+                else:
+                    ok = self._synth_edge_tts(clean, dst)
                 if ok and dst.is_file():
                     self.last_backend = f"{b}_synth"
                     return dst, f"{b}_synth"

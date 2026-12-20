@@ -191,7 +191,7 @@ def main():
     parser.add_argument("--port", type=int, default=8080, help="Cổng Web Dashboard & Audio (mặc định: 8080)")
     parser.add_argument("--headless", action="store_true", help="Chạy không cửa sổ GUI màn hình")
     parser.add_argument("--mute-local", action="store_true",
-                        help="Tắt loa cục bộ trên Pi, chỉ phát âm thanh qua Web Dashboard trên máy tính Mac")
+                        help="Tắt loa cục bộ trên Pi, chỉ phát âm thanh qua Web Dashboard")
     parser.add_argument("--dashboard-url", type=str, default="",
                         help="URL backend pbl6-web-app (mặc định đọc từ configs/config.yaml)")
     parser.add_argument("--device-id", type=str, default="",
@@ -199,19 +199,29 @@ def main():
     parser.add_argument("--device-token", type=str, default="",
                         help="Token xác thực thiết bị tùy chọn")
     parser.add_argument("--disable-push", action="store_true",
-                        help="Tắt chủ động đẩy telemetry/frame ra backend")
+                        help="Tắt đẩy telemetry/frame và dùng loa cục bộ trên Pi")
     args = parser.parse_args()
+
+    config = load_config()
+    dash_cfg = config.get("dashboard", {}) if isinstance(config.get("dashboard"), dict) else {}
+    dash_url = args.dashboard_url or dash_cfg.get("url", "https://pbl6-web-app.onrender.com")
+    push_on = (
+        not args.disable_push
+        and bool(dash_cfg.get("push_enabled", True))
+        and bool(dash_url)
+    )
+    enable_local_audio = not args.mute_local and not push_on
 
     print("=" * 68)
     print("   HỆ THỐNG ĐIỀU HƯỚNG KHIẾM THỊ THÔNG MINH (PBL6 EDGE-AI)")
     print("   Cảm biến siêu âm HC-SR04 (30-50Hz) + Camera YOLOv8 NCNN")
-    if args.mute_local:
-        print("   📢 Chế độ âm thanh: Phát qua Web Dashboard (Loa máy Mac/Điện thoại)")
+    if push_on and not enable_local_audio:
+        print("   📢 Chế độ âm thanh: Chỉ dùng Web Dashboard (đã tắt giọng robot trên Pi)")
+    elif enable_local_audio:
+        print("   📢 Chế độ âm thanh: Chỉ dùng loa cục bộ trên Pi")
     else:
-        print("   📢 Chế độ âm thanh: Phát đồng thời Loa ngoài thiết bị & Web Dashboard")
+        print("   📢 Chế độ âm thanh: Đã tắt loa cục bộ và Web Dashboard")
     print("=" * 68)
-
-    config = load_config()
 
     # 1. Khởi tạo Mô hình AI & Tracker
     detector = init_detector()
@@ -220,14 +230,12 @@ def main():
     fusion_engine = SensorFusionEngine(config)
 
     # 2. Khởi tạo Audio Manager (Chống đè tiếng & Phân tầng phản hồi - Yêu cầu 5)
-    audio = AudioManager(port=args.port, guidance_cooldown_s=2.5, enable_local_audio=not args.mute_local)
-    dash_cfg = config.get("dashboard", {}) if isinstance(config.get("dashboard"), dict) else {}
-    dash_url = args.dashboard_url or dash_cfg.get("url", "https://pbl6-web-app.onrender.com")
+    audio = AudioManager(port=args.port, guidance_cooldown_s=2.5, enable_local_audio=enable_local_audio)
     dev_id = args.device_id or dash_cfg.get("device_id", config.get("system", {}).get("device_name", "BlindNav-Pi4-01"))
     dev_tok = args.device_token or dash_cfg.get("device_token", "")
-    push_on = (not args.disable_push) and bool(dash_cfg.get("push_enabled", True))
     audio_bridge = DashboardAudioClient(dash_url, audio, device_id=dev_id, device_token=dev_tok)
-    audio_bridge.start()
+    if push_on:
+        audio_bridge.start()
     push_client = EdgePushClient(
         dash_url,
         audio,

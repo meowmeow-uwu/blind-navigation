@@ -1545,7 +1545,11 @@ class EdgePipelineEngine:
         has_lazy_neural = bool(
             self._aplay_bin
             and self._lazy_tts.enabled
-            and (self._lazy_tts.has_piper() or self._lazy_tts.has_edge_tts())
+            and (
+                self._lazy_tts.has_piper()
+                or self._lazy_tts.has_google_tts()
+                or self._lazy_tts.has_edge_tts()
+            )
         )
         spoken = False
         if has_wav or has_lazy_neural or self._speaker_bin:
@@ -1656,7 +1660,11 @@ class EdgePipelineEngine:
             if not self._motion_gate.should_speak(cls_vi, lane_key, dist_for_mem):
                 continue
 
-            phrase = f"{cls_vi} {lane_vi}"
+            if dist_val is not None and math.isfinite(dist_for_mem) and dist_for_mem > 0:
+                distance_text = f"cách {dist_for_mem:.1f}".replace(".", ",") + " mét"
+            else:
+                distance_text = "chưa xác định được khoảng cách"
+            phrase = f"Bạn đang đến gần {cls_vi.lower()} {lane_vi}, {distance_text}."
             self._last_auto_tts_ts = now
             self._audio_mode = "guidance"
             self.speak_tts(phrase, priority="guidance", auto=True)
@@ -2213,8 +2221,7 @@ class EdgePipelineEngine:
                                         d_mem = cue.top_distance_m if cue.top_distance_m is not None else 2.0
                                         # MotionChangeGate (Δd/Δt) — stationary objects stay completely silent!
                                         if self._motion_gate.should_speak(lbl_vi, l_key, d_mem):
-                                            short_phrase = f"{lbl_vi} {l_vi}"
-                                            self.speak_tts(short_phrase, priority="guidance", auto=True)
+                                            self.speak_tts(cue.text, priority="guidance", auto=True)
                             else:
                                 self._motion_gate.should_beep(False, None)
                                 self._motion_gate.prune_absent(time.monotonic())
