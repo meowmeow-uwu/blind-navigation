@@ -59,3 +59,41 @@ def test_normalize_pcm16_uniform_rms():
 	rms_ptt=float(np.sqrt(np.mean(np_mic**2)))
 	assert rms_ptt>rms_q>rms_beep
 	assert LABEL_SHORT_VI["electrical pole"]=="Cột điện"
+def test_scene_speaker_counts_lanes_and_dedup():
+	from types import SimpleNamespace
+	from modules.audio.audio_manager import SceneSpeaker,calc_beep_interval
+	sp=SceneSpeaker(confirm_s=0.2,absent_s=3.0,drop_s=2.0,max_dist_m=5.0)
+	def ob(tid,cls,lane,dist=2.0,risk=0.5):
+		return SimpleNamespace(track_id=tid,class_name=cls,lane=lane,distance_m=dist,risk_score=risk)
+	assert sp.update([ob(1,"chair","right",2.2,0.5),ob(2,"person","left",2.0,0.8),ob(3,"person","left",2.1,0.7)],now=10.0)==[]
+	out=sp.update([ob(1,"chair","right",2.2,0.5),ob(2,"person","left",2.0,0.8),ob(3,"person","left",2.1,0.7)],now=10.25)
+	assert out==["2 người bên trái","1 ghế bên phải"]
+	assert sp.update([ob(1,"chair","right",1.8,0.5),ob(2,"person","left",1.9,0.8),ob(3,"person","left",2.0,0.7)],now=11.0)==[]
+	assert sp.update([ob(1,"chair","center",1.8,0.5)],now=12.0)==[]
+	assert sp.update([ob(9,"chair","right",1.8,0.5)],now=12.5)==[]
+	assert sp.update([ob(2,"person","left",2.0,0.8),ob(3,"person","left",2.1,0.7),ob(4,"person","left",2.2,0.8)],now=12.6)==[]
+	assert sp.update([ob(2,"person","left",2.0,0.8),ob(3,"person","left",2.1,0.7),ob(4,"person","left",2.2,0.8)],now=12.9)==["3 người bên trái"]
+	assert sp.update([ob(-1,"vật cản","center",0.7,0.95)],now=13.0)==[]
+	assert sp.update([ob(-1,"vật cản","center",0.7,0.95)],now=13.25)==["vật cản ở giữa"]
+	assert sp.update([ob(-1,"vật cản","center",0.6,0.95)],now=14.0)==[]
+	assert sp.update([],now=16.5)==[]
+	assert sp.update([ob(-1,"vật cản","center",0.8,0.95)],now=17.5)==[]
+	assert sp.update([ob(-1,"vật cản","center",0.8,0.95)],now=17.8)==["vật cản ở giữa"]
+	sp.reset()
+	assert sp.update([ob(10,"chair","right",3.8,0.5)],now=20.0)==[]
+	assert sp.update([ob(10,"chair","right",3.8,0.5)],now=20.25)==["1 ghế bên phải"]
+	assert calc_beep_interval(0.1,1.0)<calc_beep_interval(0.3,1.0)<calc_beep_interval(0.6,1.0)<calc_beep_interval(0.95,1.0)
+	assert calc_beep_interval(0.05,1.0)<=0.09
+	assert calc_beep_interval(0.95,1.0)>=0.70
+def test_scene_allowed_during_emergency():
+	aud=AudioManager(port=0,guidance_cooldown_s=0.0,enable_local_audio=False)
+	try:
+		aud.set_recognition_enabled(True)
+		aud.trigger_emergency(0.5)
+		assert aud.announce_guidance(99,"door","left",1.8) is False
+		assert aud.announce_scene("1 ghế bên phải",allow_during_emergency=True) is True
+		assert aud.current_guidance_text=="1 ghế bên phải"
+		aud.set_recognition_enabled(False)
+		assert aud.announce_scene("2 người bên trái",allow_during_emergency=True) is False
+	finally:
+		aud.stop()

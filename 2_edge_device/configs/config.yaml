@@ -109,6 +109,9 @@ audio:
   piper_model: ""
   emergency_cooldown_s: 0.6          # Giãn cách giữa 2 lần cảnh báo khẩn cấp
   tts_cooldown_s: 2.0                # Giãn cách giữa 2 câu đọc thông tin
+  max_announce_dist_m: 5.0
+  confirm_s: 0.25
+  absent_rearm_s: 3.0
 
 button:
   recognition_pin: 12

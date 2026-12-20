@@ -164,7 +164,7 @@ class HCSR04Sensor:
                 # Không chờ AI, gọi thẳng callback để phát tín hiệu an toàn ngay lập tức
                 if is_emer and self._emergency_callback:
                     now = time.time()
-                    if now - self._last_emergency_cb_time >= 0.15:
+                    if now - self._last_emergency_cb_time >= 0.05:
                         self._last_emergency_cb_time = now
                         try:
                             self._emergency_callback(median_val)

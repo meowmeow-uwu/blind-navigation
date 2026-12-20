@@ -39,31 +39,54 @@ from socketserver import ThreadingMixIn
 
 IS_MAC = platform.system() == "Darwin"
 
-# Tạo sẵn file âm thanh beep ngắn 50ms cho loa máy
+# Tạo sẵn 3 file âm thanh beep ngắn 38ms tăng cao độ khi vật cản càng gần
 BEEP_WAV_PATH = "/tmp/pbl6_short_beep.wav"
+BEEP_WAV_FAR = "/tmp/pbl6_short_beep_far.wav"
+BEEP_WAV_MID = "/tmp/pbl6_short_beep_mid.wav"
+BEEP_WAV_NEAR = "/tmp/pbl6_short_beep_near.wav"
+
+
+def _write_beep_wav(path: str, freq_hz: float, duration_s: float = 0.038, amp: float = 9200.0):
+    sample_rate = 22050
+    n_samples = int(sample_rate * duration_s)
+    fade_n = max(1, int(sample_rate * 0.003))
+    with wave.open(path, "wb") as f:
+        f.setnchannels(1)
+        f.setsampwidth(2)
+        f.setframerate(sample_rate)
+        for i in range(n_samples):
+            env = 1.0
+            if i < fade_n:
+                env = i / fade_n
+            elif i >= n_samples - fade_n:
+                env = (n_samples - 1 - i) / fade_n
+            val = int(amp * env * math.sin(2.0 * math.pi * freq_hz * (i / sample_rate)))
+            f.writeframes(struct.pack("<h", val))
 
 
 def _create_local_beep_wav():
-    """Tạo file wav tiếng bíp 50ms (1400Hz) đã cân bằng độ lớn với giọng TTS."""
+    """Tạo file wav tiếng bíp ngắn đã cân bằng độ lớn với giọng TTS."""
     try:
-        sample_rate = 22050
-        duration = 0.05
-        n_samples = int(sample_rate * duration)
-        fade_n = max(1, int(sample_rate * 0.003))
-        with wave.open(BEEP_WAV_PATH, "wb") as f:
-            f.setnchannels(1)
-            f.setsampwidth(2)
-            f.setframerate(sample_rate)
-            for i in range(n_samples):
-                env = 1.0
-                if i < fade_n:
-                    env = i / fade_n
-                elif i >= n_samples - fade_n:
-                    env = (n_samples - 1 - i) / fade_n
-                val = int(9200.0 * env * math.sin(2.0 * math.pi * 1400.0 * (i / sample_rate)))
-                f.writeframes(struct.pack("<h", val))
+        _write_beep_wav(BEEP_WAV_PATH, 1400.0, duration_s=0.05, amp=9200.0)
+        _write_beep_wav(BEEP_WAV_FAR, 1100.0, duration_s=0.038, amp=9200.0)
+        _write_beep_wav(BEEP_WAV_MID, 1450.0, duration_s=0.038, amp=9200.0)
+        _write_beep_wav(BEEP_WAV_NEAR, 1850.0, duration_s=0.036, amp=9200.0)
     except Exception:
         pass
+
+
+def calc_beep_interval(distance_m: float, max_dist_m: float = 1.0) -> float:
+    d = max(0.0, float(distance_m))
+    hi = max(0.3, float(max_dist_m))
+    ratio = min(1.0, d / hi)
+    return round(max(0.07, min(0.85, 0.07 + 0.75 * (ratio ** 2))), 3)
+
+
+def calc_beep_freq(distance_m: float, max_dist_m: float = 1.0) -> int:
+    d = max(0.0, float(distance_m))
+    hi = max(0.3, float(max_dist_m))
+    ratio = min(1.0, d / hi)
+    return int(round(1850.0 - 750.0 * ratio))
 
 
 _create_local_beep_wav()
@@ -105,8 +128,135 @@ LABEL_SHORT_VI = {
     "tv": "Màn hình",
     "laptop": "Máy tính",
     "potted plant": "Chậu cây",
+    "cup": "Cốc",
+    "book": "Sách",
+    "suitcase": "Vali",
+    "handbag": "Túi xách",
+    "umbrella": "Ô",
+    "cell phone": "Điện thoại",
+    "keyboard": "Bàn phím",
+    "mouse": "Chuột máy tính",
+    "refrigerator": "Tủ lạnh",
+    "sink": "Bồn rửa",
+    "toilet": "Bồn cầu",
+    "oven": "Lò nướng",
+    "microwave": "Lò vi sóng",
     "vật cản": "Vật cản"
 }
+
+LANE_SCENE_VI = {
+    "center": "ở giữa",
+    "left": "bên trái",
+    "right": "bên phải"
+}
+
+
+def format_scene_phrase(class_name: str, lane: str, count: int, is_unlabeled: bool = False) -> str:
+    cls_key = str(class_name).strip().lower()
+    obj_vi = LABEL_SHORT_VI.get(cls_key, str(class_name).strip()).lower()
+    lane_vi = LANE_SCENE_VI.get(lane, "ở giữa")
+    if is_unlabeled or cls_key == "vật cản":
+        return f"vật cản {lane_vi}"
+    return f"{max(1, int(count))} {obj_vi} {lane_vi}"
+
+
+class SceneSpeaker:
+    def __init__(self, confirm_s: float = 0.25, absent_s: float = 3.0, drop_s: float = 2.0, max_dist_m: float = 5.0):
+        self.confirm_s = max(0.0, float(confirm_s))
+        self.absent_s = max(0.5, float(absent_s))
+        self.drop_s = max(0.5, float(drop_s))
+        self.max_dist_m = max(1.0, float(max_dist_m))
+        self._groups: Dict[tuple, dict] = {}
+        self._pending: Dict[tuple, dict] = {}
+        self._seen_ids: Set[int] = set()
+
+    def reset(self):
+        self._groups.clear()
+        self._pending.clear()
+        self._seen_ids.clear()
+
+    def update(self, obs_list: list, now: Optional[float] = None) -> list:
+        ts = time.monotonic() if now is None else float(now)
+        cur_groups: Dict[tuple, dict] = {}
+        for o in (obs_list or []):
+            dist = getattr(o, "distance_m", None)
+            if dist is not None and dist > self.max_dist_m:
+                continue
+            cls_key = str(getattr(o, "class_name", "")).strip().lower()
+            if not cls_key:
+                continue
+            lane = str(getattr(o, "lane", "center") or "center")
+            if lane not in ("left", "center", "right"):
+                lane = "center"
+            tid = int(getattr(o, "track_id", -1))
+            risk = float(getattr(o, "risk_score", 0.0) or 0.0)
+            g_key = (cls_key, lane)
+            g = cur_groups.get(g_key)
+            if g is None:
+                cur_groups[g_key] = {"count": 1, "ids": set() if tid == -1 else {tid}, "risk": risk, "unl": (tid == -1 or cls_key == "vật cản")}
+            else:
+                g["count"] += 1
+                if tid != -1:
+                    g["ids"].add(tid)
+                if risk > g["risk"]:
+                    g["risk"] = risk
+                if tid == -1 or cls_key == "vật cản":
+                    g["unl"] = True
+
+        for k in [k for k, v in self._groups.items() if (ts - v["last_seen"] >= self.absent_s)]:
+            del self._groups[k]
+        for k in [k for k in self._pending if k not in cur_groups]:
+            del self._pending[k]
+
+        out = []
+        for g_key, g in sorted(cur_groups.items(), key=lambda kv: kv[1]["risk"], reverse=True):
+            cls_key, lane = g_key
+            cnt = g["count"]
+            ids = g["ids"]
+            is_unl = g["unl"]
+            st = self._groups.get(g_key)
+            has_new = is_unl or any(tid not in self._seen_ids for tid in ids)
+            if st is None:
+                need_say = has_new
+            elif cnt > st["count"] and has_new:
+                need_say = True
+            else:
+                need_say = False
+                st["last_seen"] = ts
+                if ids:
+                    self._seen_ids.update(ids)
+                if cnt < st["count"]:
+                    if st.get("low_since") is None:
+                        st["low_since"] = ts
+                    elif ts - st["low_since"] >= self.drop_s:
+                        st["count"] = cnt
+                        st["low_since"] = None
+                else:
+                    st["low_since"] = None
+                continue
+
+            if not need_say:
+                if ids:
+                    self._seen_ids.update(ids)
+                self._groups[g_key] = {"count": cnt, "last_seen": ts, "low_since": None}
+                continue
+
+            pend = self._pending.get(g_key)
+            if pend is None or pend["count"] != cnt:
+                self._pending[g_key] = {"count": cnt, "since": ts}
+                if self.confirm_s > 0.0:
+                    continue
+            elif ts - pend["since"] < self.confirm_s:
+                continue
+
+            del self._pending[g_key]
+            self._groups[g_key] = {"count": cnt, "last_seen": ts, "low_since": None}
+            if ids:
+                self._seen_ids.update(ids)
+            if len(self._seen_ids) > 500:
+                self._seen_ids = set(ids)
+            out.append(format_scene_phrase(cls_key, lane, cnt, is_unlabeled=is_unl))
+        return out
 
 TTS_CACHE_DIR = os.path.join(tempfile.gettempdir(), "pbl6_tts_cache")
 
@@ -226,6 +376,7 @@ HTML_PAGE = """<!DOCTYPE html>
         let lastAlertId = -1;
         let nextBeepTime = 0;
         let beepInterval = 0;
+        let beepFreq = 1400;
         let isEmergency = false;
         let activeUtterance = null;
 
@@ -308,10 +459,10 @@ HTML_PAGE = """<!DOCTYPE html>
         setInterval(() => {
             const now = Date.now();
             if (isEmergency && audioEnabled && now >= nextBeepTime && beepInterval > 0) {
-                playWebBeep(1400, 0.05);
+                playWebBeep(beepFreq || 1400, 0.04);
                 nextBeepTime = now + (beepInterval * 1000);
             }
-        }, 30);
+        }, 20);
 
         // Polling trạng thái cảnh báo từ Server (Không nghẽn luồng video)
         setInterval(async () => {
@@ -324,6 +475,7 @@ HTML_PAGE = """<!DOCTYPE html>
                 if (data.mode === 'emergency') {
                     isEmergency = true;
                     beepInterval = data.interval || 0.25;
+                    beepFreq = data.freq || 1400;
                     box.innerText = "🚨 " + data.text + " (" + data.distance + "m)";
                     box.className = "emergency-banner";
                 } else {
@@ -460,7 +612,10 @@ class AudioManager:
 
         self.is_emergency = False
         self.emergency_distance = 0.0
+        self.beep_max_dist_m = 1.0
         self.last_beep_time = 0.0
+        self._last_emergency_ts = 0.0
+        self._beep_event = threading.Event()
         self.recognition_enabled = False
         self.speech_language = "vi"
         self.speech_rate = 155
@@ -491,6 +646,7 @@ class AudioManager:
         # Tiến trình âm thanh cục bộ đang chạy
         self._current_proc: Optional[subprocess.Popen] = None
         self._current_is_priority: bool = False
+        self._current_allow_emg: bool = False
         self._proc_lock = threading.Lock()
         self._ptt_active: bool = False
         self._ptt_proc: Optional[subprocess.Popen] = None
@@ -507,9 +663,11 @@ class AudioManager:
         self.is_running = True
 
         # Hàng đợi âm thanh tuần tự hoá (Serialized Audio Queue)
-        self._speech_queue: queue.Queue = queue.Queue(maxsize=1)
+        self._speech_queue: queue.Queue = queue.Queue(maxsize=5)
         self._worker_thread = threading.Thread(target=self._speech_worker, daemon=True)
         self._worker_thread.start()
+        self._beep_thread = threading.Thread(target=self._beep_loop, daemon=True)
+        self._beep_thread.start()
 
         # Khởi chạy HTTP Server (Tự động chuyển port nếu 8080 đang bận)
         VoiceRequestHandler.manager_instance = self
@@ -580,35 +738,64 @@ class AudioManager:
     # YÊU CẦU 5: PHẢN HỒI PHÂN TẦNG (KHẨN CẤP vs DẪN HƯỚNG)
     # =========================================================================
 
+    def set_beep_max_distance(self, max_dist_m: float):
+        self.beep_max_dist_m = max(0.3, float(max_dist_m))
+
     def trigger_emergency(self, distance_m: float):
         """
-        KÊNH KHẨN CẤP (< 1.0m) (Yêu cầu 1 & 5):
-        - Ngắt ngay lập tức câu nói dẫn hướng đang nói (nhưng không ngắt giọng người thân/PTT).
-        - Phát tiếng bíp với tần số & nhịp tăng dần theo cự ly gần.
+        KÊNH KHẨN CẤP (< ngưỡng siêu âm):
+        - Ngắt câu dẫn hướng cũ (không ngắt thoại người thân hay thông báo nhận diện mới được phép).
+        - Cập nhật cự ly và đánh thức luồng bíp tăng nhịp dần theo khoảng cách.
         """
         self.is_emergency = True
-        self.emergency_distance = distance_m
+        self.emergency_distance = float(distance_m)
+        self._last_emergency_ts = time.monotonic()
 
-        # 1. Ngắt câu dẫn hướng tự động (nhưng giữ lời nhắc/thoại từ người thân)
-        if not self._current_is_priority:
+        if not self._current_is_priority and not getattr(self, "_current_allow_emg", False):
             self._preempt_speech()
 
-        # Khi đang phát giọng người thân (PTT hoặc lời nhắc web), tạm nhường loa để nghe rõ tiếng
-        if self._ptt_active or self._current_is_priority or (time.time() < self._priority_until):
-            return
-
-        # 2. Tính toán chu kỳ bíp tỉ lệ với khoảng cách (gần = bíp dồn dập)
-        # 0.1m -> 0.15s; 0.9m -> 0.50s
-        interval = max(0.12, min(0.55, 0.12 + distance_m * 0.40))
-        now = time.time()
-
-        if now - self.last_beep_time >= interval:
-            self.last_beep_time = now
-            self._play_local_beep()
+        self._beep_event.set()
 
     def clear_emergency(self):
         """Xoá trạng thái khẩn cấp khi cự ly đã an toàn."""
         self.is_emergency = False
+        self._beep_event.set()
+
+    def _pick_beep_wav(self, distance_m: float) -> str:
+        ratio = min(1.0, max(0.0, float(distance_m)) / max(0.3, self.beep_max_dist_m))
+        if ratio <= 0.35 and os.path.exists(BEEP_WAV_NEAR):
+            return BEEP_WAV_NEAR
+        if ratio <= 0.70 and os.path.exists(BEEP_WAV_MID):
+            return BEEP_WAV_MID
+        if os.path.exists(BEEP_WAV_FAR):
+            return BEEP_WAV_FAR
+        return BEEP_WAV_PATH
+
+    def _beep_loop(self):
+        """Luồng bíp chuyên biệt không chồng lấn, nhịp tăng dần khi siêu âm tiến gần."""
+        last_play = 0.0
+        while self.is_running:
+            if not self.is_emergency:
+                self._beep_event.wait(timeout=0.2)
+                self._beep_event.clear()
+                continue
+            now_m = time.monotonic()
+            if self._last_emergency_ts > 0.0 and (now_m - self._last_emergency_ts > 1.2):
+                self.is_emergency = False
+                continue
+            if self._ptt_active or self._current_is_priority or (time.time() < self._priority_until):
+                self._beep_event.wait(timeout=0.05)
+                self._beep_event.clear()
+                continue
+            interval = calc_beep_interval(self.emergency_distance, self.beep_max_dist_m)
+            rem = interval - (now_m - last_play)
+            if rem > 0.005:
+                self._beep_event.wait(timeout=min(rem, 0.05))
+                self._beep_event.clear()
+                continue
+            last_play = time.monotonic()
+            self.last_beep_time = time.time()
+            self._play_local_beep_sync(self._pick_beep_wav(self.emergency_distance))
 
     def set_recognition_enabled(self, enabled: bool):
         """Bật/tắt giọng nói nhận diện vật cản (không tắt tiếng bíp khẩn cấp hay thoại người thân)."""
@@ -827,7 +1014,23 @@ class AudioManager:
 
         # Đưa vào hàng đợi phát âm thanh tuần tự
         try:
-            self._speech_queue.put_nowait((speech_text, False))
+            self._speech_queue.put_nowait((speech_text, False, False))
+            return True
+        except queue.Full:
+            return False
+
+    def announce_scene(self, text: str, allow_during_emergency: bool = True) -> bool:
+        msg = (text or "").strip()
+        if not msg or not self.recognition_enabled:
+            return False
+        if not allow_during_emergency and self.is_emergency:
+            return False
+        self.last_voice_time = time.time()
+        self.guidance_id += 1
+        self.current_guidance_text = msg
+        print(f"🔊 [NHẬN DIỆN #{self.guidance_id}]: '{msg}'")
+        try:
+            self._speech_queue.put_nowait((msg, False, bool(allow_during_emergency)))
             return True
         except queue.Full:
             return False
@@ -851,7 +1054,7 @@ class AudioManager:
             except queue.Empty:
                 break
         try:
-            self._speech_queue.put_nowait((msg, True))
+            self._speech_queue.put_nowait((msg, True, True))
             return True
         except queue.Full:
             return False
@@ -920,27 +1123,31 @@ class AudioManager:
     # QUẢN LÝ TIẾN TRÌNH ÂM THANH CỤC BỘ (ZERO OVERLAPPING GUARANTEE)
     # =========================================================================
 
+    def _play_local_beep_sync(self, wav_path: str = BEEP_WAV_PATH):
+        if not self.enable_local_audio or not self.beep_enabled or self.speaker_volume <= 0:
+            return
+        try:
+            target = wav_path if os.path.exists(wav_path) else BEEP_WAV_PATH
+            if IS_MAC and os.path.exists(target):
+                subprocess.run(["afplay", "-q", "1", target],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.5)
+            elif shutil.which("aplay") and os.path.exists(target):
+                subprocess.run(["aplay", "-q", target],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.5)
+            elif shutil.which("pw-play") and os.path.exists(target):
+                subprocess.run(["pw-play", target],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=0.5)
+            else:
+                sys.stdout.write('\a')
+                sys.stdout.flush()
+        except Exception:
+            pass
+
     def _play_local_beep(self):
         """Phát 1 tiếng bíp cục bộ trên máy tính/Raspberry Pi."""
         if not self.enable_local_audio or not self.beep_enabled or self.speaker_volume <= 0:
             return
-
-        def _worker():
-            try:
-                if IS_MAC and os.path.exists(BEEP_WAV_PATH):
-                    subprocess.run(["afplay", "-q", "1", BEEP_WAV_PATH],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                elif shutil.which("aplay") and os.path.exists(BEEP_WAV_PATH):
-                    subprocess.run(["aplay", "-q", BEEP_WAV_PATH],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                else:
-                    # Terminal beep fallback
-                    sys.stdout.write('\a')
-                    sys.stdout.flush()
-            except Exception:
-                pass
-
-        threading.Thread(target=_worker, daemon=True).start()
+        threading.Thread(target=self._play_local_beep_sync, daemon=True).start()
 
     def _boost_system_volume(self):
         """Đồng bộ âm lượng ALSA/PipeWire về đúng 1 mức thống nhất speaker_volume."""
@@ -1033,6 +1240,7 @@ class AudioManager:
                     pass
                 self._current_proc = None
             self._current_is_priority = False
+            self._current_allow_emg = False
 
     def _speech_worker(self):
         """Luồng chuyên trách phát âm thanh duy nhất để không bao giờ bị đè tiếng."""
@@ -1042,10 +1250,12 @@ class AudioManager:
             except queue.Empty:
                 continue
 
-            if isinstance(item, tuple):
-                text, is_priority = item
+            if isinstance(item, tuple) and len(item) >= 3:
+                text, is_priority, allow_emg = item[0], bool(item[1]), bool(item[2])
+            elif isinstance(item, tuple):
+                text, is_priority, allow_emg = item[0], bool(item[1]), False
             else:
-                text, is_priority = item, False
+                text, is_priority, allow_emg = item, False, False
 
             if not self.enable_local_audio or self._ptt_active:
                 if is_priority:
@@ -1053,7 +1263,7 @@ class AudioManager:
                 continue
             if not is_priority and not self.recognition_enabled:
                 continue
-            if self.is_emergency and not is_priority:
+            if self.is_emergency and not is_priority and not allow_emg:
                 continue
 
             wav_bytes = self._synthesize_wav(text)
@@ -1061,12 +1271,13 @@ class AudioManager:
                 if is_priority:
                     self._priority_until = 0.0
                 continue
-            if not is_priority and (not self.recognition_enabled or self.is_emergency or self._ptt_active):
+            if not is_priority and (not self.recognition_enabled or self._ptt_active or (self.is_emergency and not allow_emg)):
                 continue
 
             proc = None
             with self._proc_lock:
                 self._current_is_priority = is_priority
+                self._current_allow_emg = allow_emg
                 try:
                     self._current_proc = self._play_wav_bytes(wav_bytes)
                 except Exception:
@@ -1082,18 +1293,22 @@ class AudioManager:
                 if self._current_proc is proc:
                     self._current_proc = None
                 self._current_is_priority = False
+                self._current_allow_emg = False
                 if is_priority:
                     self._priority_until = 0.0
+            if not is_priority:
+                time.sleep(0.18)
 
     def get_alert_state(self) -> dict:
         """Đóng gói trạng thái gửi cho Web Dashboard."""
         if self.is_emergency:
-            interval = max(0.12, min(0.55, 0.12 + self.emergency_distance * 0.40))
+            interval = calc_beep_interval(self.emergency_distance, self.beep_max_dist_m)
             return {
                 "mode": "emergency",
                 "text": "DỪNG LẠI!",
                 "distance": round(self.emergency_distance, 2),
-                "interval": round(interval, 2)
+                "interval": round(interval, 2),
+                "freq": calc_beep_freq(self.emergency_distance, self.beep_max_dist_m)
             }
         elif self.current_guidance_text and (time.time() - self.last_voice_time < 3.5):
             return {
@@ -1109,6 +1324,7 @@ class AudioManager:
 
     def stop(self):
         self.is_running = False
+        self._beep_event.set()
         self.stop_ptt()
         self._preempt_speech()
         if self.server:

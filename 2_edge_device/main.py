@@ -32,7 +32,7 @@ from modules.sensors.ultrasonic_hcsr04 import HCSR04Sensor
 from modules.sensors.mode_button import ModeToggleButton
 from modules.tracking.byte_tracker import LightweightTracker
 from core.fusion_engine import SensorFusionEngine
-from modules.audio.audio_manager import AudioManager
+from modules.audio.audio_manager import AudioManager, SceneSpeaker
 from modules.audio.dashboard_audio_client import DashboardAudioClient
 from modules.audio.edge_push_client import EdgePushClient
 from modules.vision_local.synthetic_camera import SyntheticCamera
@@ -234,13 +234,25 @@ def main():
         print("[FACE] ⚠️ Chưa có model YuNet/SFace trong modules/vision_local/models/. Bỏ qua nhận diện khuôn mặt.")
 
     # 2. Khởi tạo Audio Manager (Chống đè tiếng & Phân tầng phản hồi - Yêu cầu 5)
+    audio_cfg = config.get("audio", {}) if isinstance(config.get("audio"), dict) else {}
+    us_cfg = config.get("ultrasonic", {}) if isinstance(config.get("ultrasonic"), dict) else {}
+    emg_thresh = float(us_cfg.get("emergency_distance_m", 1.0))
     audio = AudioManager(port=args.port, guidance_cooldown_s=2.5, enable_local_audio=not args.mute_local)
-    audio.apply_audio_config(config.get("audio", {}))
+    audio.apply_audio_config(audio_cfg)
+    audio.set_beep_max_distance(emg_thresh)
+    scene_speaker = SceneSpeaker(
+        confirm_s=float(audio_cfg.get("confirm_s", 0.25)),
+        absent_s=float(audio_cfg.get("absent_rearm_s", 3.0)),
+        max_dist_m=float(audio_cfg.get("max_announce_dist_m", 5.0)),
+    )
     btn_cfg = config.get("button", {}) if isinstance(config.get("button"), dict) else {}
     def _on_toggle_recognition(enabled: bool):
         audio.set_recognition_enabled(enabled)
+        scene_speaker.reset()
+        audio.announced_track_ids.clear()
+        for t in tracker.tracks:
+            t.announced = False
         if enabled:
-            audio.announced_track_ids.clear()
             audio.speak_priority("Đã bật nhận diện")
             print("[BUTTON GPIO 12] Nhận diện giọng nói: BẬT")
         else:
@@ -275,7 +287,6 @@ def main():
 
     # 3. Khởi tạo Cảm biến siêu âm HC-SR04 đa luồng (Yêu cầu 1: Bất đồng bộ 40Hz)
     is_demo = (args.source.lower() in ["demo", "synthetic"])
-    us_cfg = config.get("ultrasonic", {})
     sensor = HCSR04Sensor(
         trig_pin=us_cfg.get("trig_pin", 23),
         echo_pin=us_cfg.get("echo_pin", 24),
@@ -324,7 +335,7 @@ def main():
     has_display = bool(os.environ.get("DISPLAY")) or (sys.platform == "darwin")
     debug_view = (not args.headless) and HAS_CV2 and has_display
     dev_name = config.get("system", {}).get("device_name", "raspi")
-    emg_thresh = float(us_cfg.get("emergency_distance_m", 1.0))
+    print(f"[BUTTON GPIO 12] Trạng thái nhận diện ban đầu: {'BẬT' if mode_btn.enabled else 'TẮT (nhấn nút GPIO 12 để bật)'}")
 
     try:
         while True:
@@ -398,15 +409,10 @@ def main():
                 audio.trigger_emergency(raw_d if raw_d is not None else 0.8)
             else:
                 audio.clear_emergency()
-                if mode_btn.enabled and fused_results:
-                    for obs in fused_results:
-                        if 1.0 <= obs.distance_m <= 3.0 and obs.track_id != -1:
-                            trk = next((t for t in tracker.tracks if t.track_id == obs.track_id), None)
-                            if trk and trk.should_reannounce(obs.distance_m):
-                                spoken = audio.announce_guidance(obs.track_id, obs.class_name, obs.lane, obs.distance_m, force=trk.announced)
-                                if spoken:
-                                    trk.mark_announced(obs.distance_m)
-                                break
+            if mode_btn.enabled:
+                phrases = scene_speaker.update(fused_results)
+                for ph in phrases:
+                    audio.announce_scene(ph, allow_during_emergency=True)
 
             # Tính FPS và vẽ HUD hoặc màn hình báo lỗi camera
             t_elapsed = time.perf_counter() - t_start
