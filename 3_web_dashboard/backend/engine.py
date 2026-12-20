@@ -1440,14 +1440,14 @@ class EdgePipelineEngine:
         """
         while self._running:
             try:
-                text, lang, is_priority, queued_at, is_auto, is_emergency = self._tts_queue.get(timeout=0.25)
+                text, lang, is_priority, queued_at, is_auto = self._tts_queue.get(timeout=0.25)
             except queue.Empty:
                 continue
             if self._emergency and not is_priority:
                 continue
             # Google TTS may take a while over the network. Old automatic guidance
             # is unsafe to play after the obstacle/event that caused it has passed.
-            if is_auto and not is_emergency and time.monotonic() - queued_at > 3.0:
+            if is_auto and time.monotonic() - queued_at > 3.0:
                 continue
 
             wav_path = self._resolve_cache_wav(text)
@@ -1467,7 +1467,7 @@ class EdgePipelineEngine:
                 try:
                     # Synthesis itself may have blocked on the network. Check again
                     # immediately before starting playback so stale cues are dropped.
-                    if is_auto and not is_emergency and time.monotonic() - queued_at > 3.0:
+                    if is_auto and time.monotonic() - queued_at > 3.0:
                         continue
                     if wav_path is not None and self._aplay_bin:
                         cmd = [self._aplay_bin, "-q", str(wav_path)] if self._aplay_bin.endswith("aplay") else [self._aplay_bin, str(wav_path)]
@@ -1561,7 +1561,16 @@ class EdgePipelineEngine:
         )
         spoken = False
         if has_wav or has_lazy_neural or self._speaker_bin:
-            if is_prio:
+            if auto:
+                # Automatic guidance describes the current scene. Replace pending
+                # cues and stop an older utterance so speech cannot lag behind vision.
+                self._preempt_speech()
+                while not self._tts_queue.empty():
+                    try:
+                        self._tts_queue.get_nowait()
+                    except queue.Empty:
+                        break
+            elif is_prio:
                 self._preempt_speech()
                 while not self._tts_queue.empty():
                     try:
@@ -1569,7 +1578,7 @@ class EdgePipelineEngine:
                     except queue.Empty:
                         break
             try:
-                self._tts_queue.put_nowait((clean, lang, is_prio, time.monotonic(), auto, priority == "emergency"))
+                self._tts_queue.put_nowait((clean, lang, is_prio, time.monotonic(), auto))
                 spoken = True
             except queue.Full:
                 pass
