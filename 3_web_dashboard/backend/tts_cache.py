@@ -22,9 +22,11 @@ import logging
 import os
 import shutil
 import subprocess
+import sys
 import tempfile
 import threading
 import time
+import wave
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -82,8 +84,14 @@ class LazyNeuralTTSCache:
         self.enabled = bool(enabled)
 
         self._lock = threading.Lock()
-        self._piper_bin: Optional[str] = shutil.which("piper") or shutil.which("piper-tts")
+        self._piper_bin: Optional[str] = (
+            shutil.which("piper")
+            or shutil.which("piper-tts")
+            or (str(Path(sys.executable).parent / "piper") if (Path(sys.executable).parent / "piper").is_file() else None)
+        )
         self._piper_model: Optional[Path] = _find_piper_model(self.cache_root, self.piper_model_path)
+        self._piper_voice = None
+        self._piper_voice_loaded = False
         self._ffmpeg_bin: Optional[str] = shutil.which("ffmpeg")
         self._has_edge_tts: bool = bool(importlib.util.find_spec("edge_tts"))
         # Circuit breaker: avoid blocking urgent speech on repeated network timeouts
@@ -97,8 +105,31 @@ class LazyNeuralTTSCache:
             except Exception as exc:
                 logger.warning("Cannot create lazy TTS cache dir %s: %s", self.lazy_dir, exc)
 
+    def _get_piper_voice(self):
+        if self._piper_voice_loaded:
+            return self._piper_voice
+        self._piper_voice_loaded = True
+        if self._piper_model is None or not self._piper_model.exists():
+            return None
+        try:
+            try:
+                from piper_tts import PiperVoice  # piper >= 2.x
+            except ImportError:
+                from piper import PiperVoice      # piper 1.x
+            self._piper_voice = PiperVoice.load(str(self._piper_model))
+            logger.info("Loaded in-process PiperVoice: %s", self._piper_model.name)
+            return self._piper_voice
+        except Exception as exc:
+            logger.debug("In-process PiperVoice load failed (%s); will try CLI binary.", exc)
+            self._piper_voice = None
+            return None
+
     def has_piper(self) -> bool:
-        return bool(self._piper_bin and self._piper_model is not None and self._piper_model.exists())
+        if self._piper_model is None or not self._piper_model.exists():
+            return False
+        if self._piper_bin:
+            return True
+        return bool(importlib.util.find_spec("piper_tts") or importlib.util.find_spec("piper"))
 
     def has_edge_tts(self) -> bool:
         return self._has_edge_tts
@@ -192,16 +223,24 @@ class LazyNeuralTTSCache:
         with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as tf:
             raw_wav = Path(tf.name)
         try:
-            proc = subprocess.run(
-                [str(self._piper_bin), "--model", str(self._piper_model), "--output_file", str(raw_wav)],
-                input=(text + "\n").encode("utf-8"),
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                timeout=12.0,
-                check=False,
-            )
-            if proc.returncode == 0 and self._normalize_to_wav(raw_wav, out_wav):
-                return True
+            voice = self._get_piper_voice()
+            if voice is not None:
+                with wave.open(str(raw_wav), "wb") as wf:
+                    voice.synthesize_wav(text, wf)
+                if raw_wav.is_file() and raw_wav.stat().st_size > 1000:
+                    if self._normalize_to_wav(raw_wav, out_wav):
+                        return True
+            if self._piper_bin:
+                proc = subprocess.run(
+                    [str(self._piper_bin), "--model", str(self._piper_model), "--output_file", str(raw_wav)],
+                    input=(text + "\n").encode("utf-8"),
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    timeout=12.0,
+                    check=False,
+                )
+                if proc.returncode == 0 and self._normalize_to_wav(raw_wav, out_wav):
+                    return True
         except Exception as exc:
             logger.debug("Piper synthesis failed: %s", exc)
         finally:
