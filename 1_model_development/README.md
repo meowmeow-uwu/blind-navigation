@@ -82,38 +82,37 @@ Measured on physical Raspberry Pi 4B (`rod_clean_v1/test`, 1,615 images, 4 threa
 
 ## 🧪 Phase B: Knowledge Distillation (KD) vs Safety-Aware Training (SAT) — 320×320
 
-> [!NOTE]
-> **Branch sync note:** On `dev_v2`, `reports/improvement/` contains `E0`–`E3` and `C0`. The `C1` (YOLO12n) test/export reports, `pi_benchmark_comparison.json`, `pi_benchmark_raw/`, and `scripts/benchmark_pi_phase_b.py` are committed on branch **`feat/kd-experiment`** (commit `51f2fea`). Merge or inspect that branch before finalizing your report tables.
+All Phase B ablation results (`E0`–`E3`, `C0`–`C1`), native artifact tests, and Raspberry Pi 4B Section 15 benchmark files (`pi_benchmark_comparison.json`, `pi_benchmark_raw/`, `scripts/benchmark_pi_phase_b.py`) are merged on `dev_v2` (merge commit `aaed0be`).
 
 ### Test-Set Ablation Results (`rod_clean_v1/test`, 1,615 images, validation-locked threshold, precision ≥ 0.70)
 
-| ID | Model | Variant | Conf | mAP50 | mAP50-95 | Danger Recall | Critical Min | Critical FN | Precision | Branch |
-|---|---|---|---:|---:|---:|---:|---:|---:|---:|---|
-| E0 | yolov26n | Baseline | 0.05 | 0.9023 | 0.7491 | 0.8680 | 0.8140 | 144 | 0.7404 | `dev_v2` / `feat/kd-experiment` |
-| E1 | yolov26n | KD | 0.10 | 0.9179 | 0.7597 | 0.9087 | 0.8108 | 105 | 0.7245 | `dev_v2` / `feat/kd-experiment` |
-| E2 | yolov26n | SAT | 0.10 | 0.9191 | 0.7587 | 0.9062 | 0.8545 | 114 | 0.7400 | `dev_v2` / `feat/kd-experiment` |
-| E3 | yolov26n | KD+SAT | 0.10 | 0.9164 | 0.7575 | 0.9061 | 0.8378 | 104 | 0.7324 | `dev_v2` / `feat/kd-experiment` |
-| C0 | yolov12n | Baseline | 0.10 | 0.9059 | 0.7506 | 0.8716 | 0.8364 | 155 | 0.7978 | `dev_v2` / `feat/kd-experiment` |
-| C1 | yolov12n | Winner | 0.15 | 0.9088 | 0.7516 | 0.8924 | 0.8108 | 139 | 0.7849 | `feat/kd-experiment` |
+| ID | Model | Variant | Conf | mAP50 | mAP50-95 | Danger Recall | Critical Min | Critical FN | Precision |
+|---|---|---|---:|---:|---:|---:|---:|---:|---:|
+| E0 | yolov26n | Baseline | 0.05 | 0.9023 | 0.7491 | 0.8680 | 0.8140 | 144 | 0.7404 |
+| E1 | yolov26n | KD | 0.10 | 0.9179 | 0.7597 | 0.9087 | 0.8108 | 105 | 0.7245 |
+| E2 | yolov26n | SAT | 0.10 | 0.9191 | 0.7587 | 0.9062 | 0.8545 | 114 | 0.7400 |
+| E3 | yolov26n | KD+SAT | 0.10 | 0.9164 | 0.7575 | 0.9061 | 0.8378 | 104 | 0.7324 |
+| C0 | yolov12n | Baseline | 0.10 | 0.9059 | 0.7506 | 0.8716 | 0.8364 | 155 | 0.7978 |
+| C1 | yolov12n | Winner | 0.15 | 0.9088 | 0.7516 | 0.8924 | 0.8108 | 139 | 0.7849 |
 
 - **Deltas vs Baseline:**
   - **KD (`E1`):** Danger Recall `+4.07 pp`, Critical Min `-0.31 pp`, Critical FN `-39`, mAP50-95 `+1.06 pp`, Precision `-1.59 pp`
   - **SAT (`E2`):** Danger Recall `+3.82 pp`, Critical Min `+4.06 pp`, Critical FN `-30`, mAP50-95 `+0.96 pp`, Precision `-0.05 pp`
   - **KD+SAT (`E3`):** Danger Recall `+3.80 pp`, Critical Min `+2.39 pp`, Critical FN `-40`, mAP50-95 `+0.83 pp`, Precision `-0.81 pp`
-  - **YOLO12n Winner (`C1`, `feat/kd-experiment`):** Danger Recall `+2.08 pp`, Critical Min `-2.56 pp`, Critical FN `-16`, mAP50-95 `+0.10 pp`, Precision `-1.29 pp`
+  - **YOLO12n Winner (`C1`):** Danger Recall `+2.08 pp`, Critical Min `-2.56 pp`, Critical FN `-16`, mAP50-95 `+0.10 pp`, Precision `-1.29 pp`
 
 ### Native Exported Artifact Accuracy (`rod_clean_v1/test`, 320×320, NMS IoU 0.7)
 
-- **`yolov26n_kd_sat_full_20261126T031347Z`:**
+- **`yolov26n_kd_sat_full_20261126T031347Z`** ([report](reports/improvement/artifact_accuracy_yolov26n_yolov26n_kd_sat_full_20261126T031347Z.md)):
   - `onnx_fp32`: mAP50 `0.9095`, mAP50-95 `0.7426`, Precision `0.9066`, Recall `0.8550`, Danger Recall `0.8178`, Critical Min `0.6563`, FN `422`
   - `onnx_int8`: mAP50 `0.9085`, mAP50-95 `0.7327`, Precision `0.9099`, Recall `0.8419`, Danger Recall `0.8130`, Critical Min `0.7121`, FN `419`
   - `ncnn_fp32`: mAP50 `0.9134`, mAP50-95 `0.7485`, Precision `0.9107`, Recall `0.8582`, Danger Recall `0.8317`, Critical Min `0.7568`, FN `379`
-- **`yolov12n_winner_confirm_full_20261219T163205Z` (`feat/kd-experiment`):**
+- **`yolov12n_winner_confirm_full_20261219T163205Z`** ([report](reports/improvement/artifact_accuracy_yolov12n_yolov12n_winner_confirm_full_20261219T163205Z.md)):
   - `onnx_fp32`: mAP50 `0.9089`, mAP50-95 `0.7449`, Precision `0.8835`, Recall `0.8711`, Danger Recall `0.8426`, Critical Min `0.7297`, FN `348`
 
-### Phase B Section 15 Hardware Benchmark (Raspberry Pi 4B — `feat/kd-experiment`)
+### Phase B Section 15 Hardware Benchmark (Raspberry Pi 4B)
 
-Protocol: `input_size=320`, `batch=1`, `threads=4`, `warmup=50`, `runs_per_repeat=1000`, `repeats=3`, `render=false`, `image_decode=outside_timer`. Full JSON & raw CSVs: `reports/improvement/pi_benchmark_comparison.json` on `feat/kd-experiment`.
+Protocol: `input_size=320`, `batch=1`, `threads=4`, `warmup=50`, `runs_per_repeat=1000`, `repeats=3`, `render=false`, `image_decode=outside_timer`. Full JSON & raw CSVs: [`reports/improvement/pi_benchmark_comparison.json`](reports/improvement/pi_benchmark_comparison.json).
 
 | Artifact | Role | Runtime p50/p95/p99 (ms) | Total p50/p95/p99 (ms) | Δ Total p50 | Peak RSS (MB) | Size (MB) | Temp (°C) | Throttle / NaN | Gates |
 |---|---|---:|---:|---:|---:|---:|---:|---|---|

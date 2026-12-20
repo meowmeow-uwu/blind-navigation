@@ -70,22 +70,20 @@ Thư mục `blind-navigation/` là một Git Repository độc lập quản lý 
 | Nhánh Git (Branch) | Phân hệ đảm nhiệm | Hiện trạng triển khai | Nội dung chính |
 | :--- | :--- | :---: | :--- |
 | **`feat/model-development`** | **Module 1: Model Development** | **🔬 Nhánh chuyên trách** | • Chứa pipeline và báo cáo phát triển model ROD; các artifact được liệt kê trong manifest không phải tất cả đều được commit trực tiếp vào repo. |
-| **`feat/kd-experiment`** | **Phase B: KD vs SAT & Pi 4B Benchmark** | **✅ Đã benchmark Pi 4B** | • Hoàn tất ablation `E0`–`E3` (YOLO26n) và xác nhận `C1` (YOLO12n) trên `rod_clean_v1/test`.<br>• Chứa `pi_benchmark_comparison.json`, `pi_benchmark_raw/` và `scripts/benchmark_pi_phase_b.py` (protocol Mục 15). *(Chưa merge vào `dev_v2`.)* |
+| **`feat/kd-experiment`** | **Phase B: KD vs SAT & Pi 4B Benchmark** | **✅ Đã merge vào `dev_v2`** | • Hoàn tất ablation `E0`–`E3` (YOLO26n) và xác nhận `C1` (YOLO12n) trên `rod_clean_v1/test`.<br>• Đã gộp `pi_benchmark_comparison.json`, `pi_benchmark_raw/` và `scripts/benchmark_pi_phase_b.py` (protocol Mục 15) vào `dev_v2` qua merge commit `aaed0be`. |
 | **`feat/edge_device`** | **Module 2: Edge Device Runtime Engine** | **✅ Đã triển khai đầy đủ** | • Kiến trúc hướng đối tượng Dependency Injection (`PipelineRunner`).<br>• Bộ suy luận `YoloNcnnRunner` (SIMD NEON 4 luồng) & `YoloOnnxRunner`.<br>• Bám vết đa đối tượng `ByteTrackerWrapper`.<br>• Bộ máy ra quyết định: `PriorityScorer`, `TrackStateManager`, `NavigationPolicy`.<br>• Máy chủ âm thanh nền Web Audio qua HTTP (cổng 8080) và MediaSession API.<br>• Bộ công cụ `PipelineProfiler`, `StreamLoader`, `Visualizer`.<br>• Bộ unit tests toàn diện (`tests/test_decision.py`, `tests/test_onnx_runner.py`, v.v.). |
 | **`feature/fusion`** | **Mở rộng: Cảm biến Dung hợp** | **🔬 Nghiên cứu & Thực nghiệm** | • Thuật toán Kalman Filter dung hợp đa cảm biến ToF / Siêu âm (Ultrasonic) và Camera.<br>• Ước lượng khoảng cách vật cản dựa trên bounding box và cảm biến khoảng cách.<br>• Bộ đọc camera zero-latency (`FreshestCameraReader`). |
 | **`feat/tracking-experiments`** | **Tracking, fusion & báo cáo** | **✅ Đã có log benchmark** | • Bổ sung benchmark tracking (`tracking_benchmark_report.md`), dữ liệu ground truth, fusion cảm biến và tài liệu/báo cáo dự án. |
-| **`dev_v2`**<br>*(Nhánh tích hợp hiện tại)* | **Tích hợp toàn hệ thống** | **🧩 Đã tích hợp Web Dashboard & Edge** | • Kết hợp Module 1 (Phase A + Phase B `E0`–`E3`), Module 2 (Kalman Fusion, Free-Path Advisor, Fall Detector, MPU-6050/ToF/HC-SR04, ByteTrack 2-stage, Face Recognizer, VLM, TTS), `3_web_dashboard` (FastAPI + Frontend + Fine-tuning + SOS/VLM) và tracking benchmark.<br>• *Lưu ý:* kết quả `C1` (YOLO12n) và `pi_benchmark_comparison.json` đang nằm trên nhánh `feat/kd-experiment` (commit `51f2fea`). |
+| **`dev_v2`**<br>*(Nhánh tích hợp hiện tại)* | **Tích hợp toàn hệ thống** | **✅ Đã hợp nhất đầy đủ** | • Kết hợp đầy đủ Module 1 (Phase A + Phase B `E0`–`E3`, `C0`–`C1`, `pi_benchmark_comparison.json`), Module 2 (Kalman Fusion, Free-Path Advisor, Fall Detector, MPU-6050/ToF/HC-SR04, ByteTrack 2-stage, Face Recognizer, VLM, TTS), `3_web_dashboard` (FastAPI + Frontend + Fine-tuning + SOS/VLM) và tracking benchmark. |
 | **`dev` / `main`** | **Các nhánh tích hợp trước** | **📚 Lịch sử phát triển** | • Giữ lại để đối chiếu lịch sử và các thay đổi tích hợp trước đó. |
 
 > [!NOTE]
-> Nhánh `dev_v2` đã gộp các nhánh đang có trong repository. Các mô hình NCNN cục bộ trong `2_edge_device/modules/vision_local/models/` nhận diện 80 lớp COCO; chúng không phải model fine-tune 25 lớp ROD.
 > Nhánh `dev_v2` đã gộp các nhánh đang có trong repository. Các mô hình NCNN cục bộ trong `2_edge_device/modules/vision_local/models/` nhận diện 80 lớp COCO; chúng không phải model fine-tune 25 lớp ROD.
 
 ---
 
 ## 📂 4. Cấu trúc thư mục thực tế (Accurate Directory Structure)
 
-Cấu trúc thực tế của thư mục `blind-navigation/` trên nhánh hiện tại (`dev_v2`):
 Cấu trúc thực tế của thư mục `blind-navigation/` trên nhánh hiện tại (`dev_v2`):
 
 ```text
@@ -130,7 +128,7 @@ blind-navigation/
 │   ├── 📁 reports/                       # Báo cáo thực nghiệm khoa học
 │   │   ├── phase_a_report.md             # Báo cáo nghiệm thu giai đoạn Phase A
 │   │   ├── final_benchmark_summary.md    # Tổng hợp 12 cấu hình screening + 6 main ở 320×320 trên Pi 4B
-│   │   ├── improvement/                  # Phase B: KD vs SAT (ablation, threshold, native test, Pi benchmark*)
+│   │   ├── improvement/                  # Phase B: KD vs SAT (E0-E3, C0-C1, native test, Pi benchmark)
 │   │   └── pipeline_run/                 # Báo cáo chi tiết pipeline ROD (640 & 320):
 │   │       ├── accuracy_reference_clean_test.json   # Độ chính xác 4 model trên clean test set
 │   │       ├── onnx_equivalence_report.json         # Kiểm định tương đương PyTorch <-> ONNX
@@ -138,7 +136,7 @@ blind-navigation/
 │   │       ├── ncnn_fp32_320_accuracy_report.json   # Độ chính xác native NCNN 320
 │   │       ├── int8_ptq_evaluation_report.json      # Báo cáo lượng tử hóa INT8 PTQ
 │   │       └── pareto_frontier_and_int8_report.json # Phân tích biên tối ưu Pareto Frontier
-│   ├── 📁 scripts/                       # 37 file script tự động hóa (Phase A & Phase B)
+│   ├── 📁 scripts/                       # 38 file script tự động hóa (Phase A, Phase B & Pi benchmark)
 │   │   ├── execute_full_rod_pipeline.py  # Master pipeline chạy toàn bộ quy trình làm sạch, eval & export
 │   │   ├── convert_rod_labels.py         # Chuyển đổi nhãn polygon thành chuẩn YOLO bbox
 │   │   ├── create_rod_clean_dataset.py   # Khử rò rỉ và trùng lặp xuyên split
@@ -248,7 +246,7 @@ Bốn mô hình kiến trúc YOLO tiên tiến nhất được kiểm thử trê
 4. **Đóng gói & Benchmark thực tế trên Raspberry Pi 4B:**
    - Gói triển khai standalone `artifacts/pi_phase_a.tar.gz` (38.4 MB) và `pi_deployment_package/`.
    - **Phase A (320×320 screening & main trên Pi 4B):** Đã hoàn tất 12 cấu hình screening (30 warmup, 300 runs × 3) và 6 cấu hình main (50 warmup, 1,000 runs × 3), lưu tại `1_model_development/reports/final_benchmark_summary.md`. Nổi bật: `YOLO26n NCNN FP32` (`p50 = 84.289 ms`, `Danger Recall = 80.342%`), `YOLO26n ONNX INT8` (`p50 = 100.174 ms`, `2.770 MB`, `Danger Recall = 79.260%`).
-   - **Phase B (KD vs Safety-Aware Training & Pi 4B Mục 15):** Chi tiết ablation `E0`–`E3`, xác nhận `C1` (YOLO12n) và bảng benchmark phần cứng 3 artifact cuối được tổng hợp trong [`1_model_development/README.md`](1_model_development/README.md). *(Kết quả `C1` và `pi_benchmark_comparison.json` hiện nằm trên nhánh `feat/kd-experiment`, commit `51f2fea`.)*
+   - **Phase B (KD vs Safety-Aware Training & Pi 4B Mục 15):** Toàn bộ ablation `E0`–`E3`, xác nhận `C1` (YOLO12n), `pi_benchmark_comparison.json` và bảng benchmark phần cứng 3 artifact cuối đều đã có trên `dev_v2` và được tổng hợp tại [`1_model_development/README.md`](1_model_development/README.md).
 
 ---
 
@@ -259,14 +257,7 @@ Bốn mô hình kiến trúc YOLO tiên tiến nhất được kiểm thử trê
 - `modules/vision_local/yolo_ncnn_runner.py` và `yolo_onnx_runner.py`: Chạy model NCNN/ONNX.
 - `modules/tracking/`, `modules/decision/` và `core/`: Bám vết, xếp hạng nguy cơ, policy điều hướng và fusion cảm biến.
 - `main.py` và `pipeline_runner.py`: Hai entry point/runtime được giữ lại từ các nhánh tích hợp.
-### 6.1. Runtime đã tích hợp trên `dev_v2`
-- `modules/vision_local/base_detector.py`: Chuẩn hóa giao diện bộ phát hiện vật thể.
-- `modules/vision_local/yolo_ncnn_runner.py` và `yolo_onnx_runner.py`: Chạy model NCNN/ONNX.
-- `modules/tracking/`, `modules/decision/` và `core/`: Bám vết, xếp hạng nguy cơ, policy điều hướng và fusion cảm biến.
-- `main.py` và `pipeline_runner.py`: Hai entry point/runtime được giữ lại từ các nhánh tích hợp.
 
-### 6.2. Các thành phần edge runtime được gộp từ `feat/edge_device`
-Nhánh `dev_v2` giữ lại các thành phần edge runtime:
 ### 6.2. Các thành phần edge runtime được gộp từ `feat/edge_device`
 Nhánh `dev_v2` giữ lại các thành phần edge runtime:
 - **`ByteTrackerWrapper`:** Bám vết đối tượng đa khung hình, duy trì Track ID ổn định kể cả khi vật cản bị che khuất tạm thời.
