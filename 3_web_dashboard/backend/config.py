@@ -194,6 +194,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "vlm_max_size": int(os.getenv("BLINDNAV_VLM_MAX_SIZE", "416")),
     "vlm_timeout_s": float(os.getenv("BLINDNAV_VLM_TIMEOUT_S", "12.0")),
     "vlm_keep_alive": os.getenv("OLLAMA_KEEP_ALIVE", "30m"),
+    "vlm_button_pin": int(os.getenv("BLINDNAV_VLM_BUTTON_PIN", "12")),
     "speaker_volume": 85,
     "tts_enabled": True,
     "tts_cooldown_s": 8.0,

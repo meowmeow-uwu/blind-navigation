@@ -107,6 +107,7 @@ class SettingsUpdateRequest(BaseModel):
     vlm_model: Optional[str] = None
     vlm_max_size: Optional[int] = Field(None, ge=384, le=448)
     vlm_timeout_s: Optional[float] = Field(None, ge=2.0, le=30.0)
+    vlm_button_pin: Optional[int] = Field(None, ge=2, le=27)
     language: Optional[str] = None
     speaker_volume: Optional[int] = Field(None, ge=0, le=100)
     target_stream_fps: Optional[int] = Field(None, ge=2, le=25)
@@ -270,6 +271,7 @@ async def hardware_status():
             if engine._mpu is not None
             else {"name": "IMU MPU-6050 (GY-521)", "status": "warning", "available": False, "simulated": True}
         ),
+        "vlm_button": engine.vlm_button.get_status(),
         "system": engine.sys_mon.get_metrics(),
         "warnings": engine.events.get_warnings(),
     }

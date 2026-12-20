@@ -332,4 +332,31 @@ def test_engine_vlm_toggle_and_offline_fallback(monkeypatch):
     assert eng.get_vlm_status()["last_fallback"] is True
 
 
+def test_gpio12_vlm_button_debounce_and_fallback():
+    from backend.hardware.vlm_button import GpioButtonManager
+
+    hits = []
+    btn = GpioButtonManager(pin=12, on_press=lambda: hits.append(1), debounce_ms=250)
+    assert btn.get_status()["pin_bcm"] == 12
+    assert btn.get_status()["physical_pin"] == 32
+
+    # Single noisy LOW sample must NOT trigger
+    assert btn.process_raw_level(True, now_mono=1.00) is False
+    # Second consecutive LOW sample confirms press -> triggers once
+    assert btn.process_raw_level(True, now_mono=1.02) is True
+    # Holding button LOW stays quiet
+    assert btn.process_raw_level(True, now_mono=1.05) is False
+    assert btn.process_raw_level(True, now_mono=1.40) is False
+    # Release then bounce inside 250ms debounce window -> ignored
+    assert btn.process_raw_level(False, now_mono=1.42) is False
+    assert btn.process_raw_level(True, now_mono=1.10) is False
+    assert btn.process_raw_level(True, now_mono=1.12) is False
+    # Clean second press after debounce -> triggers toggle #2
+    assert btn.process_raw_level(False, now_mono=1.50) is False
+    assert btn.process_raw_level(True, now_mono=1.60) is False
+    assert btn.process_raw_level(True, now_mono=1.62) is True
+    assert len(hits) == 2
+
+
+
 

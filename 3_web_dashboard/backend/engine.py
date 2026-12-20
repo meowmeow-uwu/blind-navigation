@@ -48,6 +48,7 @@ from .hardware.camera import CameraManager
 from .hardware.gps import GpsManager
 from .hardware.system_monitor import SystemMonitor
 from .hardware.ultrasonic import UltrasonicManager
+from .hardware.vlm_button import GpioButtonManager
 from .model_registry import ModelRegistry, ModelSpec
 from .tracker_manager import TrackerManager
 from .tts_cache import LazyNeuralTTSCache
@@ -747,6 +748,13 @@ class EdgePipelineEngine:
         self._vlm_last_latency_s: float = 0.0
         self._vlm_last_ts: float = 0.0
         self._vlm_last_fallback: bool = False
+        self.vlm_button = GpioButtonManager(
+            pin=int(cfg.get("vlm_button_pin", 12)),
+            on_press=lambda: self.trigger_vlm_describe("toggle"),
+            debounce_ms=250,
+            poll_rate_hz=40,
+            events=self.events,
+        )
         self._last_known_gps: Dict[str, Any] = {
             "lat": float(cfg["home_lat"]),
             "lon": float(cfg["home_lng"]),
@@ -775,6 +783,7 @@ class EdgePipelineEngine:
         self.ultrasonic.start()
         self.gps.start()
         self._start_mpu()
+        self.vlm_button.start()
 
         self._running = True
         self._tts_thread = threading.Thread(target=self._tts_worker, name="TtsWorker", daemon=True)
@@ -1041,6 +1050,8 @@ class EdgePipelineEngine:
                 "last_latency_s": self._vlm_last_latency_s,
                 "last_ts": self._vlm_last_ts,
                 "last_fallback": self._vlm_last_fallback,
+                "button_pin": self.vlm_button.pin,
+                "button_available": self.vlm_button.available,
             }
 
     def _build_vlm_offline_fallback(self) -> str:
@@ -1166,6 +1177,7 @@ class EdgePipelineEngine:
         self.gps.stop()
         if self._mpu is not None:
             self._mpu.stop()
+        self.vlm_button.stop()
         self.events.log("SYSTEM", "SYS", "Đã dừng BlindNav Edge Backend an toàn.")
 
     def _load_initial_model(self, cfg: Dict[str, Any]) -> None:
@@ -1360,8 +1372,9 @@ class EdgePipelineEngine:
         us = self.ultrasonic.reconnect()
         gps = self.gps.reconnect()
         self._start_mpu()
+        btn_st = self.vlm_button.reconnect()
         mpu_st = self._mpu.get_status() if self._mpu is not None else {"name": "IMU MPU-6050", "status": "warning", "available": False, "simulated": True, "message": "Không có driver"}
-        return {"camera": cam, "ultrasonic": us, "gps": gps, "mpu6050": mpu_st, "warnings": self.events.get_warnings()}
+        return {"camera": cam, "ultrasonic": us, "gps": gps, "mpu6050": mpu_st, "vlm_button": btn_st, "warnings": self.events.get_warnings()}
 
     def set_scenario(self, scenario: str, distance_m: Optional[float] = None) -> Dict[str, Any]:
         scn = (scenario or "normal").lower()
@@ -1694,6 +1707,8 @@ class EdgePipelineEngine:
                 port=updated.get("gps_port", "auto"),
                 baudrate=int(updated.get("gps_baudrate", 9600)),
             )
+        if "vlm_button_pin" in clean:
+            self.vlm_button.set_pin(int(clean["vlm_button_pin"]))
         if "tts_cooldown_s" in clean and self._track_state_mgr is not None:
             self._track_state_mgr.cooldown_seconds = max(2.5, float(clean["tts_cooldown_s"]))
         if self._fall_detector is not None and any(k.startswith("fall_") for k in clean):
@@ -2375,6 +2390,7 @@ class EdgePipelineEngine:
                 "ultrasonic": us_status,
                 "gps": gps_status,
                 "mpu6050": mpu_status,
+                "vlm_button": self.vlm_button.get_status(),
             },
             "system": sys_metrics,
             "warnings": warnings,
