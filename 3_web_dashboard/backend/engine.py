@@ -1935,51 +1935,10 @@ class EdgePipelineEngine:
                 any_emg = False
                 emg_reason = ""
 
-                if us_dist is not None and us_dist < emg_thresh:
-                    any_emg = True
-                    emg_reason = f"Vật cản siêu âm ở {us_dist:.2f} m"
-
-                # Determine which tracked object is closest in center cone (for ultrasonic assignment)
-                center_candidates = []
-                for trk in tracked_items:
-                    bbox = tuple(int(v) for v in trk.bbox)
-                    lane = _classify_lane(bbox, img_w)
-                    est_d = _estimate_distance_pinhole(bbox, img_w, img_h)
-                    if lane == "center":
-                        center_candidates.append((est_d, trk.track_id))
-                center_candidates.sort(key=lambda x: x[0])
-                us_target_tid = center_candidates[0][1] if (center_candidates and us_dist is not None) else None
-
-                # Invisible/glass obstacle check if ultrasonic sees close object but camera sees nothing in center
-                if us_dist is not None and us_dist < 1.8 and not center_candidates:
-                    obstacles.append({
-                        "track_id": -1,
-                        "class_name": "vật cản (siêu âm)",
-                        "confidence": 1.0,
-                        "bbox": [int(img_w * 0.30), int(img_h * 0.25), int(img_w * 0.70), int(img_h * 0.85)],
-                        "lane": "center",
-                        "distance_m": round(us_dist, 2),
-                        "risk_score": 0.94 if us_dist < emg_thresh else 0.74,
-                        "is_emergency": us_dist < emg_thresh,
-                        "source": "ultrasonic_only",
-                    })
-
-                for trk in tracked_items:
-                    bbox = tuple(int(v) for v in trk.bbox)
-                    lane = _classify_lane(bbox, img_w)
-                    est_d = _estimate_distance_pinhole(bbox, img_w, img_h)
-                    if trk.track_id == us_target_tid and us_dist is not None:
-                        dist = round(us_dist, 2)
-                        src = "fused_us+cam"
-                    else:
-                        dist = est_d
-                        src = "camera_only"
-                    risk = _compute_risk_score(
-                        dist, trk.class_name, bbox, img_w,
-                        class_danger_weights=spec.danger_weights if spec else None,
-                    )
-                    is_emg = (dist < emg_thresh and lane == "center")
-                    if is_emg:
+                if dmode == "ultrasonic_only":
+                    self._cam_emg_streak = 0
+                    eff_us = held_us_dist if raw_us_dist is None else float(raw_us_dist)
+                    if eff_us is not None and eff_us < emg_thresh:
                         any_emg = True
                         emg_reason = f"Vật cản siêu âm ở {eff_us:.2f} m"
 
@@ -2022,13 +1981,19 @@ class EdgePipelineEngine:
                             dist: Optional[float] = round(eff_us, 2)
                             src = "ultrasonic_only"
                             is_emg = (eff_us < emg_thresh)
-                            risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
+                            risk = _compute_risk_score(
+                                dist, trk.class_name, bbox, img_w,
+                                class_danger_weights=spec.danger_weights if spec else None,
+                            )
                         else:
                             dist = None
                             src = "no_distance"
                             is_emg = False
                             # Rank purely by class danger + center heading (never noisy camera distance!)
-                            risk = _compute_risk_score(2.2, trk.class_name, bbox, img_w)
+                            risk = _compute_risk_score(
+                                2.2, trk.class_name, bbox, img_w,
+                                class_danger_weights=spec.danger_weights if spec else None,
+                            )
                         obstacles.append({
                             "track_id": tid,
                             "class_name": str(trk.class_name),
@@ -2050,7 +2015,10 @@ class EdgePipelineEngine:
                         tid = int(trk.track_id)
                         lane = classify_track_lane(tid, bbox)
                         dist = smooth_cam_dist(tid, bbox, class_name=str(trk.class_name), track_hits=int(getattr(trk, "hits", 1)))
-                        risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
+                        risk = _compute_risk_score(
+                            dist, trk.class_name, bbox, img_w,
+                            class_danger_weights=spec.danger_weights if spec else None,
+                        )
                         is_emg = (dist < emg_thresh and lane == "center")
                         if is_emg and not frame_cam_emg:
                             frame_cam_emg = True
@@ -2144,7 +2112,10 @@ class EdgePipelineEngine:
                             if is_emg and not cam_emg_cand:
                                 cam_emg_cand = True
                                 cam_emg_msg = f"{_vi_label(trk.class_name)} {_lane_vi(lane)} (~{dist:.2f} m, dự phòng camera)"
-                        risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
+                        risk = _compute_risk_score(
+                            dist, trk.class_name, bbox, img_w,
+                            class_danger_weights=spec.danger_weights if spec else None,
+                        )
                         obstacles.append({
                             "track_id": tid,
                             "class_name": str(trk.class_name),

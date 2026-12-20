@@ -173,8 +173,12 @@ def _extract_dataset(archive_path: Path, destination: Path, class_names: List[st
     extraction_root = data_file.parent.resolve()
     declared_root = config.get("path")
     dataset_root = extraction_root
-    if isinstance(declared_root, str) and declared_root and not Path(declared_root).is_absolute():
-        dataset_root = (extraction_root / declared_root).resolve()
+    if isinstance(declared_root, str) and declared_root:
+        declared_path = Path(declared_root)
+        # ZIPs created on another OS can contain absolute paths that are not
+        # absolute according to the host OS (for example /home/... on Windows).
+        if not declared_path.is_absolute() and not PurePosixPath(declared_root).is_absolute():
+            dataset_root = (extraction_root / declared_path).resolve()
     try:
         dataset_root.relative_to(root)
     except ValueError as exc:

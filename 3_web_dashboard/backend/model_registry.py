@@ -17,13 +17,14 @@ from __future__ import annotations
 import json
 import logging
 import re
+import threading
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
 import yaml
 
-from .config import COCO_CLASSES, EDGE_DEVICE_DIR, FINETUNING_DATA_DIR, MODEL_DEV_DIR, ROD_CLASSES
+from .config import COCO_CLASSES, EDGE_DEVICE_DIR, FINETUNING_DATA_DIR, MODEL_DEV_DIR, ROD_CLASSES, WORKSPACE_ROOT
 
 logger = logging.getLogger("blindnav.models")
 

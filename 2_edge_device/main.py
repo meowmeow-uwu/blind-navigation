@@ -322,14 +322,10 @@ def main():
         poll_rate_hz=us_cfg.get("poll_rate_hz", 15),
         emergency_distance_m=us_cfg.get("emergency_distance_m", 1.0),
         allow_simulation=is_demo
-        emergency_distance_m=us_cfg.get("emergency_distance_m", 1.0),
-        allow_simulation=is_demo
     )
     # Callback khẩn cấp trực tiếp từ luồng siêu âm, không chờ AI
     sensor.set_emergency_callback(lambda d: audio.trigger_emergency(d))
     sensor.start()
-    if is_demo:
-        audio.set_distance_callback(sensor.set_simulated_distance)
     if is_demo:
         audio.set_distance_callback(sensor.set_simulated_distance)
 
@@ -446,46 +442,8 @@ def main():
                             if not ret or frame is None:
                                 camera_connected = False
                                 camera_error = "Camera chưa đọc được khung hình"
-            else:
-                if fresh_cap and fresh_cap.isOpened():
-                    ret, frame = fresh_cap.read()
-                    if ret and frame is not None:
-                        camera_connected = True
-                        camera_error = ""
-                        cam_read_failures = 0
-                    else:
-                        cam_read_failures += 1
-                        if (not fresh_cap.isOpened()) or cam_read_failures >= 2:
-                            print("[CAMERA] ❌ Mất tín hiệu / đơ camera vật lý, đang giải phóng để kết nối lại...")
-                            fresh_cap.release()
-                            fresh_cap = None
-                            cap = None
-                            camera_connected = False
-                            camera_error = "Camera chưa kết nối"
-                            last_cam_retry = time.time() - 1.5
-                        else:
-                            time.sleep(0.01)
-                            continue
-                else:
-                    camera_connected = False
-                    camera_error = "Camera chưa kết nối" if HAS_CV2 else "Thiếu thư viện OpenCV (cv2)"
-                    now_retry = time.time()
-                    if HAS_CV2 and (now_retry - last_cam_retry >= 2.5):
-                        last_cam_retry = now_retry
-                        cap, fresh_cap = open_physical_camera(args.source)
-                        if fresh_cap is not None:
-                            camera_connected = True
-                            camera_error = ""
-                            cam_read_failures = 0
-                            ret, frame = fresh_cap.read()
-                            if not ret or frame is None:
-                                camera_connected = False
-                                camera_error = "Camera chưa đọc được khung hình"
-
             # Đọc khoảng cách siêu âm mới nhất
             raw_d, _, _ = sensor.get_latest_reading()
-            us_connected = (raw_d is not None)
-            us_error = "" if us_connected else getattr(sensor, "_error_message", "") or "Chưa kết nối cảm biến siêu âm"
             us_connected = (raw_d is not None)
             us_error = "" if us_connected else getattr(sensor, "_error_message", "") or "Chưa kết nối cảm biến siêu âm"
 
@@ -674,15 +632,11 @@ def main():
                 elif key == ord('r'):
                     mode_btn.press(force=True)
                 elif is_demo and key == ord('1'):
-                elif is_demo and key == ord('1'):
                     sensor.set_simulated_distance(3.0, manual=True)
-                elif is_demo and key == ord('2'):
                 elif is_demo and key == ord('2'):
                     sensor.set_simulated_distance(2.0, manual=True)
                 elif is_demo and key == ord('3'):
-                elif is_demo and key == ord('3'):
                     sensor.set_simulated_distance(0.5, manual=True)
-                elif is_demo and key == ord('4'):
                 elif is_demo and key == ord('4'):
                     sensor.set_simulated_distance(0.7, manual=True)
             else:

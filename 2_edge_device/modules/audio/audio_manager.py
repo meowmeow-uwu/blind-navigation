@@ -1709,9 +1709,7 @@ class AudioManager:
                     print(f"[TTS] ⚠️ Lỗi mở loa: {e}")
                     self._current_proc = None
                 proc = self._current_proc
-                proc = self._current_proc
 
-            if proc:
             if proc:
                 try:
                     rc = proc.wait(timeout=6.0)
