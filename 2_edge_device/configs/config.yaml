@@ -102,8 +102,6 @@ audio:
   tts_engine: "auto"
   tts_voice: "vi-VN-HoaiMyNeural"
   tts_gender: "female"
-  espeak_voice: "vi+f3"
-  espeak_pitch: 55
   tts_target_rms: 0.34
   ptt_target_rms: 0.62
   piper_model: ""

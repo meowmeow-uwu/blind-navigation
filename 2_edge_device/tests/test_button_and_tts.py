@@ -126,18 +126,33 @@ def test_press_mode_and_distance_phrases():
 		assert aud.announce_guidance(10,"chair","right",1.5) is False
 	finally:
 		aud.stop()
-def test_tts_falls_back_to_espeak_on_primary_fail():
-	import io,wave
+def test_no_espeak_and_edge_retries():
 	aud=AudioManager(port=0,enable_local_audio=False)
 	try:
-		bio=io.BytesIO()
-		with wave.open(bio,"wb") as wf:
-			wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(22050)
-			wf.writeframes((np.sin(np.linspace(0,20,4410))*8000).astype(np.int16).tobytes())
-		fake_wav=bio.getvalue()
+		aud.apply_audio_config({"tts_engine":"espeak"})
+		assert aud._active_engine!="espeak"
 		aud._active_engine="edge"
-		aud._synthesize_espeak_raw=lambda _t:fake_wav
-		out=aud._synthesize_wav("Bắt đầu nhận diện thử nghiệm")
-		assert out is not None and out[:4]==b"RIFF"
+		aud._run_edge_tts_to_mp3=lambda _t,_p,timeout_s=15.0:False
+		assert aud._synthesize_wav("cau_test_khong_espeak_999") is None
+		Calls=[]
+		class FakeComm:
+			def __init__(self,text,voice):
+				self.text=text
+				self.voice=voice
+			async def save(self,path):
+				Calls.append((self.text,self.voice))
+				if(len(Calls)==1): raise RuntimeError("temp timeout")
+				with open(path,"wb") as f:
+					f.write(b"ID3fake")
+		class FakeEdge:
+			Communicate=FakeComm
+		import tempfile,os
+		aud._edge_mod=FakeEdge
+		aud._run_edge_tts_to_mp3=AudioManager._run_edge_tts_to_mp3.__get__(aud,AudioManager)
+		mp3=os.path.join(tempfile.gettempdir(),"pbl6_edge_retry_test.mp3")
+		assert aud._run_edge_tts_to_mp3("xin chào",mp3,timeout_s=5.0) is True
+		assert len(Calls)==2
+		assert Calls[0][1]=="vi-VN-HoaiMyNeural"
+		if(os.path.exists(mp3)): os.remove(mp3)
 	finally:
 		aud.stop()

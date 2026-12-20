@@ -257,7 +257,7 @@ def main():
         on_press=_on_press_scan,
     )
     mode_btn.start()
-    print(f"[TTS] Engine: {audio._active_engine} | Voice: {audio.tts_voice if audio._active_engine=='edge' else audio._resolved_espeak_voice} | Gender: {audio.tts_gender} | Volume: {audio.speaker_volume}%")
+    print(f"[TTS] Engine: {audio._active_engine} | Voice: {audio.tts_voice} | Gender: {audio.tts_gender} | Volume: {audio.speaker_volume}% | Cache: {audio._cache_wav_path('').rsplit(os.sep, 1)[0]}")
     dash_cfg = config.get("dashboard", {}) if isinstance(config.get("dashboard"), dict) else {}
     dash_url = args.dashboard_url or dash_cfg.get("url", "https://pbl6-web-app.onrender.com")
     dev_id = args.device_id or dash_cfg.get("device_id", config.get("system", {}).get("device_name", "BlindNav-Pi4-01"))
