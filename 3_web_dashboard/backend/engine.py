@@ -13,7 +13,6 @@ import base64
 import logging
 import math
 import os
-import queue
 import shutil
 import struct
 import subprocess
@@ -610,8 +609,8 @@ class EdgePipelineEngine:
         self._spoken_phrases: Dict[Tuple[str, str], Tuple[float, float]] = {}  # (label_vi, lane_vi) -> (ts, dist_m)
         self._last_phrase_time: Dict[str, float] = {}                          # phrase -> ts
         self._track_lane_mem: Dict[int, str] = {}                              # track_id -> prev_lane for hysteresis
-        self._tts_queue: queue.Queue = queue.Queue(maxsize=3)
         self._tts_thread: Optional[threading.Thread] = None
+        self._tts_job_lock = threading.Lock()
         self._tts_proc: Optional[subprocess.Popen] = None
         self._tts_proc_lock = threading.Lock()
         self._speaker_bin: Optional[str] = shutil.which("espeak-ng") or shutil.which("espeak")
@@ -786,8 +785,6 @@ class EdgePipelineEngine:
         self.vlm_button.start()
 
         self._running = True
-        self._tts_thread = threading.Thread(target=self._tts_worker, name="TtsWorker", daemon=True)
-        self._tts_thread.start()
         self._thread = threading.Thread(target=self._loop, name="InferenceEngine", daemon=True)
         self._thread.start()
         self.events.log("SYSTEM", "INFO", "Pipeline AI & phần cứng đã sẵn sàng.")
@@ -1170,6 +1167,7 @@ class EdgePipelineEngine:
         self._running = False
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.5)
+        self._preempt_speech()
         if self._tts_thread and self._tts_thread.is_alive():
             self._tts_thread.join(timeout=0.8)
         self.camera.stop()
@@ -1430,35 +1428,28 @@ class EdgePipelineEngine:
             return resolve_audio_cache_path(text)
         return None
 
-    def _tts_worker(self) -> None:
+    def _tts_worker(self, text: str, lang: str, is_priority: bool, is_auto: bool, started_at: float) -> None:
         """
-        Single-worker queue (native Vietnamese < 10 ms first):
+        Speak one accepted request immediately in a background thread (no speech queue):
         1. Pre-generated natural WAV cache (`audio_cache/vi/*.wav`, HoaiMyNeural)
         2. Lazy MD5 neural cache (Piper offline / edge-tts HoaiMyNeural w/ 2.5s timeout + circuit breaker)
         3. Emergency fallback to `urgent_stop.wav` if a P0 phrase misses cache offline (avoids robotic voice)
         4. Last resort: `espeak-ng -v vi+f3`
         """
-        while self._running:
-            try:
-                text, lang, is_priority, queued_at, is_auto = self._tts_queue.get(timeout=0.25)
-            except queue.Empty:
-                continue
+        try:
             if self._emergency and not is_priority:
-                continue
+                return
             # Google TTS may take a while over the network. Old automatic guidance
             # is unsafe to play after the obstacle/event that caused it has passed.
-            if is_auto and time.monotonic() - queued_at > 3.0:
-                continue
+            if is_auto and time.monotonic() - started_at > 3.0:
+                return
 
             wav_path = self._resolve_cache_wav(text)
             lazy_backend = "none"
             if wav_path is None and self._aplay_bin:
-                # Instant lazy cache lookup first
                 wav_path, lazy_backend = self._lazy_tts.lookup_cached(text)
                 if wav_path is None:
-                    # Skip slow online synthesis for non-priority if another urgent message is already queued
-                    if is_priority or self._tts_queue.empty():
-                        wav_path, lazy_backend = self._lazy_tts.get_or_synthesize(text)
+                    wav_path, lazy_backend = self._lazy_tts.get_or_synthesize(text)
                 if wav_path is None and is_priority and ("dừng lại" in text.lower() or "cẩn thận" in text.lower()):
                     wav_path = self._resolve_cache_wav("Dừng lại!")
                     lazy_backend = "wav_cache_fallback"
@@ -1467,8 +1458,8 @@ class EdgePipelineEngine:
                 try:
                     # Synthesis itself may have blocked on the network. Check again
                     # immediately before starting playback so stale cues are dropped.
-                    if is_auto and time.monotonic() - queued_at > 3.0:
-                        continue
+                    if is_auto and time.monotonic() - started_at > 3.0:
+                        return
                     if wav_path is not None and self._aplay_bin:
                         cmd = [self._aplay_bin, "-q", str(wav_path)] if self._aplay_bin.endswith("aplay") else [self._aplay_bin, str(wav_path)]
                         self._tts_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1482,7 +1473,7 @@ class EdgePipelineEngine:
                             cfg_pitch = str(max(0, min(99, int(self.config_store.get("tts_pitch", 55)))))
                             voice_arg = cfg_voice if (lang.lower().startswith("vi")) else lang
                             self._tts_proc = subprocess.Popen(
-                                [self._speaker_bin, "-v", voice_arg, "-a", "200", "-s", "165", "-p", cfg_pitch, text],
+                                [self._speaker_bin, "-v", voice_arg, "-a", "200", "-s", "180", "-p", cfg_pitch, text],
                                 stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL,
                             )
@@ -1499,6 +1490,8 @@ class EdgePipelineEngine:
                 with self._tts_proc_lock:
                     if self._tts_proc is proc:
                         self._tts_proc = None
+        finally:
+            self._tts_job_lock.release()
 
     def _allow_semantic_speech(self, label_vi: str, lane_vi: str, phrase: str, curr_dist: float, *, force_emergency: bool = False) -> bool:
         """
@@ -1561,27 +1554,19 @@ class EdgePipelineEngine:
         )
         spoken = False
         if has_wav or has_lazy_neural or self._speaker_bin:
-            if auto:
-                # Automatic guidance describes the current scene. Replace pending
-                # cues and stop an older utterance so speech cannot lag behind vision.
-                self._preempt_speech()
-                while not self._tts_queue.empty():
-                    try:
-                        self._tts_queue.get_nowait()
-                    except queue.Empty:
-                        break
-            elif is_prio:
-                self._preempt_speech()
-                while not self._tts_queue.empty():
-                    try:
-                        self._tts_queue.get_nowait()
-                    except queue.Empty:
-                        break
-            try:
-                self._tts_queue.put_nowait((clean, lang, is_prio, time.monotonic(), auto))
-                spoken = True
-            except queue.Full:
-                pass
+            # Route automatic alerts to the hardware even when busy, so the
+            # dashboard does not replay a dropped cue later through browser TTS.
+            spoken = True
+            # No pending speech queue: if a sentence is already being spoken, drop
+            # this event instead of reading it late and out of sync with the camera.
+            if self._tts_job_lock.acquire(blocking=False):
+                self._tts_thread = threading.Thread(
+                    target=self._tts_worker,
+                    args=(clean, lang, is_prio, auto, time.monotonic()),
+                    name="TtsImmediate",
+                    daemon=True,
+                )
+                self._tts_thread.start()
         self._last_tts_hw_played = spoken
 
         if not auto:
@@ -1619,7 +1604,6 @@ class EdgePipelineEngine:
             interval = _soft_beep_interval(d)
             self._audio_mode = "emergency"
             self._beep_interval_s = interval
-            self._preempt_speech()
             if self._motion_gate.should_beep(True, d) and (now - self._last_beep_ts >= interval):
                 self._last_beep_ts = now
                 self._play_local_beep()

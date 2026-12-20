@@ -107,7 +107,7 @@ function speakBrowser(text, priority = "normal") {
 		}
 		const utt = new SpeechSynthesisUtterance(text);
 		utt.lang = viVoice.lang || "vi-VN";
-		utt.rate = priority === "emergency" ? 1.08 : 1.00;
+		utt.rate = priority === "emergency" ? 1.16 : 1.10;
 		utt.pitch = 1.0;
 		utt.volume = 1.0;
 		utt.voice = viVoice;

@@ -32,8 +32,8 @@ from typing import Optional, Tuple
 
 logger = logging.getLogger("blindnav.tts_cache")
 
-LOUDNORM_FILTER = "loudnorm=I=-9:TP=-1:LRA=7"
-LOUDNESS_CACHE_VERSION = "lufs-9"
+LOUDNORM_FILTER = "atempo=1.12,loudnorm=I=-9:TP=-1:LRA=7"
+LOUDNESS_CACHE_VERSION = "lufs-9-atempo-1.12"
 
 
 def _find_piper_model(cache_root: Path, explicit_path: str = "") -> Optional[Path]:
