@@ -104,7 +104,8 @@ audio:
   tts_gender: "female"
   espeak_voice: "vi+f3"
   espeak_pitch: 55
-  tts_target_rms: 0.38
+  tts_target_rms: 0.34
+  ptt_target_rms: 0.62
   piper_model: ""
   emergency_cooldown_s: 0.6          # Giãn cách giữa 2 lần cảnh báo khẩn cấp
   tts_cooldown_s: 2.0                # Giãn cách giữa 2 câu đọc thông tin

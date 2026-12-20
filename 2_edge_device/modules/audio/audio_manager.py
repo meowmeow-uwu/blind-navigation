@@ -60,7 +60,7 @@ def _create_local_beep_wav():
                     env = i / fade_n
                 elif i >= n_samples - fade_n:
                     env = (n_samples - 1 - i) / fade_n
-                val = int(11500.0 * env * math.sin(2.0 * math.pi * 1400.0 * (i / sample_rate)))
+                val = int(9200.0 * env * math.sin(2.0 * math.pi * 1400.0 * (i / sample_rate)))
                 f.writeframes(struct.pack("<h", val))
     except Exception:
         pass
@@ -111,7 +111,28 @@ LABEL_SHORT_VI = {
 TTS_CACHE_DIR = os.path.join(tempfile.gettempdir(), "pbl6_tts_cache")
 
 
-def normalize_pcm16(raw_pcm: bytes, target_rms: float = 0.38, volume_pct: int = 100) -> bytes:
+def boost_ptt_pcm16(raw_pcm: bytes, prev_gain: float = 4.0, target_rms: float = 0.62) -> tuple[bytes, float]:
+    """Khuếch đại mạnh giọng nói micro PTT (to nhất hệ thống, hơn cả TTS và bíp) kèm giới hạn mềm."""
+    if not raw_pcm or len(raw_pcm) < 2:
+        return raw_pcm, prev_gain
+    arr = np.frombuffer(raw_pcm, dtype=np.int16).astype(np.float32) / 32768.0
+    if arr.size == 0:
+        return raw_pcm, prev_gain
+    rms = float(np.sqrt(np.mean(arr ** 2)))
+    if rms < 0.003:
+        return raw_pcm, prev_gain
+    active = arr[np.abs(arr) > 0.004]
+    a_rms = float(np.sqrt(np.mean((active if active.size > 0 else arr) ** 2)))
+    desired = min(22.0, max(1.0, float(target_rms) / max(1e-4, a_rms)))
+    gain = (0.55 * prev_gain + 0.45 * desired) if desired < prev_gain else (0.70 * prev_gain + 0.30 * desired)
+    gain = max(1.0, min(22.0, gain))
+    boosted = arr * gain
+    boosted = np.tanh(boosted * 1.45) / float(np.tanh(1.45)) * 0.98
+    out = (np.clip(boosted, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
+    return out, gain
+
+
+def normalize_pcm16(raw_pcm: bytes, target_rms: float = 0.34, volume_pct: int = 100) -> bytes:
     """Chuẩn hóa độ lớn RMS đồng đều, giới hạn mềm để giọng rõ và không rè."""
     if not raw_pcm or len(raw_pcm) < 2:
         return raw_pcm
@@ -130,7 +151,7 @@ def normalize_pcm16(raw_pcm: bytes, target_rms: float = 0.38, volume_pct: int = 
     return (np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
 
 
-def normalize_wav_bytes(wav_bytes: bytes, target_rms: float = 0.38, volume_pct: int = 100) -> bytes:
+def normalize_wav_bytes(wav_bytes: bytes, target_rms: float = 0.34, volume_pct: int = 100) -> bytes:
     """Chuẩn hóa biên độ RMS cho dữ liệu WAV PCM16."""
     try:
         with wave.open(io.BytesIO(wav_bytes), "rb") as rf:
@@ -450,7 +471,9 @@ class AudioManager:
         self.tts_gender = "female"
         self.espeak_voice = "vi+f3"
         self.espeak_pitch = 55
-        self.tts_target_rms = 0.38
+        self.tts_target_rms = 0.34
+        self.ptt_target_rms = 0.62
+        self._ptt_gain = 6.0
         self.piper_model = ""
         self._active_engine = "none"
         self._resolved_espeak_voice = "vi"
@@ -836,6 +859,7 @@ class AudioManager:
     def start_ptt(self):
         """Mở luồng phát âm thanh trực tiếp (PCM16 16kHz) khi người thân nhấn giữ micro."""
         self._ptt_active = True
+        self._ptt_gain = 6.0
         self._preempt_speech()
         if not self.enable_local_audio or not shutil.which("aplay"):
             return
@@ -853,7 +877,7 @@ class AudioManager:
                 self._ptt_proc = None
 
     def feed_ptt_pcm(self, raw_pcm: bytes):
-        """Đưa các gói PCM16 từ Web Dashboard ra loa Raspberry Pi."""
+        """Khuếch đại mạnh và phát các gói PCM16 từ Web/Android ra loa Raspberry Pi."""
         if not self.enable_local_audio or not raw_pcm:
             return
         with self._ptt_lock:
@@ -864,7 +888,10 @@ class AudioManager:
                 proc = self._ptt_proc
         if proc is not None and proc.stdin is not None:
             try:
-                proc.stdin.write(raw_pcm)
+                loud_pcm, self._ptt_gain = boost_ptt_pcm16(
+                    raw_pcm, prev_gain=self._ptt_gain, target_rms=self.ptt_target_rms
+                )
+                proc.stdin.write(loud_pcm)
                 proc.stdin.flush()
             except Exception:
                 self.stop_ptt()
@@ -978,6 +1005,11 @@ class AudioManager:
         if "tts_target_rms" in audio_cfg:
             try:
                 self.tts_target_rms = max(0.10, min(0.55, float(audio_cfg["tts_target_rms"])))
+            except Exception:
+                pass
+        if "ptt_target_rms" in audio_cfg:
+            try:
+                self.ptt_target_rms = max(0.30, min(0.85, float(audio_cfg["ptt_target_rms"])))
             except Exception:
                 pass
         if "piper_model" in audio_cfg:
