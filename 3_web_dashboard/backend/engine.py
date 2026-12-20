@@ -734,7 +734,6 @@ class EdgePipelineEngine:
         self._last_countdown_spoken_s: int = -1
         # GPS Geofence alert state (hysteresis + anti-spam repeat cooldown)
         self._geofence_breached: bool = False
-        self._last_geofence_tts_ts: float = 0.0
         self._last_geofence_alert_ts: float = 0.0
         # On-demand VLM Scene Description (Ollama qwen2.5vl:3b — OFF until toggled by user)
         self._vlm_lock = threading.RLock()
@@ -935,11 +934,10 @@ class EdgePipelineEngine:
 
     def _check_geofence_alert(self, g_now: Dict[str, Any], *, now_ts: Optional[float] = None) -> Optional[str]:
         """
-        Kiểm tra người dùng đi khỏi / quay lại vùng an toàn GPS:
+        Kiểm tra người dùng đi khỏi / quay lại vùng an toàn GPS và ghi cảnh báo dashboard:
         - Chỉ cảnh báo khi có GPS fix thật hoặc đang mô phỏng kịch bản geofence.
         - Có hysteresis 5m chống nhảy liên tục quanh biên ranh giới.
-        - Nói cảnh báo ngay khi vượt biên, nhắc lại mỗi geofence_repeat_s (mặc định 30s),
-          và báo yên tâm khi quay lại vùng an toàn.
+        - Ghi cảnh báo ngay khi vượt biên, nhắc lại mỗi geofence_repeat_s (mặc định 30s).
         """
         has_valid_pos = bool(g_now.get("has_fix") or g_now.get("simulated"))
         if not has_valid_pos:
@@ -953,14 +951,10 @@ class EdgePipelineEngine:
         t = time.time() if now_ts is None else float(now_ts)
         repeat_s = max(10.0, float(self.config_store.get("geofence_repeat_s", 30.0)))
         hysteresis_m = 5.0
-        fall_state_now = self._fall_detector.state if self._fall_detector is not None else "NORMAL"
-        in_fall_sos = fall_state_now in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED)
-        tts_on = bool(self.config_store.get("tts_enabled", True))
 
         if dist_f > rad_f:
             if not self._geofence_breached:
                 self._geofence_breached = True
-                self._last_geofence_tts_ts = t
                 self._last_geofence_alert_ts = t
                 msg = "Cảnh báo! Bạn đã rời khỏi vùng an toàn."
                 with self._state_lock:
@@ -981,24 +975,16 @@ class EdgePipelineEngine:
                     })
                     self._unacked_alerts += 1
                 self.events.log("GPS", "WARN", f"Vượt vùng an toàn: {dist_f:.0f} m / {rad_f:.0f} m", code="GEOFENCE_BREACH")
-                if tts_on and not in_fall_sos:
-                    self.speak_tts(msg, priority="emergency", auto=True)
                 return msg
-            if (t - self._last_geofence_tts_ts) >= repeat_s:
-                self._last_geofence_tts_ts = t
+            if (t - self._last_geofence_alert_ts) >= repeat_s:
+                self._last_geofence_alert_ts = t
                 msg = "Cảnh báo! Bạn vẫn đang ngoài vùng an toàn."
-                if (t - self._last_geofence_alert_ts) >= repeat_s:
-                    self._last_geofence_alert_ts = t
-                    self.events.log("GPS", "WARN", f"Vẫn ngoài vùng an toàn: {dist_f:.0f} m / {rad_f:.0f} m", code="GEOFENCE_BREACH")
-                if tts_on and not in_fall_sos:
-                    self.speak_tts(msg, priority="emergency", auto=True)
+                self.events.log("GPS", "WARN", f"Vẫn ngoài vùng an toàn: {dist_f:.0f} m / {rad_f:.0f} m", code="GEOFENCE_BREACH")
                 return msg
         elif self._geofence_breached and dist_f <= max(0.0, rad_f - hysteresis_m):
             self._geofence_breached = False
             msg = "Bạn đã quay lại vùng an toàn."
             self.events.log("GPS", "INFO", f"Đã quay lại vùng an toàn ({dist_f:.0f} m / {rad_f:.0f} m)", code="GEOFENCE_RECOVER")
-            if tts_on and not in_fall_sos:
-                self.speak_tts(msg, priority="priority", auto=True)
             return msg
         return None
 
@@ -2150,7 +2136,7 @@ class EdgePipelineEngine:
                     self._emergency_reason = emg_reason
                 self.events.clear_warning("engine.loop")
 
-                # Update cached last known GPS fix for indoor SOS fallback & check geofence voice alert
+                # Update cached last known GPS fix for indoor SOS fallback and geofence alerts
                 g_now = self.gps.get_data()
                 if g_now.get("has_fix"):
                     self._last_known_gps = {"lat": float(g_now["lat"]), "lon": float(g_now["lng"]), "fix": True}

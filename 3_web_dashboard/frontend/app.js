@@ -842,13 +842,6 @@ async function fetchAlerts() {
 	} catch (_) {}
 }
 
-const ROD_CLASS_NAMES = [
-	"Bike", "Building", "Car", "Person", "Stairs", "Traffic sign", "Electrical Pole", "Road",
-	"Motorcycle", "Dustbin", "Dog", "Manhole", "Tree", "Guard rail", "Pedestrian crosswalk",
-	"Truck", "Bus", "Bench", "Traffic Cone", "Fire hydrant", "Teraffic Barrel", "Plant Pot",
-	"Electrical Box", "Chair", "Bicycle Rack",
-];
-
 async function loadTrainingModels() {
 	const select = el("train_model");
 	try {
@@ -876,7 +869,7 @@ function renderTrainingJob(job) {
 	St.trainingJobId = job.id;
 	const labels = {
 		queued: "Đang chờ",
-		extracting: "Kiểm tra dataset",
+		extracting: "Tự gán nhãn ảnh",
 		training: "Đang huấn luyện",
 		completed: "Hoàn tất",
 		failed: "Thất bại",
@@ -929,17 +922,14 @@ async function pollTrainingJob() {
 }
 
 async function startTraining() {
-	const file = el("train_dataset").files[0];
-	const classNames = el("train_classes").value.trim();
-	if (!file) return toast("Hãy chọn dataset ZIP trước.", "wrn");
-	if (!classNames) return toast("Hãy nhập danh sách class theo thứ tự ID.", "wrn");
+	const files = Array.from(el("train_images").files || []);
+	if (!files.length) return toast("Hãy chọn ít nhất một ảnh.", "wrn");
 	const button = el("b_start_training");
 	button.disabled = true;
-	button.textContent = "Đang tải dataset...";
+	button.textContent = "Đang tải ảnh...";
 	const form = new FormData();
-	form.append("dataset", file);
+	files.forEach((file) => form.append("images", file, file.name));
 	form.append("model_id", el("train_model").value);
-	form.append("class_names", classNames);
 	form.append("epochs", el("train_epochs").value);
 	form.append("imgsz", el("train_imgsz").value);
 	try {
@@ -950,7 +940,7 @@ async function startTraining() {
 		}
 		St.trainingJobId = data.job.id;
 		renderTrainingJob(data.job);
-		toast("Đã nhận dataset. Fine-tuning chạy nền.", "ok");
+		toast(`Đã nhận ${files.length} ảnh. Fine-tuning chạy nền.`, "ok");
 		if (St.trainingPollTimer) clearInterval(St.trainingPollTimer);
 		St.trainingPollTimer = setInterval(pollTrainingJob, 2000);
 	} catch (err) {
@@ -1077,8 +1067,15 @@ function init() {
 	});
 
 	// Fine-tuning controls must be wired during startup, not after saving AI thresholds.
-	el("b_rod_classes").addEventListener("click", () => {
-		el("train_classes").value = ROD_CLASS_NAMES.join("\n");
+	el("train_images").addEventListener("change", (event) => {
+		const files = Array.from(event.target.files || []);
+		if (!files.length) {
+			el("train_image_summary").textContent = "Có thể chọn tối đa 200 ảnh JPG, PNG, BMP hoặc WebP. Nhãn được tạo tự động từ model đã chọn.";
+			return;
+		}
+		const preview = files.slice(0, 4).map((file) => file.name).join(", ");
+		const suffix = files.length > 4 ? ` và ${files.length - 4} ảnh khác` : "";
+		el("train_image_summary").textContent = `Đã chọn ${files.length} ảnh: ${preview}${suffix}`;
 	});
 	el("b_start_training").addEventListener("click", startTraining);
 

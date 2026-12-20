@@ -10,9 +10,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 import time
 import uuid
-import zipfile
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
@@ -28,7 +28,7 @@ from .config import FRONTEND_DIR, MODEL_DEV_DIR
 from .engine import EdgePipelineEngine
 from .exceptions import EdgeAppError
 from .model_registry import check_runtime_available
-from .training import MAX_UPLOAD_BYTES, TrainingManager, parse_class_names
+from .training import MAX_UPLOAD_BYTES, MAX_UPLOAD_IMAGES, SUPPORTED_IMAGE_SUFFIXES, TrainingManager
 
 logging.basicConfig(
     level=logging.INFO,
@@ -260,9 +260,8 @@ async def training_models():
 
 @app.post("/api/training/jobs", status_code=202)
 async def create_training_job(
-    dataset: UploadFile = File(...),
+    images: List[UploadFile] = File(...),
     model_id: str = Form(..., min_length=1),
-    class_names: str = Form(..., min_length=1),
     epochs: int = Form(50, ge=1, le=300),
     imgsz: int = Form(320),
 ):
@@ -273,10 +272,10 @@ async def create_training_job(
         )
     if imgsz not in {320, 640}:
         raise HTTPException(status_code=422, detail="imgsz chỉ hỗ trợ 320 hoặc 640.")
-    try:
-        names = parse_class_names(class_names)
-    except ValueError as exc:
-        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    if not images:
+        raise HTTPException(status_code=422, detail="Tải lên ít nhất một ảnh.")
+    if len(images) > MAX_UPLOAD_IMAGES:
+        raise HTTPException(status_code=413, detail=f"Mỗi lần tải tối đa {MAX_UPLOAD_IMAGES} ảnh.")
 
     await asyncio.to_thread(engine.registry.refresh)
     spec = engine.registry.get(model_id)
@@ -284,29 +283,39 @@ async def create_training_job(
         raise HTTPException(status_code=400, detail="Chọn một model PyTorch (.pt) để fine-tuning.")
     if not spec.available or not Path(spec.path).is_file():
         raise HTTPException(status_code=503, detail=f"Model {spec.name} không sẵn sàng trên máy chủ.")
+    if not spec.classes:
+        raise HTTPException(status_code=503, detail=f"Model {spec.name} thiếu thông tin class để tự gán nhãn.")
 
-    upload_dir = MODEL_DEV_DIR / "datasets" / "dashboard_uploads" / "incoming"
+    upload_dir = MODEL_DEV_DIR / "datasets" / "dashboard_uploads" / "incoming" / uuid.uuid4().hex
     upload_dir.mkdir(parents=True, exist_ok=True)
-    archive_path = upload_dir / f"{uuid.uuid4().hex}.zip"
-    size = 0
+    image_paths: List[Path] = []
+    total_size = 0
     submitted = False
     try:
-        with archive_path.open("wb") as target:
-            while chunk := await dataset.read(1024 * 1024):
-                size += len(chunk)
-                if size > MAX_UPLOAD_BYTES:
-                    raise HTTPException(status_code=413, detail="Dataset ZIP vượt quá giới hạn 2 GiB.")
-                target.write(chunk)
-        if size == 0 or not zipfile.is_zipfile(archive_path):
-            raise HTTPException(status_code=400, detail="Tệp tải lên phải là dataset ZIP hợp lệ.")
+        for index, image in enumerate(images):
+            suffix = Path(image.filename or "").suffix.lower()
+            if suffix not in SUPPORTED_IMAGE_SUFFIXES:
+                raise HTTPException(status_code=415, detail="Chỉ nhận ảnh JPG, PNG, BMP hoặc WebP.")
+            image_path = upload_dir / f"image_{index:04d}{suffix}"
+            image_size = 0
+            with image_path.open("wb") as target:
+                while chunk := await image.read(1024 * 1024):
+                    image_size += len(chunk)
+                    total_size += len(chunk)
+                    if total_size > MAX_UPLOAD_BYTES:
+                        raise HTTPException(status_code=413, detail="Tổng dung lượng ảnh vượt quá 2 GiB.")
+                    target.write(chunk)
+            if image_size == 0:
+                raise HTTPException(status_code=400, detail=f"Ảnh {image.filename or index + 1} bị rỗng.")
+            image_paths.append(image_path)
         try:
             job = training_manager.start(
-                archive_path=archive_path,
+                image_paths=image_paths,
                 model_id=spec.id,
                 model_path=Path(spec.path),
                 model_name=spec.name,
                 model_family=spec.family,
-                class_names=names,
+                class_names=list(spec.classes),
                 epochs=epochs,
                 imgsz=imgsz,
             )
@@ -315,12 +324,10 @@ async def create_training_job(
         submitted = True
         return {"ok": True, "job": job}
     finally:
-        await dataset.close()
+        for image in images:
+            await image.close()
         if not submitted:
-            try:
-                archive_path.unlink(missing_ok=True)
-            except OSError:
-                logger.warning("Could not remove rejected dataset upload %s", archive_path, exc_info=True)
+            shutil.rmtree(upload_dir, ignore_errors=True)
 
 
 @app.get("/api/training/jobs")

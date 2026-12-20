@@ -305,21 +305,18 @@
 				<div class="cfg_top">
 					<div>
 						<h2 class="h2">Fine-tuning YOLO từ Dashboard</h2>
-						<p class="mut">Tải dataset YOLO dạng ZIP lên, nhập tên class theo đúng thứ tự class ID trong annotation, chọn checkpoint PyTorch rồi bắt đầu.</p>
+						<p class="mut">Chọn một hoặc nhiều ảnh. Checkpoint đã chọn sẽ tự tạo nhãn vật thể rồi fine-tune trên các ảnh đó.</p>
 					</div>
 				</div>
 				<div class="grd_2">
 					<div class="crd">
 						<div class="c_tt mb">Cấu hình huấn luyện</div>
 						<div class="train-form">
-							<label class="fld">Dataset ZIP
-								<input id="train_dataset" type="file" accept=".zip,application/zip" required>
+							<label class="fld">Ảnh huấn luyện
+								<input id="train_images" type="file" accept="image/jpeg,image/png,image/webp,image/bmp" multiple required>
 							</label>
-							<div class="mut">ZIP cần có đúng một <code>data.yaml</code> (hoặc <code>data.yml</code>) khai báo <code>train</code> và <code>val</code>; ảnh và nhãn theo cấu trúc YOLO Detection.</div>
-							<label class="fld">Tên class (mỗi dòng hoặc phân cách bằng dấu phẩy; theo thứ tự ID)
-								<textarea id="train_classes" rows="6" placeholder="person&#10;car&#10;stairs"></textarea>
-							</label>
-							<button class="btn xs" id="b_rod_classes" type="button">Điền class ROD-25</button>
+							<div class="mut" id="train_image_summary">Có thể chọn tối đa 200 ảnh JPG, PNG, BMP hoặc WebP. Nhãn được tạo tự động từ model đã chọn.</div>
+							<div class="mut">Nhãn tự động có thể sai hoặc bỏ sót vật thể. Chọn ảnh có vật thể mà checkpoint nhận diện được; cách này không thêm class mới.</div>
 							<label class="fld">Checkpoint PyTorch (.pt)
 								<select id="train_model"><option value="">Đang tải model...</option></select>
 							</label>
