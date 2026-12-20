@@ -154,5 +154,32 @@ def test_no_espeak_and_edge_retries():
 		assert len(Calls)==2
 		assert Calls[0][1]=="vi-VN-HoaiMyNeural"
 		if(os.path.exists(mp3)): os.remove(mp3)
+		import subprocess,io,wave
+		from unittest.mock import patch
+		Ffmpeg_cmds=[]
+		def fake_edge(_t,p,timeout_s=15.0):
+			with open(p,"wb") as f:
+				f.write(b"ID3fake")
+			return True
+		def fake_run(cmd,**_kw):
+			Ffmpeg_cmds.append(list(cmd))
+			bio=io.BytesIO()
+			with wave.open(bio,"wb") as wf:
+				wf.setnchannels(1); wf.setsampwidth(2); wf.setframerate(22050)
+				wf.writeframes((np.sin(np.linspace(0,20,4410))*8000).astype(np.int16).tobytes())
+			with open(cmd[-1],"wb") as f:
+				f.write(bio.getvalue())
+			return subprocess.CompletedProcess(cmd,0,b"",b"")
+		aud._run_edge_tts_to_mp3=fake_edge
+		test_phrase="test_ffmpeg_wav_ext_2026"
+		cache_p=aud._cache_wav_path(test_phrase)
+		if(os.path.exists(cache_p)): os.remove(cache_p)
+		with patch("modules.audio.audio_manager.shutil.which",return_value="/usr/bin/ffmpeg"),patch("modules.audio.audio_manager.subprocess.run",side_effect=fake_run):
+			wav_out=aud._synthesize_wav(test_phrase)
+		if(os.path.exists(cache_p)): os.remove(cache_p)
+		assert wav_out is not None and wav_out[:4]==b"RIFF"
+		assert len(Ffmpeg_cmds)==1
+		assert "-f" in Ffmpeg_cmds[0] and Ffmpeg_cmds[0][Ffmpeg_cmds[0].index("-f")+1]=="wav"
+		assert Ffmpeg_cmds[0][-1].endswith(".wav")
 	finally:
 		aud.stop()

@@ -657,7 +657,8 @@ class AudioManager:
         self._edge_mod = None
         self._edge_cli = None
         self._key_locks: Dict[str, threading.Lock] = {}
-        self._synth_sem = threading.Semaphore(2)
+        self._synth_sem = threading.Semaphore(1)
+        self._scan_epoch = 0
         _create_local_beep_wav()
         os.makedirs(TTS_CACHE_DIR, exist_ok=True)
         self._resolve_tts_engine()
@@ -895,7 +896,7 @@ class AudioManager:
 
     def _run_edge_tts_to_mp3(self, text: str, mp3_path: str, timeout_s: float = 15.0) -> bool:
         last_err = ""
-        for attempt in range(2):
+        for attempt in range(3):
             if not self.is_running:
                 return False
             try:
@@ -924,9 +925,9 @@ class AudioManager:
                 else:
                     return False
             except Exception as e:
-                last_err = str(e)[:140]
-            if attempt == 0:
-                time.sleep(0.35)
+                last_err = str(e).strip()[:140] or type(e).__name__
+            if attempt < 2:
+                time.sleep(0.5 if attempt == 0 else 1.2)
         print(f"[TTS] ⚠️ edge-tts thất bại cho '{text}': {last_err}")
         return False
 
@@ -950,7 +951,7 @@ class AudioManager:
                     except Exception:
                         raw_wav = None
                 if raw_wav is None:
-                    tmp_out = f"{raw_path}.{threading.get_ident()}.tmp"
+                    tmp_out = f"{raw_path}.{threading.get_ident()}.tmp.wav"
                     if self._active_engine == "piper":
                         try:
                             p = subprocess.run(
@@ -981,7 +982,7 @@ class AudioManager:
                             if ok_mp3 and shutil.which("ffmpeg"):
                                 rc = subprocess.run(
                                     ["ffmpeg", "-loglevel", "error", "-y", "-i", mp3_path,
-                                     "-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le", tmp_out],
+                                     "-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le", "-f", "wav", tmp_out],
                                     stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=10.0
                                 )
                                 if rc.returncode == 0 and os.path.isfile(tmp_out) and os.path.getsize(tmp_out) > 44:
@@ -1098,16 +1099,18 @@ class AudioManager:
                     pass
         threading.Thread(target=_warm, daemon=True).start()
 
-    def _prefetch_wav(self, text: str):
+    def _prefetch_wav(self, text: str, epoch: Optional[int] = None):
         if not self.enable_local_audio or not text:
             return
         raw_path = self._cache_wav_path(text)
         if os.path.isfile(raw_path) and os.path.getsize(raw_path) > 44:
             return
         def _bg():
-            if not self._synth_sem.acquire(timeout=15.0):
+            if not self._synth_sem.acquire(timeout=20.0):
                 return
             try:
+                if epoch is not None and epoch != self._scan_epoch:
+                    return
                 self._synthesize_wav(text)
             except Exception:
                 pass
@@ -1116,17 +1119,19 @@ class AudioManager:
         threading.Thread(target=_bg, daemon=True).start()
 
     def begin_scan(self, start_phrase: str = "Bắt đầu nhận diện") -> bool:
-        return self.speak_priority(start_phrase)
+        self._scan_epoch += 1
+        return self.speak_priority(start_phrase, log_tag="NÚT BẤM")
 
     def enqueue_scan_phrase(self, text: str) -> bool:
         msg = (text or "").strip()
         if not msg:
             return False
+        ep = self._scan_epoch
         self.last_voice_time = time.time()
         self.guidance_id += 1
         self.current_guidance_text = msg
         print(f"🔊 [QUÉT #{self.guidance_id}]: '{msg}'")
-        self._prefetch_wav(msg)
+        self._prefetch_wav(msg, epoch=ep)
         try:
             self._speech_queue.put_nowait((msg, False, True))
             return True
@@ -1149,8 +1154,8 @@ class AudioManager:
         except queue.Full:
             return False
 
-    def speak_priority(self, text: str) -> bool:
-        """Phát ngay lời nhắc thoại ưu tiên từ người thân (Web Dashboard)."""
+    def speak_priority(self, text: str, log_tag: str = "NGƯỜI THÂN NHẮC") -> bool:
+        """Phát ngay lời nhắc thoại ưu tiên (nút bấm hoặc từ Web Dashboard)."""
         msg = (text or "").strip()
         if not msg:
             return False
@@ -1158,7 +1163,7 @@ class AudioManager:
         self.last_voice_time = time.time()
         self.guidance_id += 1
         self.current_guidance_text = msg
-        print(f"📢 [NGƯỜI THÂN NHẮC]: '{msg}'")
+        print(f"📢 [{log_tag}]: '{msg}'")
 
         # Ngắt câu dẫn hướng cũ & làm trống hàng đợi để phát ngay lời nhắc mới
         self._preempt_speech()
