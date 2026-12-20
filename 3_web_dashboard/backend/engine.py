@@ -1661,11 +1661,17 @@ class EdgePipelineEngine:
             if not self._motion_gate.should_speak(cls_vi, lane_key, dist_for_mem):
                 continue
 
-            if dist_val is not None and math.isfinite(dist_for_mem) and dist_for_mem > 0:
+            us_measured = str(obs.get("source", "")).lower() in {
+                "ultrasonic_only", "ultrasonic_recalled", "fused_us+cam", "us_hold"
+            }
+            if us_measured and dist_val is not None and math.isfinite(dist_for_mem) and dist_for_mem > 0:
                 distance_text = f"cách {dist_for_mem:.1f}".replace(".", ",") + " mét"
             else:
-                distance_text = "chưa xác định được khoảng cách"
-            phrase = f"Bạn đang đến gần {cls_vi.lower()} {lane_vi}, {distance_text}."
+                distance_text = ""
+            phrase = f"Có {cls_vi.lower()} {lane_vi}"
+            if distance_text:
+                phrase += f", {distance_text}"
+            phrase += "."
             self._last_auto_tts_ts = now
             self._audio_mode = "guidance"
             self.speak_tts(phrase, priority="guidance", auto=True)
