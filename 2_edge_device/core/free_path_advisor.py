@@ -68,8 +68,23 @@ IGNORED_CLASSES = {"road", "building", "pedestrian crosswalk", "traffic sign", "
 ZONE_VI = {"LEFT": "bên trái", "CENTER": "trước mặt", "RIGHT": "bên phải"}
 
 
+try:
+    from modules.audio.vi_labels import normalize_label_vi as _shared_normalize_label_vi
+except Exception:
+    _shared_normalize_label_vi = None
+
+
 def vi_name(class_name: str) -> str:
-    return VI_OBJECT_NAMES.get((class_name or "").strip().lower(), class_name or "vật cản")
+    if _shared_normalize_label_vi is not None:
+        res = _shared_normalize_label_vi(class_name)
+        return res.lower() if res is not None else "vật cản"
+    return VI_OBJECT_NAMES.get((class_name or "").strip().lower(), "vật cản")
+
+
+def is_whitelisted_obstacle(class_name: str) -> bool:
+    if _shared_normalize_label_vi is not None:
+        return _shared_normalize_label_vi(class_name) is not None
+    return (class_name or "").strip().lower() not in IGNORED_CLASSES
 
 
 def map_corridor_zone(
@@ -146,17 +161,24 @@ class FreePathAdvisor:
         self.p1_center_max_m = float(cfg.get("p1_center_max_m", 2.5))
         self.ttc_warn_sec = float(cfg.get("ttc_warn_sec", 3.5))
         self.p2_side_max_m = float(cfg.get("p2_side_max_m", 2.0))
-        self.track_cooldown_s = float(cfg.get("track_cooldown_s", 4.0))
-        self.p2_cooldown_s = float(cfg.get("p2_cooldown_s", 5.0))
+        self.track_cooldown_s = float(cfg.get("track_cooldown_s", 8.0))
+        self.p2_cooldown_s = float(cfg.get("p2_cooldown_s", 10.0))
+        self.semantic_cooldown_s = float(cfg.get("semantic_cooldown_s", 10.0))
+        self.phrase_cooldown_s = float(cfg.get("phrase_cooldown_s", 8.0))
         self.redistance_delta_m = float(cfg.get("redistance_delta_m", 0.5))
 
         # Track ID -> (last_time_monotonic, last_distance_m, last_priority)
         self._history: Dict[int, Tuple[float, float, str]] = {}
+        # Global Track-ID-independent semantic cooldown: (label_vi, zone) -> (last_ts, last_dist)
+        self._semantic_history: Dict[Tuple[str, str], Tuple[float, float]] = {}
+        self._phrase_history: Dict[str, float] = {}
         self._last_p0_time: float = -100.0
         self._last_untracked_time: float = -100.0
 
     def reset(self) -> None:
         self._history.clear()
+        self._semantic_history.clear()
+        self._phrase_history.clear()
         self._last_p0_time = -100.0
         self._last_untracked_time = -100.0
 
@@ -226,6 +248,8 @@ class FreePathAdvisor:
         for raw in obstacles:
             cls_name = str(_get_field(raw, "class_name", "vật cản"))
             if cls_name.strip().lower() in IGNORED_CLASSES:
+                continue
+            if not is_whitelisted_obstacle(cls_name):
                 continue
 
             bbox = _get_field(raw, "bbox", None)

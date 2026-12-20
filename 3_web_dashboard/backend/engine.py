@@ -63,6 +63,12 @@ try:
     from modules.tracking.byte_tracker import TrackedItem
     from modules.sensors.mpu6050_driver import MPU6050Driver
     from modules.safety.fall_detector import FallDetector, STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED
+    from modules.audio.vi_labels import (
+        AUDIO_CACHE_DIR,
+        normalize_label_vi,
+        normalize_lane_vi,
+        resolve_audio_cache_path,
+    )
     HAS_EDGE_DECISION = True
 except Exception as exc:
     SensorFusionEngine = None
@@ -73,6 +79,10 @@ except Exception as exc:
     TrackedItem = None
     MPU6050Driver = None
     FallDetector = None
+    AUDIO_CACHE_DIR = BLIND_NAV_ROOT / "audio_cache" / "vi"
+    normalize_label_vi = None
+    normalize_lane_vi = None
+    resolve_audio_cache_path = None
     STATE_COUNTDOWN_SOS = "COUNTDOWN_SOS"
     STATE_SOS_TRIGGERED = "SOS_TRIGGERED"
     HAS_EDGE_DECISION = False
@@ -80,21 +90,37 @@ except Exception as exc:
 
 SOS_EVENTS_DIR: Path = BLIND_NAV_ROOT / "logs" / "sos_events"
 
-BEEP_WAV_PATH = "/tmp/blindnav_short_beep.wav"
+# v2 soft beep: 1000 Hz sine, amp=6500 (~1/4 of old 26000), 5ms fade-in/out
+BEEP_WAV_PATH = "/tmp/blind_nav_beep_v2.wav"
+_OLD_BEEP_WAV_PATH = "/tmp/blindnav_short_beep.wav"
 
 
 def _ensure_beep_wav() -> None:
+    try:
+        if os.path.exists(_OLD_BEEP_WAV_PATH):
+            os.remove(_OLD_BEEP_WAV_PATH)
+    except Exception:
+        pass
     if os.path.exists(BEEP_WAV_PATH):
         return
     try:
-        sr = 22050
-        n = int(sr * 0.05)
+        sr = 16000
+        dur = 0.055
+        n = int(sr * dur)
+        fade = max(1, int(sr * 0.005))
+        amp = 6500.0
+        freq = 1000.0
         with wave.open(BEEP_WAV_PATH, "wb") as f:
             f.setnchannels(1)
             f.setsampwidth(2)
             f.setframerate(sr)
             for i in range(n):
-                val = int(26000.0 * math.sin(2.0 * math.pi * 1400.0 * (i / sr)))
+                env = 1.0
+                if i < fade:
+                    env = i / float(fade)
+                elif i >= n - fade:
+                    env = (n - 1 - i) / float(fade)
+                val = int(amp * env * math.sin(2.0 * math.pi * freq * (i / sr)))
                 f.writeframes(struct.pack("<h", val))
     except Exception:
         pass
@@ -172,12 +198,45 @@ NON_OBSTACLE_CLASSES = {"road", "building", "pedestrian crosswalk", "traffic sig
 
 
 def _vi_label(name: str) -> str:
+    """Strictly normalized Vietnamese label; fallback is ALWAYS 'Vật cản' (never English)."""
+    if normalize_label_vi is not None:
+        res = normalize_label_vi(name)
+        return res if res is not None else "Vật cản"
     key = (name or "").strip().lower()
-    return CLASS_VI_MAP.get(key, name)
+    return CLASS_VI_MAP.get(key, "Vật cản")
+
+
+def _vi_label_whitelist(name: str) -> Optional[str]:
+    """Returns Vietnamese label if in obstacle whitelist, else None (ignore non-obstacle)."""
+    if normalize_label_vi is not None:
+        return normalize_label_vi(name)
+    key = (name or "").strip().lower()
+    return CLASS_VI_MAP.get(key)
 
 
 def _lane_vi(lane: str) -> str:
+    if normalize_lane_vi is not None:
+        return normalize_lane_vi(lane)
     return {"left": "bên trái", "center": "trước mặt", "right": "bên phải"}.get(lane, "trước mặt")
+
+
+def _classify_lane_hysteresis(cx_norm: float, prev_lane: Optional[str] = None) -> str:
+    """Lane classifier with 0.05 hysteresis band around 0.33 / 0.67 to stop jitter."""
+    if prev_lane == "left":
+        return "center" if cx_norm > 0.38 else "left"
+    if prev_lane == "right":
+        return "center" if cx_norm < 0.62 else "right"
+    if prev_lane == "center":
+        if cx_norm < 0.28:
+            return "left"
+        if cx_norm > 0.72:
+            return "right"
+        return "center"
+    if cx_norm < 1.0 / 3.0:
+        return "left"
+    if cx_norm > 2.0 / 3.0:
+        return "right"
+    return "center"
 
 
 def _classify_lane(bbox: Tuple[int, int, int, int], width: int) -> str:
@@ -315,13 +374,17 @@ class EdgePipelineEngine:
         self._beep_interval_s: float = 0.0
         self._last_beep_ts: float = 0.0
         self._last_auto_tts_ts: float = 0.0
-        self._last_spoken_key: Tuple[str, str] = ("", "")
-        self._last_spoken_key_ts: float = 0.0
+        # 3-layer track-independent anti-spam state (fix_audio.md)
+        self._spoken_phrases: Dict[Tuple[str, str], Tuple[float, float]] = {}  # (label_vi, lane_vi) -> (ts, dist_m)
+        self._last_phrase_time: Dict[str, float] = {}                          # phrase -> ts
+        self._track_lane_mem: Dict[int, str] = {}                              # track_id -> prev_lane for hysteresis
         self._tts_queue: queue.Queue = queue.Queue(maxsize=3)
         self._tts_thread: Optional[threading.Thread] = None
         self._tts_proc: Optional[subprocess.Popen] = None
         self._tts_proc_lock = threading.Lock()
         self._speaker_bin: Optional[str] = shutil.which("espeak-ng") or shutil.which("espeak")
+        self._aplay_bin: Optional[str] = shutil.which("aplay") or shutil.which("afplay")
+        self._last_tts_backend: str = "browser"
         _ensure_beep_wav()
 
         # Reuse real 2_edge_device decision & fusion engines
@@ -844,8 +907,13 @@ class EdgePipelineEngine:
             daemon=True,
         ).start()
 
+    def _resolve_cache_wav(self, text: str) -> Optional[Path]:
+        if resolve_audio_cache_path is not None:
+            return resolve_audio_cache_path(text)
+        return None
+
     def _tts_worker(self) -> None:
-        """Single-worker queue (zero overlap, preemptable by emergency — matches audio_manager.py)."""
+        """Single-worker queue: Tier 1 pre-generated .wav cache (aplay), Tier 2 espeak-ng -a 200."""
         while self._running:
             try:
                 text, lang, is_priority = self._tts_queue.get(timeout=0.25)
@@ -853,30 +921,74 @@ class EdgePipelineEngine:
                 continue
             if self._emergency and not is_priority:
                 continue
-            if not self._speaker_bin:
-                self._speaker_bin = shutil.which("espeak-ng") or shutil.which("espeak")
-            if not self._speaker_bin:
-                continue
+
+            wav_path = self._resolve_cache_wav(text)
             proc = None
             with self._tts_proc_lock:
                 try:
-                    self._tts_proc = subprocess.Popen(
-                        [self._speaker_bin, "-v", lang, "-s", "175", text],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                    )
-                    proc = self._tts_proc
+                    if wav_path is not None and self._aplay_bin:
+                        cmd = [self._aplay_bin, "-q", str(wav_path)] if self._aplay_bin.endswith("aplay") else [self._aplay_bin, str(wav_path)]
+                        self._tts_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        self._last_tts_backend = "wav_cache"
+                        proc = self._tts_proc
+                    else:
+                        if not self._speaker_bin:
+                            self._speaker_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+                        if self._speaker_bin:
+                            # Force -a 200 (max amplitude) so speech stands clearly above soft 1000Hz beep
+                            self._tts_proc = subprocess.Popen(
+                                [self._speaker_bin, "-v", lang, "-a", "200", "-s", "165", text],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                            )
+                            self._last_tts_backend = "espeak"
+                            proc = self._tts_proc
                 except Exception as exc:
                     self._tts_proc = None
                     self.events.log("AUDIO_TTS", "WARN", f"Lỗi phát loa ({exc}).")
             if proc is not None:
                 try:
-                    proc.wait(timeout=4.0)
+                    proc.wait(timeout=5.0)
                 except Exception:
                     self._preempt_speech()
                 with self._tts_proc_lock:
                     if self._tts_proc is proc:
                         self._tts_proc = None
+
+    def _allow_semantic_speech(self, label_vi: str, lane_vi: str, phrase: str, curr_dist: float, *, force_emergency: bool = False) -> bool:
+        """
+        Global Track-ID-independent anti-spam (applies to ALL trackers):
+        - Semantic Cooldown (10.0s) on (label_vi, lane_vi), broken only by Δd >= 1.0m or < 1.0m emergency.
+        - Phrase Cooldown (8.0s) on exact spoken phrase string.
+        """
+        now = time.monotonic()
+        if force_emergency:
+            self._spoken_phrases[(label_vi, lane_vi)] = (now, curr_dist)
+            self._last_phrase_time[phrase] = now
+            return True
+
+        sem_cd = float(self.config_store.get("semantic_cooldown_s", 10.0))
+        phr_cd = float(self.config_store.get("phrase_cooldown_s", 8.0))
+
+        # Prune stale keys (>60s)
+        if len(self._spoken_phrases) > 100:
+            self._spoken_phrases = {k: v for k, v in self._spoken_phrases.items() if now - v[0] < 60.0}
+        if len(self._last_phrase_time) > 100:
+            self._last_phrase_time = {k: v for k, v in self._last_phrase_time.items() if now - v < 60.0}
+
+        last_phr_ts = self._last_phrase_time.get(phrase)
+        if last_phr_ts is not None and (now - last_phr_ts < phr_cd):
+            return False
+
+        prev = self._spoken_phrases.get((label_vi, lane_vi))
+        if prev is not None:
+            last_ts, last_dist = prev
+            if (now - last_ts < sem_cd) and (last_dist - curr_dist < 1.0) and curr_dist >= 1.0:
+                return False
+
+        self._spoken_phrases[(label_vi, lane_vi)] = (now, curr_dist)
+        self._last_phrase_time[phrase] = now
+        return True
 
     def speak_tts(self, text: str, *, priority: str = "normal", auto: bool = False) -> Dict[str, Any]:
         clean = (text or "").strip()
@@ -892,8 +1004,9 @@ class EdgePipelineEngine:
             tts_id = self._last_tts_id
 
         lang = str(self.config_store.get("language", "vi") or "vi")
+        has_wav = self._resolve_cache_wav(clean) is not None and bool(self._aplay_bin)
         spoken = False
-        if self._speaker_bin:
+        if has_wav or self._speaker_bin:
             if is_prio:
                 self._preempt_speech()
                 while not self._tts_queue.empty():
@@ -909,11 +1022,13 @@ class EdgePipelineEngine:
         self._last_tts_hw_played = spoken
 
         if not auto:
-            if spoken:
-                self.events.log("AUDIO_TTS", "INFO", f"Phát loa ({self._speaker_bin}): \"{clean}\"")
+            if has_wav:
+                self.events.log("AUDIO_TTS", "INFO", f"Phát WAV cache offline: \"{clean}\"")
+            elif spoken:
+                self.events.log("AUDIO_TTS", "INFO", f"Phát loa ({self._speaker_bin} -a 200): \"{clean}\"")
             else:
                 self.events.log("AUDIO_TTS", "INFO", f"Gửi TTS lên trình duyệt: \"{clean}\"")
-        return {"ok": True, "id": tts_id, "text": clean, "priority": priority, "hardware_played": spoken}
+        return {"ok": True, "id": tts_id, "text": clean, "priority": priority, "hardware_played": spoken, "cache_hit": has_wav}
 
     def _run_edge_audio_policy(
         self,
@@ -984,31 +1099,21 @@ class EdgePipelineEngine:
         # Pick ONLY the single highest-priority obstacle needing announcement
         for obs in actionable:
             tid = int(obs["track_id"])
+            cls_vi = _vi_label_whitelist(obs["class_name"])
+            if cls_vi is None:
+                continue
             dist_val = obs.get("distance_m")
             dist_for_mem = float(dist_val) if dist_val is not None else 2.0
             risk = float(obs.get("risk_score", 0.5))
             trk = track_by_id.get(tid)
 
-            # Silent Tracking check (byte_tracker.TrackedItem.should_reannounce)
-            if trk is not None and hasattr(trk, "should_reannounce"):
-                if not trk.should_reannounce(dist_for_mem):
-                    continue
-            elif self._track_state_mgr is not None:
-                if not self._track_state_mgr.should_alert(tid, risk):
-                    continue
-
-            # Extra anti-spam guard when tracker is raw_yolo (new ID every frame)
-            cls_vi = _vi_label(obs["class_name"])
+            # Layer 1 & 2: Track-ID-independent Semantic (10s) + Phrase (8s) cooldown for ALL trackers
             lane_vi = _lane_vi(obs.get("lane", "center"))
-            key = (cls_vi, lane_vi)
-            if self.tracker.tracker_id == "raw_yolo" and key == self._last_spoken_key and (now - self._last_spoken_key_ts < 6.0):
+            phrase = f"{cls_vi} {lane_vi}"
+            if not self._allow_semantic_speech(cls_vi, lane_vi, phrase, dist_for_mem):
                 continue
 
-            # Short 1-2 word keyword format from 2_edge_device/modules/audio/audio_manager.py
-            phrase = f"{cls_vi} {lane_vi}"
             self._last_auto_tts_ts = now
-            self._last_spoken_key = key
-            self._last_spoken_key_ts = now
             self._audio_mode = "guidance"
             if trk is not None and hasattr(trk, "mark_announced"):
                 trk.mark_announced(dist_for_mem)
@@ -1145,6 +1250,18 @@ class EdgePipelineEngine:
                     self._track_dist_ema[tid] = val
                     return round(val, 2)
 
+                def classify_track_lane(tid: int, bbox: Tuple[int, int, int, int]) -> str:
+                    cx_norm = ((bbox[0] + bbox[2]) / 2.0) / max(1.0, float(img_w))
+                    prev_l = self._track_lane_mem.get(tid) if tid >= 0 else None
+                    new_l = _classify_lane_hysteresis(cx_norm, prev_l)
+                    if tid >= 0:
+                        self._track_lane_mem[tid] = new_l
+                    return new_l
+
+                if len(self._track_lane_mem) > 100:
+                    alive = {int(t.track_id) for t in tracked_items}
+                    self._track_lane_mem = {k: v for k, v in self._track_lane_mem.items() if k in alive}
+
                 obstacles: List[Dict[str, Any]] = []
                 any_emg = False
                 emg_reason = ""
@@ -1159,7 +1276,7 @@ class EdgePipelineEngine:
                     center_candidates = []
                     for trk in tracked_items:
                         bbox = tuple(int(v) for v in trk.bbox)
-                        lane = _classify_lane(bbox, img_w)
+                        lane = classify_track_lane(int(trk.track_id), bbox)
                         area = max(1, (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]))
                         if lane == "center":
                             center_candidates.append((area, int(trk.track_id)))
@@ -1181,8 +1298,8 @@ class EdgePipelineEngine:
 
                     for trk in tracked_items:
                         bbox = tuple(int(v) for v in trk.bbox)
-                        lane = _classify_lane(bbox, img_w)
                         tid = int(trk.track_id)
+                        lane = classify_track_lane(tid, bbox)
                         if tid == us_target_tid and eff_us is not None:
                             dist: Optional[float] = round(eff_us, 2)
                             src = "ultrasonic_only"
@@ -1212,8 +1329,8 @@ class EdgePipelineEngine:
                     cam_emg_msg = ""
                     for trk in tracked_items:
                         bbox = tuple(int(v) for v in trk.bbox)
-                        lane = _classify_lane(bbox, img_w)
                         tid = int(trk.track_id)
+                        lane = classify_track_lane(tid, bbox)
                         dist = smooth_cam_dist(tid, bbox)
                         risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
                         is_emg = (dist < emg_thresh and lane == "center")
@@ -1275,8 +1392,8 @@ class EdgePipelineEngine:
                     cam_emg_msg = ""
                     for trk in tracked_items:
                         bbox = tuple(int(v) for v in trk.bbox)
-                        lane = _classify_lane(bbox, img_w)
                         tid = int(trk.track_id)
+                        lane = classify_track_lane(tid, bbox)
                         est_d = self._track_dist_ema.get(tid) or smooth_cam_dist(tid, bbox)
                         if tid == us_target_tid and eff_us is not None:
                             dist = round(eff_us, 2)
@@ -1401,6 +1518,9 @@ class EdgePipelineEngine:
                                 self._audio_mode = "emergency"
                                 self._beep_interval_s = cue.beep_interval_s or 0.25
                                 if cue.should_speak and cue.text:
+                                    lbl_vi = _vi_label(cue.top_class) if cue.top_class else "Vật cản"
+                                    l_vi = _lane_vi(cue.top_zone.lower() if cue.top_zone else "center")
+                                    self._allow_semantic_speech(lbl_vi, l_vi, cue.text, cue.top_distance_m or 0.5, force_emergency=True)
                                     self.speak_tts(cue.text, priority="emergency", auto=True)
                                 elif time.time() - self._last_beep_ts >= self._beep_interval_s:
                                     self._last_beep_ts = time.time()
@@ -1409,7 +1529,14 @@ class EdgePipelineEngine:
                                 self._audio_mode = "guidance"
                                 self._beep_interval_s = cue.beep_interval_s
                                 if cue.should_speak and cue.text:
-                                    self.speak_tts(cue.text, priority="guidance", auto=True)
+                                    lbl_vi = _vi_label_whitelist(cue.top_class) if cue.top_class else "Vật cản"
+                                    if lbl_vi is not None:
+                                        l_vi = _lane_vi(cue.top_zone.lower() if cue.top_zone else "center")
+                                        d_mem = cue.top_distance_m if cue.top_distance_m is not None else 2.0
+                                        # Build crisp phrase matching offline .wav cache when possible
+                                        short_phrase = f"{lbl_vi} {l_vi}"
+                                        if self._allow_semantic_speech(lbl_vi, l_vi, short_phrase, d_mem):
+                                            self.speak_tts(short_phrase, priority="guidance", auto=True)
                             else:
                                 self._audio_mode = "safe"
                                 self._beep_interval_s = 0.0

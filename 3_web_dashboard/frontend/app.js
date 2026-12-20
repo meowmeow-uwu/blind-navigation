@@ -46,16 +46,16 @@ function ensureAudioCtx() {
 	}
 }
 
-function playEmergencyBeep(freq = 1350, duration = 0.09) {
+function playEmergencyBeep(freq = 1000, duration = 0.06) {
 	if (!St.browserVoice) return;
 	try {
 		ensureAudioCtx();
 		if (!St.audioCtx) return;
 		const osc = St.audioCtx.createOscillator();
 		const gain = St.audioCtx.createGain();
-		osc.type = "square";
+		osc.type = "sine";
 		osc.frequency.value = freq;
-		gain.gain.value = 0.12;
+		gain.gain.value = 0.04;
 		osc.connect(gain);
 		gain.connect(St.audioCtx.destination);
 		osc.start();
@@ -68,15 +68,17 @@ function speakBrowser(text, priority = "normal") {
 	if (priority === "emergency") playEmergencyBeep();
 	if (!St.browserVoice || !("speechSynthesis" in window)) return;
 	try {
+		const voices = window.speechSynthesis.getVoices() || [];
+		const viVoice = voices.find((v) => (v.lang || "").toLowerCase().startsWith("vi"));
+		// Strictly skip speaking if browser has no Vietnamese voice (never fallback to English!)
+		if (!viVoice) return;
 		if (priority === "emergency" || window.speechSynthesis.speaking) {
 			window.speechSynthesis.cancel();
 		}
 		const utt = new SpeechSynthesisUtterance(text);
 		utt.lang = "vi-VN";
-		utt.rate = priority === "emergency" ? 1.15 : 1.02;
-		const voices = window.speechSynthesis.getVoices() || [];
-		const viVoice = voices.find((v) => (v.lang || "").toLowerCase().startsWith("vi"));
-		if (viVoice) utt.voice = viVoice;
+		utt.rate = priority === "emergency" ? 1.12 : 1.02;
+		utt.voice = viVoice;
 		window.speechSynthesis.speak(utt);
 	} catch (_) {}
 }
@@ -484,7 +486,7 @@ function updateUI(d) {
 		const ivMs = Math.max(150, (tts.beep_interval_s || 0.3) * 1000);
 		if (St.browserVoice && nowMs - St.lastBeepMs >= ivMs) {
 			St.lastBeepMs = nowMs;
-			playEmergencyBeep(1450, 0.07);
+			playEmergencyBeep(1000, 0.06);
 		}
 	} else {
 		if (tts.last_text) {

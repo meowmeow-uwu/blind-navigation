@@ -35,22 +35,34 @@ from socketserver import ThreadingMixIn
 
 IS_MAC = platform.system() == "Darwin"
 
-# Tạo sẵn file âm thanh beep ngắn 50ms cho loa máy
-BEEP_WAV_PATH = "/tmp/pbl6_short_beep.wav"
+# Soft beep v2: 1000 Hz sine, amp=6500 (~1/4 of old 28000), 5ms fade-in/out
+BEEP_WAV_PATH = "/tmp/pbl6_beep_v2.wav"
+_OLD_BEEP_WAV_PATH = "/tmp/pbl6_short_beep.wav"
 
 
 def _create_local_beep_wav():
-    """Tạo file wav tiếng bíp 50ms (tần số 1400Hz) chuẩn PCM 16-bit."""
+    """Tạo file wav tiếng bíp êm 55ms (1000Hz sine, amp=6500, fade 5ms) chuẩn PCM 16-bit."""
     try:
-        sample_rate = 22050
-        duration = 0.05
+        if os.path.exists(_OLD_BEEP_WAV_PATH):
+            os.remove(_OLD_BEEP_WAV_PATH)
+    except Exception:
+        pass
+    try:
+        sample_rate = 16000
+        duration = 0.055
         n_samples = int(sample_rate * duration)
+        fade = max(1, int(sample_rate * 0.005))
         with wave.open(BEEP_WAV_PATH, "wb") as f:
             f.setnchannels(1)
             f.setsampwidth(2)
             f.setframerate(sample_rate)
             for i in range(n_samples):
-                val = int(28000.0 * math.sin(2.0 * math.pi * 1400.0 * (i / sample_rate)))
+                env = 1.0
+                if i < fade:
+                    env = i / float(fade)
+                elif i >= n_samples - fade:
+                    env = (n_samples - 1 - i) / float(fade)
+                val = int(6500.0 * env * math.sin(2.0 * math.pi * 1000.0 * (i / sample_rate)))
                 f.writeframes(struct.pack("<h", val))
     except Exception:
         pass
@@ -58,27 +70,35 @@ def _create_local_beep_wav():
 
 _create_local_beep_wav()
 
-# Bảng dịch 1-2 từ khoá ngắn gọn cho người khiếm thị
-LABEL_SHORT_VI = {
-    "person": "Người",
-    "chair": "Ghế",
-    "dining table": "Bàn",
-    "table": "Bàn",
-    "stairs": "Cầu thang",
-    "door": "Cửa",
-    "pole": "Cột",
-    "bottle": "Chai nước",
-    "backpack": "Ba lô",
-    "bicycle": "Xe đạp",
-    "motorcycle": "Xe máy",
-    "car": "Ô tô",
-    "couch": "Ghế dài",
-    "bed": "Giường",
-    "tv": "Màn hình",
-    "laptop": "Máy tính",
-    "potted plant": "Chậu cây",
-    "vật cản": "Vật cản"
-}
+try:
+    from .vi_labels import (
+        CLASS_VI_MAP as LABEL_SHORT_VI,
+        normalize_label_vi,
+        resolve_audio_cache_path,
+    )
+except Exception:
+    normalize_label_vi = None
+    resolve_audio_cache_path = None
+    # Fallback dict (100% lowercase)
+    LABEL_SHORT_VI = {
+        "person": "Người",
+        "chair": "Ghế",
+        "dining table": "Bàn",
+        "table": "Bàn",
+        "stairs": "Cầu thang",
+        "door": "Cửa",
+        "pole": "Cột điện",
+        "electrical pole": "Cột điện",
+        "backpack": "Ba lô",
+        "bicycle": "Xe đạp",
+        "bike": "Xe đạp",
+        "motorcycle": "Xe máy",
+        "car": "Ô tô",
+        "couch": "Ghế dài",
+        "bed": "Giường",
+        "potted plant": "Chậu cây",
+        "vật cản": "Vật cản",
+    }
 
 LANE_SHORT_VI = {
     "center": "trước mặt",
@@ -531,9 +551,17 @@ class AudioManager:
             if self._current_proc and self._current_proc.poll() is None:
                 return False
 
-        # Định dạng câu nói 1-2 từ khoá cực kỳ súc tích
-        obj_name = LABEL_SHORT_VI.get(class_name, class_name)
-        lane_name = LANE_SHORT_VI.get(lane, "trước mặt")
+        # Định dạng câu nói 1-2 từ khoá cực kỳ súc tích (whitelist + không bao giờ đọc tiếng Anh)
+        if normalize_label_vi is not None:
+            obj_name = normalize_label_vi(class_name)
+            if obj_name is None:
+                return False
+        else:
+            key = (class_name or "").strip().lower()
+            obj_name = LABEL_SHORT_VI.get(key)
+            if not obj_name:
+                return False
+        lane_name = LANE_SHORT_VI.get((lane or "").strip().lower(), "trước mặt")
         speech_text = f"{obj_name} {lane_name}"
 
         # Đánh dấu đã đọc và dọn dẹp bộ nhớ nếu lưu trữ quá nhiều
@@ -753,19 +781,25 @@ class AudioManager:
             with self._proc_lock:
                 self._current_is_priority = is_priority
                 try:
-                    if IS_MAC:
+                    cached_wav = resolve_audio_cache_path(text) if resolve_audio_cache_path is not None else None
+                    if cached_wav is not None and shutil.which("aplay"):
+                        self._current_proc = subprocess.Popen(
+                            ["aplay", "-q", str(cached_wav)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                        )
+                    elif IS_MAC:
                         self._current_proc = subprocess.Popen(
                             ["say", "-v", "Linh", text],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                     elif shutil.which("espeak-ng"):
                         self._current_proc = subprocess.Popen(
-                            ["espeak-ng", "-v", self.speech_language, "-a", str(self.volume), "-s", str(self.speech_rate), text],
+                            ["espeak-ng", "-v", self.speech_language, "-a", "200", "-s", str(self.speech_rate), text],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                     elif shutil.which("espeak"):
                         self._current_proc = subprocess.Popen(
-                            ["espeak", "-v", self.speech_language, "-a", str(self.volume), "-s", str(self.speech_rate), text],
+                            ["espeak", "-v", self.speech_language, "-a", "200", "-s", str(self.speech_rate), text],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                 except Exception:

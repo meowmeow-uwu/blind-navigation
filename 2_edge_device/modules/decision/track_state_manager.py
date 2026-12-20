@@ -33,7 +33,7 @@ class TrackStateManager:
 
     def __init__(
         self,
-        cooldown_seconds: float = 3.0,
+        cooldown_seconds: float = 8.0,
         re_alert_delta: float = 0.25,
         max_ttl: float = 30.0
     ):
