@@ -2,7 +2,7 @@
 """
 generate_vi_audio_cache.py - Sinh sẵn bộ giọng đọc tiếng Việt .wav offline
 ==========================================================================
-Dùng `edge-tts` (`vi-VN-HoaiMyNeural`, +5%) + `ffmpeg` (`loudnorm=I=-14:TP=-1:LRA=7`,
+Dùng `edge-tts` (`vi-VN-HoaiMyNeural`, +5%) + `ffmpeg` (`loudnorm=I=-9:TP=-1:LRA=7`,
 16kHz, mono WAV) để tạo bộ âm thanh tại `audio_cache/vi/`.
 Trên Raspberry Pi 4 khi demo chỉ cần `aplay -q <file.wav>` -> 0ms trễ, ~0% CPU, 100% offline.
 
@@ -91,7 +91,7 @@ def convert_to_normalized_wav(mp3_path: Path, wav_path: Path) -> None:
         "-i", str(mp3_path),
         "-ac", "1",
         "-ar", "16000",
-        "-af", "loudnorm=I=-14:TP=-1:LRA=7",
+        "-af", "loudnorm=I=-9:TP=-1:LRA=7",
         str(wav_path),
     ]
     subprocess.run(cmd, check=True)

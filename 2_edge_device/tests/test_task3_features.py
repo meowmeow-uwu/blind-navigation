@@ -124,7 +124,7 @@ def test_task3_lazy_neural_tts_cache_key_and_hit(tmp_path: Path):
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_bytes(b"RIFF" + b"\x00" * 2048)
 
-    if tts.active_backend_name() in ("piper", "edge_tts"):
+    if tts.active_backend_name() in ("piper", "edge_tts", "google_tts"):
         t0 = time.perf_counter()
         p, label = tts.lookup_cached("Người trước mặt")
         elapsed_ms = (time.perf_counter() - t0) * 1000.0

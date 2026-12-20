@@ -81,6 +81,18 @@ def vi_name(class_name: str) -> str:
     return VI_OBJECT_NAMES.get((class_name or "").strip().lower(), "vật cản")
 
 
+def format_approach_phrase(class_name: str, zone: str, distance_m: Optional[float]) -> str:
+    """Describe an obstacle as something the user is approaching, with measured distance."""
+    direction = {"LEFT": "bên trái", "CENTER": "phía trước", "RIGHT": "bên phải"}.get(
+        (zone or "").upper(), "phía trước"
+    )
+    if distance_m is not None and math.isfinite(float(distance_m)) and float(distance_m) > 0:
+        distance = f"cách {float(distance_m):.1f}".replace(".", ",") + " mét"
+    else:
+        distance = "chưa xác định được khoảng cách"
+    return f"Bạn đang đến gần {vi_name(class_name)} {direction}, {distance}."
+
+
 def is_whitelisted_obstacle(class_name: str) -> bool:
     if _shared_normalize_label_vi is not None:
         return _shared_normalize_label_vi(class_name) is not None
@@ -335,13 +347,9 @@ class FreePathAdvisor:
             ranked_p0.sort(key=lambda x: (x[0], x[1]))
             top = ranked_p0[0][2]
             d = top["distance_m"]
-            obj_vi = vi_name(top["class_name"])
             is_ttc_urgent = math.isfinite(top["ttc_sec"]) and top["ttc_sec"] < self.ttc_urgent_sec
-            if is_ttc_urgent:
-                text = f"Cẩn thận! {obj_vi.capitalize()} lao tới {ZONE_VI.get(top['zone'], 'trước mặt')}!"
-            else:
-                # Use static urgent phrase (no dynamic meter numbers) so offline neural WAV cache hits in < 10 ms!
-                text = "Dừng lại!"
+            approach = format_approach_phrase(top["class_name"], top["zone"], d)
+            text = f"{approach} Dừng lại!" if is_ttc_urgent else f"Dừng lại! {approach}"
             beep_iv = max(0.60, min(1.50, 0.45 + (d if d is not None else 0.5) * 1.0))
             speak = self._can_announce(top["track_id"], d if d is not None else 0.5, "P0", ts)
             return NavigationCue(
@@ -365,16 +373,13 @@ class FreePathAdvisor:
             ranked_p1.sort(key=lambda x: (x[0], x[1]))
             top = ranked_p1[0][2]
             d = top["distance_m"]
-            obj_vi = vi_name(top["class_name"])
-            d_txt = f" {d:.1f} mét" if d is not None else ""
+            text = format_approach_phrase(top["class_name"], top["zone"], d)
             if free_dir == "RIGHT":
-                text = f"Trước mặt có {obj_vi}{d_txt}, bên phải trống."
+                text += " Bên phải trống."
             elif free_dir == "LEFT":
-                text = f"Trước mặt có {obj_vi}{d_txt}, bên trái trống."
+                text += " Bên trái trống."
             elif free_dir == "STOP_OR_SLOW":
-                text = f"Trước mặt có {obj_vi}{d_txt}, hai bên hẹp, đi chậm."
-            else:
-                text = f"Chú ý {obj_vi} {ZONE_VI.get(top['zone'], 'trước mặt')}{d_txt}."
+                text += " Hai bên hẹp, đi chậm."
             speak = self._can_announce(top["track_id"], d if d is not None else 1.5, "P1", ts)
             return NavigationCue(
                 priority="P1",
@@ -397,10 +402,7 @@ class FreePathAdvisor:
             ranked_p2.sort(key=lambda x: (x[1], x[0]))
             top = ranked_p2[0][2]
             d = top["distance_m"]
-            obj_vi = vi_name(top["class_name"])
-            side = ZONE_VI.get(top["zone"], "bên cạnh").capitalize()
-            d_txt = f" {d:.1f} mét" if d is not None else ""
-            text = f"{side} có {obj_vi}{d_txt}."
+            text = format_approach_phrase(top["class_name"], top["zone"], d)
             speak = self._can_announce(top["track_id"], d if d is not None else 2.0, "P2", ts)
             return NavigationCue(
                 priority="P2",
