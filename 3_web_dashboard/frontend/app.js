@@ -504,12 +504,21 @@ function updateUI(d) {
 
 	// Auto voice guidance sync (Task 2: single audio output — never double-speak if Pi speaker already played!)
 	const tts = d.tts || {};
+	const hasNewTtsId = Boolean(tts.last_id && tts.last_id !== St.lastSpokenTtsId);
+	const isUrgentVoice = (tts.last_priority === "emergency" || tts.last_priority === "priority");
 	if (tts.mode === "emergency") {
 		el("p_st").textContent = "KHẨN CẤP (BÍP)";
 		el("p_st").className = "tag dng";
 		el("tts_last").textContent = `Chế độ khẩn cấp (<0.8m): bíp trầm 700Hz (${fmt(tts.beep_interval_s, 2)}s/lần) — tự tắt sau 3s nếu đứng yên`;
+		if (hasNewTtsId && St.lastSpokenTtsId !== 0 && isUrgentVoice && tts.last_text && !tts.hardware_played) {
+			// Ensure Fall SOS / GPS Geofence voice alerts still speak on browser fallback even during obstacle emergency
+			speakBrowser(tts.last_text, tts.last_priority);
+		}
+		if (hasNewTtsId) St.lastSpokenTtsId = tts.last_id;
 		if (!tts.hardware_played && !tts.beep_hardware_played) {
-			try { window.speechSynthesis?.cancel(); } catch (_) {}
+			if (!isUrgentVoice) {
+				try { window.speechSynthesis?.cancel(); } catch (_) {}
+			}
 			const nowMs = Date.now();
 			const ivMs = Math.max(600, (tts.beep_interval_s || 0.85) * 1000);
 			if (St.browserVoice && nowMs - St.lastBeepMs >= ivMs) {

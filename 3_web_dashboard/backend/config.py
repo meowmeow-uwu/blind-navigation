@@ -157,6 +157,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "home_lat": 16.0738,
     "home_lng": 108.1499,
     "geofence_radius_m": 250.0,
+    "geofence_repeat_s": 30.0,
     "language": "vi",
     # TTS (Task 3): "auto" (Piper offline if installed -> edge-tts + lazy cache -> espeak-ng fallback)
     "tts_backend": os.getenv("BLINDNAV_TTS_BACKEND", "auto"),

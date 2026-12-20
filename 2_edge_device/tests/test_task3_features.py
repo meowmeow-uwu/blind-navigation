@@ -191,3 +191,56 @@ def test_task3_kalman_smoothing_and_per_class_calibrator():
     cal.update_for_class("person", d_us=1.2, d_cam=1.0, track_age=5)
     assert cal.get_scale("person") > 1.0
     assert cal.get_scale("chair") == 1.0
+
+
+def test_geofence_voice_alerts_and_hysteresis():
+    from backend.engine import EdgePipelineEngine
+
+    eng = EdgePipelineEngine()
+    spoken = []
+    eng.speak_tts = lambda text, priority="normal", auto=False: spoken.append((text, priority)) or {"ok": True}
+
+    # No GPS fix and not simulated -> completely silent
+    assert eng._check_geofence_alert(
+        {"has_fix": False, "simulated": False, "home_distance_m": 400.0, "geofence_radius_m": 250.0},
+        now_ts=100.0,
+    ) is None
+    assert spoken == []
+
+    # Breach (> 250m) -> speaks immediately + logs GEONFENCE alert
+    msg1 = eng._check_geofence_alert(
+        {"has_fix": True, "simulated": False, "home_distance_m": 280.0, "geofence_radius_m": 250.0},
+        now_ts=100.0,
+    )
+    assert msg1 and "rời khỏi vùng an toàn" in msg1
+    assert spoken[-1][1] == "emergency"
+    assert any(a["class_name"] == "GEOFENCE" for a in eng._alerts)
+
+    # Still outside within repeat cooldown (10s < 30s) -> silent
+    assert eng._check_geofence_alert(
+        {"has_fix": True, "simulated": False, "home_distance_m": 290.0, "geofence_radius_m": 250.0},
+        now_ts=110.0,
+    ) is None
+
+    # After 31s -> reminds once
+    msg2 = eng._check_geofence_alert(
+        {"has_fix": True, "simulated": False, "home_distance_m": 310.0, "geofence_radius_m": 250.0},
+        now_ts=131.0,
+    )
+    assert msg2 and "vẫn đang ngoài vùng an toàn" in msg2
+
+    # Within hysteresis band (247m > 250-5=245m) -> does NOT flicker recover
+    assert eng._check_geofence_alert(
+        {"has_fix": True, "simulated": False, "home_distance_m": 247.0, "geofence_radius_m": 250.0},
+        now_ts=135.0,
+    ) is None
+    assert eng._geofence_breached is True
+
+    # Clearly back inside safe zone (240m <= 245m) -> speaks recover
+    msg3 = eng._check_geofence_alert(
+        {"has_fix": True, "simulated": False, "home_distance_m": 240.0, "geofence_radius_m": 250.0},
+        now_ts=140.0,
+    )
+    assert msg3 and "quay lại vùng an toàn" in msg3
+    assert eng._geofence_breached is False
+

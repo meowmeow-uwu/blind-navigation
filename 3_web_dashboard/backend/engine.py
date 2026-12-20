@@ -712,7 +712,12 @@ class EdgePipelineEngine:
         self._sos_event: Optional[Dict[str, Any]] = None
         self._sos_latest_image_path: Optional[Path] = None
         self._last_sos_alarm_ts: float = 0.0
+        self._last_sos_repeat_tts_ts: float = 0.0
         self._last_countdown_spoken_s: int = -1
+        # GPS Geofence alert state (hysteresis + anti-spam repeat cooldown)
+        self._geofence_breached: bool = False
+        self._last_geofence_tts_ts: float = 0.0
+        self._last_geofence_alert_ts: float = 0.0
         self._last_known_gps: Dict[str, Any] = {
             "lat": float(cfg["home_lat"]),
             "lon": float(cfg["home_lng"]),
@@ -866,6 +871,23 @@ class EdgePipelineEngine:
         with self._state_lock:
             self._sos_event = sos_payload
             self._last_sos_alarm_ts = time.time()
+            self._last_sos_repeat_tts_ts = time.time()
+            self._alert_seq += 1
+            self._alerts.appendleft({
+                "id": self._alert_seq,
+                "ts": time.strftime("%H:%M:%S"),
+                "class_name": "FALL_SOS",
+                "confidence": 1.0,
+                "distance_m": None,
+                "lane": "system",
+                "risk_score": 1.0,
+                "source": "mpu6050",
+                "level": "dng",
+                "message": f"Phát hiện té ngã (SOS)! GPS=({lat:.5f},{lon:.5f}) impact={sos_payload['imu']['impact_g']}g",
+                "snapshot": snapshot_path_str,
+                "acked": False,
+            })
+            self._unacked_alerts += 1
 
         self.events.log(
             "IMU",
@@ -875,6 +897,75 @@ class EdgePipelineEngine:
         )
         self.speak_tts("Đã gửi tín hiệu cấp cứu", priority="emergency", auto=True)
         self._play_local_beep()
+
+    def _check_geofence_alert(self, g_now: Dict[str, Any], *, now_ts: Optional[float] = None) -> Optional[str]:
+        """
+        Kiểm tra người dùng đi khỏi / quay lại vùng an toàn GPS:
+        - Chỉ cảnh báo khi có GPS fix thật hoặc đang mô phỏng kịch bản geofence.
+        - Có hysteresis 5m chống nhảy liên tục quanh biên ranh giới.
+        - Nói cảnh báo ngay khi vượt biên, nhắc lại mỗi geofence_repeat_s (mặc định 30s),
+          và báo yên tâm khi quay lại vùng an toàn.
+        """
+        has_valid_pos = bool(g_now.get("has_fix") or g_now.get("simulated"))
+        if not has_valid_pos:
+            return None
+        dist_m = g_now.get("home_distance_m")
+        radius_m = g_now.get("geofence_radius_m")
+        if dist_m is None or radius_m is None:
+            return None
+        dist_f = float(dist_m)
+        rad_f = float(radius_m)
+        t = time.time() if now_ts is None else float(now_ts)
+        repeat_s = max(10.0, float(self.config_store.get("geofence_repeat_s", 30.0)))
+        hysteresis_m = 5.0
+        fall_state_now = self._fall_detector.state if self._fall_detector is not None else "NORMAL"
+        in_fall_sos = fall_state_now in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED)
+        tts_on = bool(self.config_store.get("tts_enabled", True))
+
+        if dist_f > rad_f:
+            if not self._geofence_breached:
+                self._geofence_breached = True
+                self._last_geofence_tts_ts = t
+                self._last_geofence_alert_ts = t
+                msg = f"Cảnh báo! Bạn đã rời khỏi vùng an toàn {int(round(dist_f))} mét."
+                with self._state_lock:
+                    self._alert_seq += 1
+                    self._alerts.appendleft({
+                        "id": self._alert_seq,
+                        "ts": time.strftime("%H:%M:%S"),
+                        "class_name": "GEOFENCE",
+                        "confidence": 1.0,
+                        "distance_m": round(dist_f, 1),
+                        "lane": "gps",
+                        "risk_score": 0.92,
+                        "source": "gps",
+                        "level": "wrn",
+                        "message": f"Đã rời vùng an toàn ({dist_f:.0f} m > bán kính {rad_f:.0f} m)",
+                        "snapshot": "",
+                        "acked": False,
+                    })
+                    self._unacked_alerts += 1
+                self.events.log("GPS", "WARN", f"Vượt vùng an toàn: {dist_f:.0f} m / {rad_f:.0f} m", code="GEOFENCE_BREACH")
+                if tts_on and not in_fall_sos:
+                    self.speak_tts(msg, priority="emergency", auto=True)
+                return msg
+            if (t - self._last_geofence_tts_ts) >= repeat_s:
+                self._last_geofence_tts_ts = t
+                msg = f"Cảnh báo! Bạn vẫn đang ngoài vùng an toàn {int(round(dist_f))} mét."
+                if (t - self._last_geofence_alert_ts) >= repeat_s:
+                    self._last_geofence_alert_ts = t
+                    self.events.log("GPS", "WARN", f"Vẫn ngoài vùng an toàn: {dist_f:.0f} m / {rad_f:.0f} m", code="GEOFENCE_BREACH")
+                if tts_on and not in_fall_sos:
+                    self.speak_tts(msg, priority="emergency", auto=True)
+                return msg
+        elif self._geofence_breached and dist_f <= max(0.0, rad_f - hysteresis_m):
+            self._geofence_breached = False
+            msg = "Bạn đã quay lại vùng an toàn."
+            self.events.log("GPS", "INFO", f"Đã quay lại vùng an toàn ({dist_f:.0f} m / {rad_f:.0f} m)", code="GEOFENCE_RECOVER")
+            if tts_on and not in_fall_sos:
+                self.speak_tts(msg, priority="priority", auto=True)
+            return msg
+        return None
 
     def get_sos_status(self) -> Dict[str, Any]:
         fall_st = self._fall_detector.get_status() if self._fall_detector is not None else {"state": "NORMAL", "sos_active": False, "is_countdown": False, "countdown_remaining_s": 0.0}
@@ -1834,17 +1925,23 @@ class EdgePipelineEngine:
                     self._emergency_reason = emg_reason
                 self.events.clear_warning("engine.loop")
 
-                # Update cached last known GPS fix for indoor SOS fallback
+                # Update cached last known GPS fix for indoor SOS fallback & check geofence voice alert
                 g_now = self.gps.get_data()
                 if g_now.get("has_fix"):
                     self._last_known_gps = {"lat": float(g_now["lat"]), "lon": float(g_now["lng"]), "fix": True}
+                self._check_geofence_alert(g_now)
 
                 # Advance FallDetector countdown even without new IMU hardware samples
                 if self._fall_detector is not None:
                     f_state = self._fall_detector.tick()
-                    if f_state == STATE_SOS_TRIGGERED and (time.time() - self._last_sos_alarm_ts >= 3.0):
-                        self._last_sos_alarm_ts = time.time()
-                        self._play_local_beep()
+                    now_sos_ts = time.time()
+                    if f_state == STATE_SOS_TRIGGERED:
+                        if now_sos_ts - self._last_sos_alarm_ts >= 3.0:
+                            self._last_sos_alarm_ts = now_sos_ts
+                            self._play_local_beep()
+                        if bool(self.config_store.get("tts_enabled", True)) and (now_sos_ts - self._last_sos_repeat_tts_ts >= 15.0):
+                            self._last_sos_repeat_tts_ts = now_sos_ts
+                            self.speak_tts("Đã phát hiện té ngã! Cần trợ giúp khẩn cấp!", priority="emergency", auto=True)
 
                 # Compute per-track closing speed & TTC + 3-zone FreePathAdvisor cue
                 now_mono = time.monotonic()
