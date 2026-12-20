@@ -204,15 +204,22 @@ def test_task2_last_known_center_memory():
 
 def test_task2_locked_single_voice_flags():
     engine_src = (DASH_ROOT / "backend" / "engine.py").read_text(encoding="utf-8")
+    config_src = (DASH_ROOT / "backend" / "config.py").read_text(encoding="utf-8")
     audio_src = (EDGE_ROOT / "modules" / "audio" / "audio_manager.py").read_text(encoding="utf-8")
     app_js = (DASH_ROOT / "frontend" / "app.js").read_text(encoding="utf-8")
 
-    assert 'voice_arg = "vi+m3"' in engine_src
-    assert '"-a", "200", "-s", "165", "-p", "48"' in engine_src
+    # Single male voice (vi+m3) with raised pitch (62) and wav cache disabled so female HoaiMy never mixes in
+    assert '"tts_voice": os.getenv("BLINDNAV_TTS_VOICE", "vi+m3")' in config_src
+    assert '"tts_pitch": int(os.getenv("BLINDNAV_TTS_PITCH", "62"))' in config_src
+    assert '"tts_use_wav_cache": False' in config_src
+    assert 'self.config_store.get("tts_use_wav_cache", False)' in engine_src
+    assert 'self.config_store.get("tts_pitch", 62)' in engine_src
     assert 'voice_arg = "vi+m3"' in audio_src
-    assert '"-a", "200", "-s", "165", "-p", "48"' in audio_src
+    assert '"-a", "200", "-s", "165", "-p", "62"' in audio_src
+    assert 'getattr(self, "use_wav_cache", False)' in audio_src
     assert "tts.hardware_played" in app_js
     assert "tts.beep_hardware_played" in app_js
     assert "selectedViVoice" in app_js
+    assert "utt.pitch = 1.15" in app_js
     assert 'osc.type = "sine"' in app_js
     assert "0.04" in app_js

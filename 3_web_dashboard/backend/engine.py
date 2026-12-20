@@ -1128,6 +1128,8 @@ class EdgePipelineEngine:
         ).start()
 
     def _resolve_cache_wav(self, text: str) -> Optional[Path]:
+        if not bool(self.config_store.get("tts_use_wav_cache", False)):
+            return None
         if resolve_audio_cache_path is not None:
             return resolve_audio_cache_path(text)
         return None
@@ -1155,10 +1157,12 @@ class EdgePipelineEngine:
                         if not self._speaker_bin:
                             self._speaker_bin = shutil.which("espeak-ng") or shutil.which("espeak")
                         if self._speaker_bin:
-                            # Task 2: lock fixed voice "vi+m3" and max amplitude -a 200 (never switch male/female)
-                            voice_arg = "vi+m3" if (lang.lower().startswith("vi")) else lang
+                            # Strictly ONE voice (default male "vi+m3"), higher pitch (-p 62), max amplitude (-a 200)
+                            cfg_voice = str(self.config_store.get("tts_voice", "vi+m3") or "vi+m3")
+                            cfg_pitch = str(max(0, min(99, int(self.config_store.get("tts_pitch", 62)))))
+                            voice_arg = cfg_voice if (lang.lower().startswith("vi")) else lang
                             self._tts_proc = subprocess.Popen(
-                                [self._speaker_bin, "-v", voice_arg, "-a", "200", "-s", "165", "-p", "48", text],
+                                [self._speaker_bin, "-v", voice_arg, "-a", "200", "-s", "165", "-p", cfg_pitch, text],
                                 stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL,
                             )

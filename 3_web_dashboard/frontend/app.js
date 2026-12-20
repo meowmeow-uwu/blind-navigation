@@ -53,10 +53,10 @@ function pickAndCacheViVoice() {
 	const voices = window.speechSynthesis.getVoices() || [];
 	const viVoices = voices.filter((v) => (v.lang || "").toLowerCase().startsWith("vi"));
 	if (!viVoices.length) return null;
-	// Prefer Google Tiếng Việt or HoaiMy, lock to ONE voice for the whole session
+	// Lock to ONE Vietnamese voice for the whole session (prefer male NamMinh if present)
 	const preferred =
+		viVoices.find((v) => /namminh|nam minh|male/i.test(v.name || "")) ||
 		viVoices.find((v) => /google/i.test(v.name || "")) ||
-		viVoices.find((v) => /hoaimy|hoài my/i.test(v.name || "")) ||
 		viVoices[0];
 	St.selectedViVoice = preferred;
 	return preferred;
@@ -103,6 +103,7 @@ function speakBrowser(text, priority = "normal") {
 		const utt = new SpeechSynthesisUtterance(text);
 		utt.lang = viVoice.lang || "vi-VN";
 		utt.rate = priority === "emergency" ? 1.08 : 1.00;
+		utt.pitch = 1.15;
 		utt.volume = 1.0;
 		utt.voice = viVoice;
 		window.speechSynthesis.speak(utt);

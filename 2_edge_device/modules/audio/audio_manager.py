@@ -781,7 +781,11 @@ class AudioManager:
             with self._proc_lock:
                 self._current_is_priority = is_priority
                 try:
-                    cached_wav = resolve_audio_cache_path(text) if resolve_audio_cache_path is not None else None
+                    cached_wav = (
+                        resolve_audio_cache_path(text)
+                        if (getattr(self, "use_wav_cache", False) and resolve_audio_cache_path is not None)
+                        else None
+                    )
                     if cached_wav is not None and shutil.which("aplay"):
                         self._current_proc = subprocess.Popen(
                             ["aplay", "-q", str(cached_wav)],
@@ -795,13 +799,13 @@ class AudioManager:
                     elif shutil.which("espeak-ng"):
                         voice_arg = "vi+m3" if str(self.speech_language).lower().startswith("vi") else self.speech_language
                         self._current_proc = subprocess.Popen(
-                            ["espeak-ng", "-v", voice_arg, "-a", "200", "-s", "165", "-p", "48", text],
+                            ["espeak-ng", "-v", voice_arg, "-a", "200", "-s", "165", "-p", "62", text],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                     elif shutil.which("espeak"):
                         voice_arg = "vi+m3" if str(self.speech_language).lower().startswith("vi") else self.speech_language
                         self._current_proc = subprocess.Popen(
-                            ["espeak", "-v", voice_arg, "-a", "200", "-s", "165", "-p", "48", text],
+                            ["espeak", "-v", voice_arg, "-a", "200", "-s", "165", "-p", "62", text],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                 except Exception:
