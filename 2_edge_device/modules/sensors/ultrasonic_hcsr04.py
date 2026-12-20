@@ -74,7 +74,6 @@ class HCSR04Sensor:
         self._error_message = "" if (HAS_RPI_GPIO or allow_simulation) else "Chưa có RPi.GPIO / cảm biến siêu âm"
         self._last_err_reason = ""
         self._fail_count = 0
-        self._last_diag_ts = 0.0
         self._has_valid_once = False
         self.is_manually_overridden = False
 
@@ -116,10 +115,6 @@ class HCSR04Sensor:
         self._last_err_reason = reason
         self._error_message = reason
         self._fail_count += 1
-        now = time.monotonic()
-        if not self._is_simulated and (now - self._last_diag_ts >= 3.0):
-            self._last_diag_ts = now
-            print(f"[ULTRASONIC] ⚠️ Không đo được ({self._fail_count} lần): {reason}")
 
     def _raw_measure(self) -> Optional[float]:
         if self._is_simulated:

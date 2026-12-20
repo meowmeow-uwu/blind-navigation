@@ -658,6 +658,8 @@ class AudioManager:
         self._edge_cli = None
         self._key_locks: Dict[str, threading.Lock] = {}
         self._synth_sem = threading.Semaphore(1)
+        self._prefetch_lock = threading.Lock()
+        self._prefetching_paths: Set[str] = set()
         self._scan_epoch = 0
         self._scan_lock = threading.Lock()
         self._scan_start_pending_epoch: Optional[int] = None
@@ -1103,24 +1105,48 @@ class AudioManager:
                     pass
         threading.Thread(target=_warm, daemon=True).start()
 
-    def _prefetch_wav(self, text: str, epoch: Optional[int] = None):
+    def _prefetch_wav(self, text: str, epoch: Optional[int] = None) -> bool:
         if not self.enable_local_audio or not text:
-            return
+            return False
         raw_path = self._cache_wav_path(text)
         if os.path.isfile(raw_path) and os.path.getsize(raw_path) > 44:
-            return
+            return True
+        with self._prefetch_lock:
+            if raw_path in self._prefetching_paths:
+                return True
+            if self._prefetching_paths:
+                return False
+            self._prefetching_paths.add(raw_path)
+
         def _bg():
-            if not self._synth_sem.acquire(timeout=20.0):
-                return
+            acquired = False
             try:
+                acquired = self._synth_sem.acquire(timeout=20.0)
+                if not acquired:
+                    return
                 if epoch is not None and not self._is_current_scan(epoch):
                     return
                 self._synthesize_wav(text)
             except Exception:
                 pass
             finally:
-                self._synth_sem.release()
-        threading.Thread(target=_bg, daemon=True).start()
+                if acquired:
+                    self._synth_sem.release()
+                with self._prefetch_lock:
+                    self._prefetching_paths.discard(raw_path)
+
+        worker = threading.Thread(target=_bg, daemon=True, name="TTS-Prefetch")
+        try:
+            worker.start()
+            return True
+        except Exception:
+            with self._prefetch_lock:
+                self._prefetching_paths.discard(raw_path)
+            return False
+
+    def prefetch_scan_phrase(self, text: str) -> bool:
+        """Warm one likely scan result while it is visible, before the user presses."""
+        return self._prefetch_wav(text)
 
     def _current_scan_epoch(self) -> int:
         with self._scan_lock:
@@ -1162,7 +1188,7 @@ class AudioManager:
         self.last_voice_time = time.time()
         self.guidance_id += 1
         self.current_guidance_text = msg
-        print(f"🔊 [QUÉT #{self.guidance_id}]: '{msg}'")
+        print(f"🔊 [TTS QUEUE #{self.guidance_id}] Đã xếp câu quét: '{msg}'")
         self._prefetch_wav(msg, epoch=ep)
         try:
             self._speech_queue.put_nowait((msg, False, True, ep))

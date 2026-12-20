@@ -350,6 +350,8 @@ def main():
         print("👉 Chế độ phần cứng thật: tự động báo lỗi rõ ràng nếu thiếu camera / siêu âm / GPS. Nhấn [Q] để thoát.\n")
 
     fps = 0.0
+    last_prefetched_scan_phrase = ""
+    last_scan_prefetch_at = 0.0
     has_display = bool(os.environ.get("DISPLAY")) or (sys.platform == "darwin")
     debug_view = (not args.headless) and HAS_CV2 and has_display
     dev_name = config.get("system", {}).get("device_name", "raspi")
@@ -434,6 +436,16 @@ def main():
             )
             with scan_snapshot_lock:
                 scan_snapshot["phrases"] = phrases
+            if camera_connected and frame is not None and phrases:
+                candidate_phrase = phrases[0]
+                now_m = time.monotonic()
+                if (
+                    candidate_phrase != last_prefetched_scan_phrase
+                    and now_m - last_scan_prefetch_at >= 1.0
+                    and audio.prefetch_scan_phrase(candidate_phrase)
+                ):
+                    last_prefetched_scan_phrase = candidate_phrase
+                    last_scan_prefetch_at = now_m
 
             # Tính FPS và vẽ HUD hoặc màn hình báo lỗi camera
             t_elapsed = time.perf_counter() - t_start
