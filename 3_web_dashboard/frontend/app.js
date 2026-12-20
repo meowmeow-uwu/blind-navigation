@@ -6,6 +6,7 @@ const Titles = {
 	hw: "Phần cứng & Cảnh báo",
 	log: "Nhật ký hệ thống",
 	cfg: "Cài đặt hệ thống",
+	ft: "Fine-tuning YOLO",
 };
 
 const St = {
@@ -21,6 +22,16 @@ const St = {
 	logs: [],
 	lastLogFetch: 0,
 	lastAlertFetch: 0,
+	ftSamples: [],
+	ftClasses: [],
+	ftCurrentId: null,
+	ftAnnotations: [],
+	ftImage: null,
+	ftSelectedBox: -1,
+	ftDrawMode: false,
+	ftDrag: null,
+	ftWs: null,
+	ftLastFinishedJob: null,
 };
 
 const MapRef = { osm: null, tile: null, usr: null, trl: null, hom: null };
@@ -561,6 +572,209 @@ async function reconnectHardware() {
 	}
 }
 
+/* ===== YOLO FINE-TUNING ===== */
+function ftPin() { return el("ft_pin").value.trim(); }
+function ftAuthBody(payload = {}) { return { ...payload, admin_pin: ftPin() }; }
+function ftClassLabel(classId) {
+	const cls = St.ftClasses.find((item) => Number(item.id) === Number(classId));
+	return cls ? cls.display_name : `Lớp ${classId}`;
+}
+
+async function loadFineTuning() {
+	try {
+		const data = await apiFetch("/api/finetuning/state");
+		St.ftClasses = data.classes || [];
+		St.ftSamples = data.samples || [];
+		renderFtClasses();
+		renderFtSamples();
+		renderFtVersions(data.versions || []);
+		el("ft_state").textContent = data.enabled ? `${St.ftClasses.length} lớp · ${St.ftSamples.length} ảnh` : "Cần cấu hình PIN";
+		el("ft_state").className = `tag ${data.enabled ? "ok" : "wrn"}`;
+		if (St.ftCurrentId && St.ftSamples.some((item) => item.id === St.ftCurrentId)) {
+			const current = St.ftSamples.find((item) => item.id === St.ftCurrentId);
+			if (current.status === "approved" || current.status === "rejected") {
+				St.ftAnnotations = current.annotations || [];
+				el("ft_negative").checked = !!current.is_negative;
+				renderFtCanvas(); renderFtAnnotations();
+			}
+		} else if (St.ftSamples.length) {
+			await selectFtSample(St.ftSamples[0].id);
+		}
+		if (data.job) { renderFtJob(data.job); if (data.job.status === "running") followFtJob(data.job.id); }
+	} catch (err) {
+		el("ft_state").textContent = "API chưa sẵn sàng";
+		toast("Không tải được fine-tuning: " + err.message, "err");
+	}
+}
+
+function renderFtClasses() {
+	const options = St.ftClasses.map((item) => `<option value="${item.id}">${item.id} · ${esc(item.display_name)}</option>`).join("");
+	el("ft_new_box_class").innerHTML = options;
+	el("ft_classes").innerHTML = St.ftClasses.map((item) => `<div class="ft-class-chip"><span><strong>${item.id}</strong> ${esc(item.display_name)} <small>${esc(item.name)}</small></span><span>${Number(item.danger).toFixed(2)}${item.builtin ? " · mặc định" : " · mới"}</span></div>`).join("");
+	renderFtAnnotations();
+}
+
+function renderFtSamples() {
+	const box = el("ft_samples");
+	if (!St.ftSamples.length) { box.innerHTML = `<div class="mut">Chưa có ảnh. Chọn ảnh hoặc chụp camera để bắt đầu.</div>`; return; }
+	box.innerHTML = St.ftSamples.map((sample) => `<button type="button" class="ft-sample ${sample.id === St.ftCurrentId ? "act" : ""}" data-sample="${esc(sample.id)}"><img src="${apiUrl(sample.image_url)}" alt=""><span><strong>${esc(sample.filename)}</strong><small>${sample.status === "approved" ? (sample.is_negative ? "Đã duyệt · ảnh nền" : `Đã duyệt · ${sample.annotations.length} hộp`) : sample.status === "rejected" ? "Bỏ qua" : "Chờ duyệt"}</small></span></button>`).join("");
+	box.querySelectorAll("[data-sample]").forEach((button) => button.addEventListener("click", () => selectFtSample(button.dataset.sample)));
+}
+
+async function selectFtSample(sampleId) {
+	const sample = St.ftSamples.find((item) => item.id === sampleId);
+	if (!sample) return;
+	St.ftCurrentId = sampleId;
+	St.ftSelectedBox = -1;
+	St.ftAnnotations = (sample.annotations || []).map((item) => ({ ...item }));
+	St.ftDrawMode = false;
+	el("ft_negative").checked = !!sample.is_negative;
+	el("ft_add_box").disabled = !!sample.is_negative;
+	el("ft_review_title").textContent = sample.filename;
+	el("ft_review_hint").textContent = `${sample.width}×${sample.height} · ${sample.status === "pending" ? "chờ duyệt" : sample.status}`;
+	const image = new Image();
+	image.onload = () => { St.ftImage = image; renderFtCanvas(); };
+	image.onerror = () => toast("Không tải được ảnh xem trước.", "err");
+	image.src = `${apiUrl(sample.image_url)}?t=${Date.now()}`;
+	renderFtSamples(); renderFtAnnotations();
+}
+
+function renderFtCanvas() {
+	const canvas = el("ft_canvas"), empty = el("ft_canvas_empty");
+	if (!St.ftImage) { canvas.classList.add("hid"); empty.classList.remove("hid"); return; }
+	canvas.classList.remove("hid"); empty.classList.add("hid");
+	canvas.width = St.ftImage.naturalWidth; canvas.height = St.ftImage.naturalHeight;
+	const ctx = canvas.getContext("2d"); ctx.clearRect(0, 0, canvas.width, canvas.height); ctx.drawImage(St.ftImage, 0, 0);
+	St.ftAnnotations.forEach((box, index) => {
+		const x = box.x1 * canvas.width, y = box.y1 * canvas.height;
+		const w = (box.x2 - box.x1) * canvas.width, h = (box.y2 - box.y1) * canvas.height;
+		ctx.lineWidth = Math.max(2, canvas.width / 500); ctx.strokeStyle = index === St.ftSelectedBox ? "#facc15" : "#22d3ee"; ctx.fillStyle = index === St.ftSelectedBox ? "rgba(250,204,21,.12)" : "rgba(34,211,238,.10)";
+		ctx.fillRect(x, y, w, h); ctx.strokeRect(x, y, w, h);
+		const title = `${ftClassLabel(box.class_id)}${box.confidence ? ` ${Math.round(box.confidence * 100)}%` : ""}`;
+		ctx.font = `bold ${Math.max(12, canvas.width / 65)}px sans-serif`; const labelW = ctx.measureText(title).width + 12;
+		ctx.fillStyle = index === St.ftSelectedBox ? "#facc15" : "#22d3ee"; ctx.fillRect(x, Math.max(0, y - 26), labelW, 25); ctx.fillStyle = "#08111d"; ctx.fillText(title, x + 6, Math.max(18, y - 8));
+		ctx.fillRect(x + w - 9, y + h - 9, 18, 18);
+	});
+	if (St.ftDrag?.mode === "draw") {
+		const box = St.ftDrag.preview; ctx.strokeStyle = "#facc15"; ctx.lineWidth = Math.max(2, canvas.width / 500); ctx.setLineDash([8, 5]); ctx.strokeRect(box.x1 * canvas.width, box.y1 * canvas.height, (box.x2-box.x1)*canvas.width, (box.y2-box.y1)*canvas.height); ctx.setLineDash([]);
+	}
+}
+
+function renderFtAnnotations() {
+	const host = el("ft_annotations");
+	if (!St.ftAnnotations.length) { host.innerHTML = `<span class="mut">${el("ft_negative").checked ? "Ảnh nền được xác nhận." : "Chưa có hộp. Bấm “Vẽ hộp” rồi kéo trên ảnh."}</span>`; return; }
+	host.innerHTML = St.ftAnnotations.map((box, index) => `<div class="ft-ann ${index === St.ftSelectedBox ? "act" : ""}" data-ann="${index}"><strong>${index + 1}</strong><select aria-label="Lớp bounding box">${St.ftClasses.map((item) => `<option value="${item.id}" ${Number(item.id) === Number(box.class_id) ? "selected" : ""}>${esc(item.display_name)}</option>`).join("")}</select><button class="btn sm dng" type="button" data-delete="${index}">Xóa</button></div>`).join("");
+	host.querySelectorAll(".ft-ann").forEach((row) => {
+		row.addEventListener("click", () => { St.ftSelectedBox = Number(row.dataset.ann); renderFtAnnotations(); renderFtCanvas(); });
+		row.querySelector("select").addEventListener("change", (event) => { St.ftAnnotations[Number(row.dataset.ann)].class_id = Number(event.target.value); renderFtCanvas(); });
+		row.querySelector("[data-delete]").addEventListener("click", (event) => { event.stopPropagation(); St.ftAnnotations.splice(Number(event.currentTarget.dataset.delete), 1); St.ftSelectedBox = -1; renderFtAnnotations(); renderFtCanvas(); });
+	});
+}
+
+function ftPoint(event) {
+	const rect = el("ft_canvas").getBoundingClientRect();
+	return { x: Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)), y: Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height)) };
+}
+function initFtCanvasEvents() {
+	const canvas = el("ft_canvas");
+	canvas.addEventListener("pointerdown", (event) => {
+		if (!St.ftImage) return;
+		const p = ftPoint(event);
+		if (St.ftDrawMode) { St.ftDrag = { mode: "draw", start: p, preview: { x1: p.x, y1: p.y, x2: p.x, y2: p.y } }; canvas.setPointerCapture(event.pointerId); renderFtCanvas(); return; }
+		let hit = -1;
+		for (let i = St.ftAnnotations.length - 1; i >= 0; i--) { const b = St.ftAnnotations[i]; if (p.x >= b.x1 && p.x <= b.x2 && p.y >= b.y1 && p.y <= b.y2) { hit = i; break; } }
+		if (hit < 0) return;
+		St.ftSelectedBox = hit; const b = St.ftAnnotations[hit];
+		const resize = Math.abs(p.x - b.x2) < .035 && Math.abs(p.y - b.y2) < .035;
+		St.ftDrag = { mode: resize ? "resize" : "move", start: p, original: { ...b } }; canvas.setPointerCapture(event.pointerId); renderFtAnnotations();
+	});
+	canvas.addEventListener("pointermove", (event) => {
+		if (!St.ftDrag) return; const p = ftPoint(event), drag = St.ftDrag;
+		if (drag.mode === "draw") drag.preview = { x1: Math.min(drag.start.x, p.x), y1: Math.min(drag.start.y, p.y), x2: Math.max(drag.start.x, p.x), y2: Math.max(drag.start.y, p.y) };
+		else {
+			const b = St.ftAnnotations[St.ftSelectedBox], dx = p.x - drag.start.x, dy = p.y - drag.start.y;
+			if (drag.mode === "move") { const w = drag.original.x2-drag.original.x1, h=drag.original.y2-drag.original.y1; b.x1=Math.max(0,Math.min(1-w,drag.original.x1+dx)); b.y1=Math.max(0,Math.min(1-h,drag.original.y1+dy)); b.x2=b.x1+w; b.y2=b.y1+h; }
+			else { b.x2=Math.max(b.x1+.005,Math.min(1,drag.original.x2+dx)); b.y2=Math.max(b.y1+.005,Math.min(1,drag.original.y2+dy)); }
+		}
+		renderFtCanvas();
+	});
+	canvas.addEventListener("pointerup", () => {
+		if (St.ftDrag?.mode === "draw") { const b = St.ftDrag.preview; if (b.x2-b.x1 > .005 && b.y2-b.y1 > .005) { St.ftAnnotations.push({ class_id: Number(el("ft_new_box_class").value || 0), ...b }); St.ftSelectedBox = St.ftAnnotations.length-1; } St.ftDrawMode = false; }
+		St.ftDrag = null; renderFtCanvas(); renderFtAnnotations();
+	});
+}
+
+async function uploadFtFile(file) {
+	if (file.size > 12 * 1024 * 1024) throw new Error(`${file.name}: vượt quá 12 MB.`);
+	const encoded = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = () => reject(new Error(`Không đọc được ${file.name}.`)); reader.readAsDataURL(file); });
+	const response = await apiFetch("/api/finetuning/samples", { method: "POST", body: JSON.stringify(ftAuthBody({ filename: file.name, image_base64: encoded })) });
+	const sample = response.sample;
+	St.ftSamples.unshift(sample); renderFtSamples(); await selectFtSample(sample.id);
+	toast(`${file.name}: ${sample.suggestion_count || 0} hộp được gợi ý.`, "ok");
+}
+
+async function persistFtSample(status) {
+	if (!St.ftCurrentId) return toast("Hãy chọn một ảnh trước.", "wrn");
+	try {
+		const response = await apiFetch(`/api/finetuning/samples/${St.ftCurrentId}`, { method: "PUT", body: JSON.stringify(ftAuthBody({ annotations: el("ft_negative").checked ? [] : St.ftAnnotations, status, is_negative: el("ft_negative").checked })) });
+		const updated = response.sample; const index = St.ftSamples.findIndex((item) => item.id === updated.id); if (index >= 0) St.ftSamples[index] = updated;
+		St.ftAnnotations = updated.annotations; renderFtSamples(); renderFtAnnotations(); renderFtCanvas();
+		toast(status === "approved" ? "Đã duyệt nhãn và lưu mẫu cho các lượt train sau." : "Đã bỏ qua ảnh.", status === "approved" ? "ok" : "wrn");
+	} catch (err) { toast("Không lưu được nhãn: " + err.message, "err"); }
+}
+
+function renderFtJob(job) {
+	if (!job) return;
+	el("ft_job_msg").textContent = job.message || job.status;
+	el("ft_job_progress").textContent = `${Math.round(job.progress || 0)}%`;
+	el("ft_progress_fill").style.width = `${Math.max(0, Math.min(100, Number(job.progress || 0)))}%`;
+	const metrics = job.metrics || {};
+	const latest = metrics.latest && typeof metrics.latest === "object" ? metrics.latest : metrics;
+	const metricText = Object.entries(latest).filter(([, value]) => Number.isFinite(Number(value))).slice(0, 5).map(([key, value]) => `${key}: ${Number(value).toFixed(4)}`).join(" · ");
+	const historyText = metrics.history?.length ? ` · Đã ghi ${metrics.history.length} epoch` : "";
+	el("ft_job_metrics").textContent = job.error || ((metricText || (job.epoch ? `Epoch ${job.epoch}/${job.epochs}` : "")) + historyText);
+	if ((job.status === "completed" || job.status === "failed") && St.ftLastFinishedJob !== job.id) {
+		St.ftLastFinishedJob = job.id;
+		if (job.status === "completed") loadModelsAndTrackers();
+	}
+}
+
+function followFtJob(jobId) {
+	if (St.ftWs) St.ftWs.close();
+	const host = API_BASE || `${location.protocol}//${location.host}`;
+	const ws = new WebSocket(`${host.replace(/^http/, "ws")}/ws/finetuning/${encodeURIComponent(jobId)}`); St.ftWs = ws;
+	ws.onmessage = (event) => { const data = JSON.parse(event.data); if (data.job) renderFtJob(data.job); };
+	ws.onclose = () => { if (St.ftWs === ws) St.ftWs = null; };
+}
+
+function renderFtVersions(versions) {
+	const host = el("ft_versions");
+	if (!versions.length) { host.innerHTML = `<div class="mut">Chưa có phiên bản model nào.</div>`; return; }
+	host.innerHTML = versions.map((version) => { const meta = version.metadata || {}; const warnings = (meta.warnings || []).map((warning) => `<div class="ft-version-warning">${esc(warning)}</div>`).join(""); return `<div class="ft-version"><div><strong>${esc(meta.name || version.id)}</strong><small>${esc(version.id)} · ${esc(meta.samples?.train ?? "?")} train / ${esc(meta.samples?.validation ?? "?")} validation · ${esc(meta.num_classes ?? "?")} lớp</small>${warnings}</div><span class="tag ok">ONNX + NCNN + PT</span></div>`; }).join("");
+}
+
+function initFineTuning() {
+	initFtCanvasEvents();
+	el("ft_files").addEventListener("change", async (event) => {
+		const files = Array.from(event.target.files || []); event.target.value = "";
+		for (const file of files) { try { await uploadFtFile(file); } catch (err) { toast(err.message, "err"); } }
+		loadFineTuning();
+	});
+	el("ft_capture").addEventListener("click", async () => {
+		try { const response = await fetch(apiUrl(`/api/snapshot?t=${Date.now()}`)); if (!response.ok) throw new Error("Không có khung hình từ camera."); const file = new File([await response.blob()], `camera_${Date.now()}.jpg`, { type: "image/jpeg" }); await uploadFtFile(file); } catch (err) { toast("Không chụp được ảnh: " + err.message, "err"); }
+	});
+	el("ft_add_class").addEventListener("click", async () => {
+		try { await apiFetch("/api/finetuning/classes", { method: "POST", body: JSON.stringify(ftAuthBody({ name: el("ft_class_name").value.trim(), display_name: el("ft_class_display").value.trim(), danger: Number(el("ft_class_danger").value || .5) })) }); el("ft_class_name").value = ""; el("ft_class_display").value = ""; await loadFineTuning(); toast("Đã thêm lớp mới ở cuối danh sách; ID các lớp cũ được giữ nguyên.", "ok"); } catch (err) { toast("Không thêm được lớp: " + err.message, "err"); }
+	});
+	el("ft_add_box").addEventListener("click", () => { if (!St.ftImage) return toast("Hãy chọn ảnh trước.", "wrn"); St.ftDrawMode = true; el("ft_review_hint").textContent = "Kéo trên ảnh để vẽ một bounding box."; });
+	el("ft_negative").addEventListener("change", () => { if (el("ft_negative").checked) { St.ftAnnotations = []; St.ftSelectedBox = -1; } el("ft_add_box").disabled = el("ft_negative").checked; renderFtAnnotations(); renderFtCanvas(); });
+	el("ft_approve").addEventListener("click", () => persistFtSample("approved"));
+	el("ft_reject").addEventListener("click", () => persistFtSample("rejected"));
+	el("ft_delete_sample").addEventListener("click", async () => { if (!St.ftCurrentId) return; try { await apiFetch(`/api/finetuning/samples/${St.ftCurrentId}`, { method: "DELETE", headers: { "X-Admin-PIN": ftPin() } }); St.ftSamples = St.ftSamples.filter((item) => item.id !== St.ftCurrentId); St.ftCurrentId = null; St.ftImage = null; renderFtCanvas(); renderFtSamples(); await loadFineTuning(); } catch (err) { toast("Không xóa được ảnh: " + err.message, "err"); } });
+	el("ft_train").addEventListener("click", async () => { try { const data = await apiFetch("/api/finetuning/train", { method: "POST", body: JSON.stringify(ftAuthBody({ epochs: Number(el("ft_epochs").value || 50) })) }); renderFtJob(data.job); followFtJob(data.job.id); toast("Job YOLO đã chạy nền.", "ok"); } catch (err) { toast("Không khởi chạy được train: " + err.message, "err"); } });
+	loadFineTuning().then((state) => { void state; });
+}
+
 function setTab(t) {
 	St.tab = t;
 	el("pg_ttl").textContent = Titles[t] || "BlindNav Edge";
@@ -572,6 +786,7 @@ function setTab(t) {
 	if (t === "log") fetchLogs();
 	if (t === "alr") fetchAlerts();
 	if (t === "cfg") loadSettings();
+	if (t === "ft") loadFineTuning();
 }
 
 function init() {
@@ -598,6 +813,7 @@ function init() {
 
 	// Nav & controls
 	document.querySelectorAll(".tab").forEach((b) => b.addEventListener("click", () => setTab(b.dataset.tab)));
+	initFineTuning();
 	el("b_menu").addEventListener("click", () => el("sidebar").classList.toggle("open"));
 	el("b_bg").addEventListener("click", toggleBg);
 	el("b_thm").addEventListener("click", () => {

@@ -43,6 +43,9 @@ htmlcov/
 .coverage
 .coverage.*
 .cache
+
+# Fine-tuning uploads, user annotations, SQLite state, and locally trained models
+3_web_dashboard/data/fine_tuning/
 nosetests.xml
 coverage.xml
 *.cover

@@ -21,6 +21,7 @@ WORKSPACE_ROOT = BLIND_NAV_ROOT.parent
 
 MODEL_DEV_DIR = BLIND_NAV_ROOT / "1_model_development"
 EDGE_DEVICE_DIR = BLIND_NAV_ROOT / "2_edge_device"
+FINETUNING_DATA_DIR = Path(os.getenv("BLINDNAV_FINETUNE_DIR", str(DASHBOARD_DIR / "data" / "fine_tuning"))).resolve()
 
 RUNTIME_CONFIG_PATH = BACKEND_DIR / "runtime_config.json"
 

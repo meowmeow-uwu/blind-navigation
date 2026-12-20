@@ -6,13 +6,13 @@ from __future__ import annotations
 
 import logging
 import re
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Dict, List, Optional
 
 import yaml
 
-from .config import COCO_CLASSES, EDGE_DEVICE_DIR, MODEL_DEV_DIR, ROD_CLASSES
+from .config import COCO_CLASSES, EDGE_DEVICE_DIR, FINETUNING_DATA_DIR, MODEL_DEV_DIR, ROD_CLASSES
 
 logger = logging.getLogger("blindnav.models")
 
@@ -51,10 +51,12 @@ class ModelSpec:
     available: bool = True
     recommended: bool = False
     note: str = ""
+    danger_weights: Dict[str, float] = field(default_factory=dict)
 
     def to_public_dict(self) -> Dict:
         data = asdict(self)
         data.pop("classes", None)
+        data.pop("danger_weights", None)
         return data
 
 
@@ -280,6 +282,48 @@ class ModelRegistry:
                     recommended=False,
                     note="Mô hình cải tiến KD + Safety-Aware Training",
                 )
+
+        # 6) Models created from the dashboard fine-tuning workflow.
+        fine_tuning_dir = FINETUNING_DATA_DIR / "models"
+        if fine_tuning_dir.exists():
+            for version_dir in sorted(fine_tuning_dir.iterdir()):
+                meta_path = version_dir / "metadata.json"
+                try:
+                    metadata = yaml.safe_load(meta_path.read_text(encoding="utf-8")) or {}
+                except (OSError, yaml.YAMLError):
+                    continue
+                raw_names = metadata.get("display_names") or metadata.get("names") or []
+                classes = [str(name) for name in raw_names] if isinstance(raw_names, list) else []
+                if not classes:
+                    continue
+                family = str(metadata.get("family") or "YOLOv8n")
+                imgsz = int(metadata.get("imgsz", 320))
+                name = str(metadata.get("name") or f"BlindNav fine-tune {version_dir.name}")
+                danger_weights = {str(k).lower(): float(v) for k, v in (metadata.get("danger_weights") or {}).items()}
+                onnx_path = version_dir / "model.onnx"
+                if onnx_path.is_file():
+                    mid = _slugify(f"finetune_{version_dir.name}_onnx_fp32_{imgsz}")
+                    models[mid] = ModelSpec(
+                        id=mid, name=f"{name} · ONNX FP32 ({imgsz})", family=family,
+                        runtime="onnx", precision="fp32", dataset=f"Custom-{len(classes)}",
+                        imgsz=imgsz, num_classes=len(classes), classes=classes,
+                        path=str(onnx_path), size_mb=_file_mb(onnx_path), available=has_onnx,
+                        recommended=False, note="Fine-tuned từ dashboard; chọn thủ công trong Cài đặt.",
+                        danger_weights=danger_weights,
+                    )
+                ncnn_dir = version_dir / "ncnn"
+                param, binf = ncnn_dir / "model.ncnn.param", ncnn_dir / "model.ncnn.bin"
+                if param.is_file() and binf.is_file():
+                    mid = _slugify(f"finetune_{version_dir.name}_ncnn_fp32_{imgsz}")
+                    models[mid] = ModelSpec(
+                        id=mid, name=f"{name} · NCNN FP32 ({imgsz})", family=family,
+                        runtime="ncnn", precision="fp32", dataset=f"Custom-{len(classes)}",
+                        imgsz=imgsz, num_classes=len(classes), classes=classes,
+                        path=str(ncnn_dir), param_path=str(param), bin_path=str(binf),
+                        size_mb=round(_file_mb(param) + _file_mb(binf), 2), available=has_ncnn,
+                        recommended=False, note="Fine-tuned từ dashboard; chọn thủ công trong Cài đặt.",
+                        danger_weights=danger_weights,
+                    )
 
         self._models = models
 

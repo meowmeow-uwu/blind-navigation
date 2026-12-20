@@ -24,6 +24,7 @@ from pydantic import BaseModel, Field
 from .config import FRONTEND_DIR
 from .engine import EdgePipelineEngine
 from .exceptions import EdgeAppError
+from .finetuning import FineTuningError, FineTuningService
 
 logging.basicConfig(
     level=logging.INFO,
@@ -32,6 +33,7 @@ logging.basicConfig(
 logger = logging.getLogger("blindnav.api")
 
 engine = EdgePipelineEngine()
+finetuning = FineTuningService()
 
 
 # ------------------------------------------------------------------
@@ -77,6 +79,31 @@ class SettingsUpdateRequest(BaseModel):
     target_stream_fps: Optional[int] = Field(None, ge=2, le=25)
     jpeg_quality: Optional[int] = Field(None, ge=40, le=92)
     alert_cooldown_s: Optional[float] = Field(None, ge=1.0, le=60.0)
+
+
+class FineTuneUploadRequest(BaseModel):
+    admin_pin: str = Field(..., max_length=128)
+    filename: str = Field(..., min_length=1, max_length=240)
+    image_base64: str = Field(..., min_length=16, max_length=17_000_000)
+
+
+class FineTuneClassRequest(BaseModel):
+    admin_pin: str = Field(..., max_length=128)
+    name: str = Field(..., min_length=1, max_length=80)
+    display_name: str = Field(..., min_length=1, max_length=80)
+    danger: float = Field(0.50, ge=0.0, le=1.0)
+
+
+class FineTuneSampleRequest(BaseModel):
+    admin_pin: str = Field(..., max_length=128)
+    annotations: List[Dict[str, Any]] = Field(default_factory=list, max_length=200)
+    status: str = Field("pending", pattern="^(pending|approved|rejected)$")
+    is_negative: bool = False
+
+
+class FineTuneStartRequest(BaseModel):
+    admin_pin: str = Field(..., max_length=128)
+    epochs: int = Field(50, ge=1, le=300)
 
 
 # ------------------------------------------------------------------
@@ -159,6 +186,140 @@ async def unhandled_error_handler(_request: Request, exc: Exception):
 # ------------------------------------------------------------------
 # Core REST APIs
 # ------------------------------------------------------------------
+def _require_finetuning_pin(pin: str) -> None:
+    try:
+        finetuning.verify_pin(pin)
+    except FineTuningError as exc:
+        status = 503 if "chưa được bật" in str(exc) else 403
+        raise HTTPException(status_code=status, detail=str(exc)) from exc
+
+
+def _finetune_error(exc: FineTuningError) -> HTTPException:
+    return HTTPException(status_code=400, detail=str(exc))
+
+
+@app.get("/api/finetuning/state")
+async def finetuning_state():
+    return {
+        "ok": True,
+        "enabled": bool(finetuning.pin),
+        "classes": await asyncio.to_thread(finetuning.list_classes),
+        "samples": await asyncio.to_thread(finetuning.list_samples),
+        "job": await asyncio.to_thread(finetuning.current_job),
+        "versions": await asyncio.to_thread(finetuning.list_versions),
+    }
+
+
+@app.post("/api/finetuning/samples")
+async def finetuning_upload(req: FineTuneUploadRequest):
+    _require_finetuning_pin(req.admin_pin)
+    try:
+        sample = await asyncio.to_thread(finetuning.add_image, req.filename, req.image_base64)
+        try:
+            boxes = await asyncio.to_thread(engine.suggest_boxes, finetuning.image_path(sample["id"]))
+        except Exception as exc:
+            logger.info("Could not auto-suggest boxes for %s: %s", sample["id"], exc)
+            boxes = []
+        classes = await asyncio.to_thread(finetuning.list_classes)
+        aliases = {"bicycle": "bike", "potted plant": "plant pot"}
+        class_ids = {}
+        for item in classes:
+            class_ids[item["name"].casefold()] = item["id"]
+            class_ids[item["display_name"].casefold()] = item["id"]
+        mapped = []
+        for box in boxes:
+            label = str(box.get("class_name", "")).casefold()
+            label = aliases.get(label, label)
+            if label in class_ids:
+                mapped.append({**box, "class_id": class_ids[label]})
+        boxes = mapped
+        if boxes:
+            sample = await asyncio.to_thread(finetuning.update_sample, sample["id"], boxes, "pending", False)
+        sample["annotations"] = boxes
+        sample["suggestion_count"] = len(boxes)
+        return {"ok": True, "sample": sample}
+    except FineTuningError as exc:
+        raise _finetune_error(exc) from exc
+
+
+@app.get("/api/finetuning/samples/{sample_id}/image")
+async def finetuning_sample_image(sample_id: str):
+    try:
+        path = await asyncio.to_thread(finetuning.image_path, sample_id)
+    except FineTuningError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return FileResponse(str(path), media_type="image/jpeg")
+
+
+@app.put("/api/finetuning/samples/{sample_id}")
+async def finetuning_update_sample(sample_id: str, req: FineTuneSampleRequest):
+    _require_finetuning_pin(req.admin_pin)
+    try:
+        sample = await asyncio.to_thread(finetuning.update_sample, sample_id, req.annotations, req.status, req.is_negative)
+        return {"ok": True, "sample": sample}
+    except FineTuningError as exc:
+        raise _finetune_error(exc) from exc
+
+
+@app.delete("/api/finetuning/samples/{sample_id}")
+async def finetuning_delete_sample(sample_id: str, request: Request):
+    _require_finetuning_pin(request.headers.get("X-Admin-PIN", ""))
+    try:
+        await asyncio.to_thread(finetuning.delete_sample, sample_id)
+        return {"ok": True}
+    except FineTuningError as exc:
+        raise _finetune_error(exc) from exc
+
+
+@app.post("/api/finetuning/classes")
+async def finetuning_add_class(req: FineTuneClassRequest):
+    _require_finetuning_pin(req.admin_pin)
+    try:
+        item = await asyncio.to_thread(finetuning.add_class, req.name, req.display_name, req.danger)
+        return {"ok": True, "class": item}
+    except FineTuningError as exc:
+        raise _finetune_error(exc) from exc
+
+
+@app.post("/api/finetuning/train")
+async def finetuning_start(req: FineTuneStartRequest):
+    _require_finetuning_pin(req.admin_pin)
+    try:
+        job = await asyncio.to_thread(finetuning.start_training, req.epochs)
+        return {"ok": True, "job": job}
+    except FineTuningError as exc:
+        raise _finetune_error(exc) from exc
+
+
+@app.get("/api/finetuning/jobs")
+async def finetuning_jobs(limit: int = Query(100, ge=1, le=500)):
+    return {"ok": True, "jobs": await asyncio.to_thread(finetuning.list_jobs, limit)}
+
+
+@app.get("/api/finetuning/jobs/{job_id}")
+async def finetuning_job(job_id: str):
+    job = await asyncio.to_thread(finetuning.get_job, job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy job fine-tuning.")
+    return {"ok": True, "job": job}
+
+
+@app.websocket("/ws/finetuning/{job_id}")
+async def ws_finetuning(ws: WebSocket, job_id: str):
+    await ws.accept()
+    try:
+        while True:
+            job = await asyncio.to_thread(finetuning.current_job)
+            await ws.send_json({"job": job if job and job["id"] == job_id else None})
+            if job and job["id"] == job_id and job["status"] in {"completed", "failed"}:
+                return
+            await asyncio.sleep(0.5)
+    except WebSocketDisconnect:
+        return
+    except Exception as exc:
+        logger.debug("Fine-tuning WebSocket closed: %s", exc)
+
+
 @app.get("/api/health")
 async def health():
     warnings = engine.events.get_warnings()

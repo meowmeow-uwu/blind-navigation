@@ -34,6 +34,27 @@ python3 -m uvicorn backend.app:app --host 0.0.0.0 --port 8080
 
 Sau đó mở trình duyệt: `http://<ip-cua-pi>:8080` (hoặc `http://127.0.0.1:8080`).
 
+## Fine-tuning YOLO
+
+Trang **Fine-tuning YOLO** nhận ảnh JPEG, PNG, WebP và HEIC; cần đặt PIN quản trị trước khi bật các thao tác ghi. Ảnh được lưu cục bộ cùng nhãn đã duyệt, trạng thái ảnh nền và các phiên bản model.
+
+Fine-tuning chạy trên PC/máy host có PyTorch và Ultralytics. Không cài phần train trên Raspberry Pi nếu Pi chỉ dùng model đã export. Cài thêm trên host:
+
+```bash
+python -m pip install ultralytics torch torchvision onnx onnxslim pnnx
+```
+
+Đặt biến môi trường `BLINDNAV_ADMIN_PIN` trước khi khởi động backend. Ví dụ PowerShell:
+
+```powershell
+$env:BLINDNAV_ADMIN_PIN = "your-admin-pin"
+python -m uvicorn backend.app:app --host 0.0.0.0 --port 8080
+```
+
+Có thể đặt `BLINDNAV_FINETUNE_DIR` để chuyển thư mục dữ liệu, nếu không dữ liệu nằm trong `3_web_dashboard/data/fine_tuning/` và bị Git ignore. Có thể đặt `BLINDNAV_FINETUNE_CHECKPOINT` để dùng checkpoint khác; mặc định là `2_edge_device/modules/vision_local/models/yolov8n.pt`. Job tạo tập train/validation 80/20 với seed 42, `imgsz=320`, `epochs=50`, `patience=10`, `batch=auto`; job export checkpoint `.pt`, ONNX FP32 và NCNN FP32. Các phiên bản đã train chỉ xuất hiện trong danh sách Cài đặt và không tự kích hoạt.
+
+API fine-tuning: `GET /api/finetuning/state`, `POST /api/finetuning/samples`, `PUT/DELETE /api/finetuning/samples/{id}`, `POST /api/finetuning/classes`, `POST /api/finetuning/train`, `GET /api/finetuning/jobs`, `GET /api/finetuning/jobs/{job_id}` và `WS /ws/finetuning/{job_id}`.
+
 ## Các API chính
 - `GET /api/health` — Kiểm tra tình trạng (`healthy` / `degraded`)
 - `GET /api/status` — Toàn bộ telemetry (model, tracker, camera, ultrasonic, GPS, warnings, CPU/RAM/Temp)

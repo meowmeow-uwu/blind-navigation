@@ -66,12 +66,14 @@ def _compute_risk_score(
     class_name: str,
     bbox: Tuple[int, int, int, int],
     frame_w: int,
+    class_danger_weights: Optional[Dict[str, float]] = None,
 ) -> float:
     s_dist = math.exp(-1.1 * max(0.05, distance_m))
-    s_class = DEFAULT_CLASS_DANGER_WEIGHTS.get(
+    custom = class_danger_weights or {}
+    s_class = custom.get(class_name.lower(), DEFAULT_CLASS_DANGER_WEIGHTS.get(
         class_name.lower(),
         DEFAULT_CLASS_DANGER_WEIGHTS.get("default", 0.50),
-    )
+    ))
     cx = (bbox[0] + bbox[2]) / 2.0
     norm_offset = abs(cx - frame_w / 2.0) / max(1.0, frame_w / 2.0)
     s_heading = max(0.2, 1.0 - norm_offset * 0.7)
@@ -474,6 +476,33 @@ class EdgePipelineEngine:
         with self._frame_lock:
             return self._last_jpeg, self._last_jpeg_id
 
+    def suggest_boxes(self, image_path) -> List[Dict[str, Any]]:
+        """Run the currently active detector over an uploaded review image."""
+        frame = cv2.imread(str(image_path), cv2.IMREAD_COLOR)
+        if frame is None or frame.size == 0:
+            return []
+        img_h, img_w = frame.shape[:2]
+        with self._model_lock:
+            detector = self._detector
+            detections = detector.detect(frame)
+            classes = list(detector.spec.classes)
+        result = []
+        for detection in detections:
+            class_id = int(detection.get("class_id", -1))
+            if class_id < 0 or class_id >= len(classes):
+                continue
+            x1, y1, x2, y2 = (float(v) for v in detection.get("bbox", (0, 0, 0, 0)))
+            result.append({
+                "class_id": class_id,
+                "class_name": str(classes[class_id]),
+                "confidence": float(detection.get("confidence", 0.0)),
+                "x1": max(0.0, min(1.0, x1 / img_w)),
+                "y1": max(0.0, min(1.0, y1 / img_h)),
+                "x2": max(0.0, min(1.0, x2 / img_w)),
+                "y2": max(0.0, min(1.0, y2 / img_h)),
+            })
+        return result
+
     # ------------------------------------------------------------------
     # Main Inference Loop
     # ------------------------------------------------------------------
@@ -493,11 +522,11 @@ class EdgePipelineEngine:
                 img_h, img_w = frame.shape[:2]
 
                 # 1. Detect
-                with self._model_lock:
-                    det = self._detector
-                    spec = self._active_model_spec
                 try:
-                    detections = det.detect(frame)
+                    with self._model_lock:
+                        det = self._detector
+                        spec = self._active_model_spec
+                        detections = det.detect(frame)
                     self._consecutive_inf_errors = 0
                 except InferenceError as exc:
                     detections = []
@@ -565,7 +594,10 @@ class EdgePipelineEngine:
                     else:
                         dist = est_d
                         src = "camera_only"
-                    risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
+                    risk = _compute_risk_score(
+                        dist, trk.class_name, bbox, img_w,
+                        class_danger_weights=spec.danger_weights if spec else None,
+                    )
                     is_emg = (dist < emg_thresh and lane == "center")
                     if is_emg:
                         any_emg = True

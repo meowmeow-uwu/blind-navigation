@@ -52,6 +52,10 @@
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
 				Nhật ký hệ thống
 			</button>
+			<button class="tab" data-tab="ft">
+				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v18M3 12h18"/><circle cx="12" cy="12" r="9"/></svg>
+				Fine-tuning YOLO
+			</button>
 			<button class="tab" data-tab="cfg">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
 				Cài đặt
@@ -346,6 +350,56 @@
 					</div>
 					<div class="term" id="t_term"></div>
 				</div>
+			</section>
+
+			<!-- YOLO FINE-TUNING -->
+			<section class="pg" id="p_ft">
+				<div class="cfg_top">
+					<div><h2 class="h2">Fine-tuning YOLO từ ảnh của bạn</h2><p class="mut">Thêm ảnh, duyệt bounding box, rồi train model detection. Mẫu đã duyệt được giữ lại để train lần sau.</p></div>
+					<span class="tag inf" id="ft_state">Đang tải...</span>
+				</div>
+				<div class="ft-grid">
+					<div class="crd ft-side">
+						<div class="c_tt mb">Ảnh và quyền quản trị</div>
+						<label class="fld">PIN quản trị<input type="password" id="ft_pin" autocomplete="current-password" placeholder="BLINDNAV_ADMIN_PIN"></label>
+						<div class="ft-actions">
+							<label class="btn pri" for="ft_files">Chọn nhiều ảnh</label>
+							<input id="ft_files" type="file" accept="image/jpeg,image/png,image/webp,image/heic,.heic,.heif" multiple hidden>
+							<button class="btn" id="ft_capture" type="button">Chụp ảnh camera</button>
+						</div>
+						<p class="mut">JPEG, PNG, WebP, HEIC · tối đa 12 MB mỗi ảnh.</p>
+						<div class="c_tt ft-subhead">Lớp vật cản</div>
+						<div class="ft-class-form">
+							<label class="fld">Tên lớp (a-z)<input id="ft_class_name" type="text" placeholder="wet_floor"></label>
+							<label class="fld">Tên hiển thị<input id="ft_class_display" type="text" placeholder="Sàn ướt"></label>
+							<label class="fld">Mức nguy hiểm<input id="ft_class_danger" type="number" min="0" max="1" step="0.05" value="0.50"></label>
+							<button class="btn" id="ft_add_class" type="button">Thêm lớp</button>
+						</div>
+						<div class="ft-class-list" id="ft_classes"></div>
+						<div class="c_tt ft-subhead">Ảnh đã thêm</div>
+						<div class="ft-samples" id="ft_samples"></div>
+					</div>
+					<div class="crd ft-review">
+						<div class="ft-review-head">
+							<div><div class="c_tt" id="ft_review_title">Chọn ảnh để duyệt</div><div class="mut" id="ft_review_hint">Kéo để chọn vùng, hoặc chọn hộp để di chuyển.</div></div>
+							<div class="ft-actions"><select id="ft_new_box_class" class="ft-box-class" aria-label="Lớp cho hộp mới"></select><button class="btn sm" id="ft_add_box" type="button">Vẽ hộp</button><button class="btn sm dng" id="ft_delete_sample" type="button">Xóa ảnh</button></div>
+						</div>
+						<div class="ft-canvas-wrap"><canvas id="ft_canvas"></canvas><div id="ft_canvas_empty">Chọn ảnh bên trái để xem và duyệt nhãn.</div></div>
+						<div class="ft-annotations" id="ft_annotations"></div>
+						<div class="ft-review-actions">
+							<label class="ft-check"><input id="ft_negative" type="checkbox"> Xác nhận ảnh nền, không có vật mục tiêu</label>
+							<div class="ft-actions"><button class="btn" id="ft_reject" type="button">Bỏ qua ảnh</button><button class="btn ok" id="ft_approve" type="button">Duyệt nhãn</button></div>
+						</div>
+						<p class="mut">Model đang dùng sẽ gợi ý hộp cho lớp đã biết. Ảnh lớp mới cần vẽ hộp thủ công.</p>
+					</div>
+				</div>
+				<div class="crd ft-training">
+					<div class="cfg_top"><div><div class="c_tt">Train model YOLO</div><p class="mut">Mặc định 320 px, 50 epoch, patience 10, batch tự chọn. Chạy trên máy đang host dashboard.</p></div>
+						<div class="ft-actions"><label class="fld ft-epochs">Epochs<input id="ft_epochs" type="number" min="1" max="300" value="50"></label><button class="btn pri" id="ft_train" type="button">Bắt đầu train</button></div>
+					</div>
+					<div class="ft-job"><div class="ft-job-top"><strong id="ft_job_msg">Chưa có job fine-tuning.</strong><span id="ft_job_progress">0%</span></div><div class="ft-progress"><div id="ft_progress_fill"></div></div><div class="mut" id="ft_job_metrics"></div></div>
+				</div>
+				<div class="crd ft-training"><div class="c_tt mb">Phiên bản model</div><p class="mut">Model mới không tự kích hoạt. Chọn ONNX hoặc NCNN trong Cài đặt → Model &amp; Tracker.</p><div id="ft_versions" class="ft-versions"></div></div>
 			</section>
 
 			<!-- TAB 6: SETTINGS -->
