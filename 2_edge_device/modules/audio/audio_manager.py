@@ -1019,6 +1019,17 @@ class AudioManager:
         except queue.Full:
             return False
 
+    def warmup_phrases(self, phrases: list):
+        if not self.enable_local_audio or not phrases:
+            return
+        def _warm():
+            for txt in phrases:
+                try:
+                    self._synthesize_wav(str(txt))
+                except Exception:
+                    pass
+        threading.Thread(target=_warm, daemon=True).start()
+
     def announce_scene(self, text: str, allow_during_emergency: bool = True) -> bool:
         msg = (text or "").strip()
         if not msg or not self.recognition_enabled:

@@ -30,7 +30,10 @@ def test_audio_recognition_gate_and_emergency():
 		assert aud.current_guidance_text=="Người trước mặt"
 		aud.set_recognition_enabled(False)
 		assert aud.announce_guidance(2,"Electrical Pole","left",2.0) is False
-		assert aud.speak_priority("Đã tắt nhận diện") is True
+		assert aud.speak_priority("Đã tắt chế độ nhận diện") is True
+		assert aud.current_guidance_text=="Đã tắt chế độ nhận diện"
+		assert aud.speak_priority("Đã bật chế độ nhận diện") is True
+		assert aud.current_guidance_text=="Đã bật chế độ nhận diện"
 	finally:
 		aud.stop()
 def test_normalize_pcm16_uniform_rms():

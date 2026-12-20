@@ -247,17 +247,23 @@ def main():
     )
     btn_cfg = config.get("button", {}) if isinstance(config.get("button"), dict) else {}
     def _on_toggle_recognition(enabled: bool):
-        audio.set_recognition_enabled(enabled)
-        scene_speaker.reset()
-        audio.announced_track_ids.clear()
-        for t in tracker.tracks:
-            t.announced = False
         if enabled:
-            audio.speak_priority("Đã bật nhận diện")
-            print("[BUTTON GPIO 12] Nhận diện giọng nói: BẬT")
+            scene_speaker.reset()
+            audio.announced_track_ids.clear()
+            for t in tracker.tracks:
+                t.announced = False
+            audio.speak_priority("Đã bật chế độ nhận diện")
+            audio.set_recognition_enabled(True)
+            print("[BUTTON GPIO 12] Đã bật chế độ nhận diện")
         else:
-            audio.speak_priority("Đã tắt nhận diện")
-            print("[BUTTON GPIO 12] Nhận diện giọng nói: TẮT (chỉ giữ bíp báo động gần)")
+            audio.set_recognition_enabled(False)
+            scene_speaker.reset()
+            audio.announced_track_ids.clear()
+            for t in tracker.tracks:
+                t.announced = False
+            audio.speak_priority("Đã tắt chế độ nhận diện")
+            print("[BUTTON GPIO 12] Đã tắt chế độ nhận diện (chỉ giữ bíp báo động gần)")
+    audio.warmup_phrases(["Đã bật chế độ nhận diện", "Đã tắt chế độ nhận diện"])
     mode_btn = ModeToggleButton(
         pin=btn_cfg.get("recognition_pin", 12),
         debounce_s=btn_cfg.get("debounce_s", 0.25),
