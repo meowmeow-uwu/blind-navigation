@@ -26,7 +26,7 @@ ultrasonic:
   beam_angle_deg: 30.0               # Góc chùm sóng nón của HC-SR04 (~30°, nửa góc 15°)
   min_range_m: 0.03                  # Cự ly đo nhỏ nhất (3 cm)
   max_range_m: 4.0                   # Cự ly đo lớn nhất (4 m)
-  poll_rate_hz: 30                   # Tần số đọc xung siêu âm
+  poll_rate_hz: 16                   # Chu kỳ >= 60ms theo datasheet HC-SR04
   emergency_distance_m: 1.0          # Ngưỡng khoảng cách kích hoạt an toàn khẩn cấp (ISO 15623)
 
 kalman_filter:

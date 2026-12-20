@@ -100,6 +100,33 @@ def test_risk_prioritization():
     assert risk_stairs >= 0.60
 
 
+def test_ultrasonic_diagnostics_and_no_cam_emergency():
+    import types
+    import modules.sensors.ultrasonic_hcsr04 as us_mod
+    s = HCSR04Sensor(allow_simulation=False)
+    s._is_simulated = False
+    s._gpio_ok = True
+    fake_low = types.SimpleNamespace(LOW=0, HIGH=1, output=lambda *_a: None, input=lambda _p: 0)
+    orig_gpio = getattr(us_mod, "GPIO", None)
+    us_mod.GPIO = fake_low
+    try:
+        assert s._raw_measure() is None
+        assert "không lên mức HIGH" in s._error_message
+        fake_high = types.SimpleNamespace(LOW=0, HIGH=1, output=lambda *_a: None, input=lambda _p: 1)
+        us_mod.GPIO = fake_high
+        assert s._raw_measure() is None
+        assert "kẹt mức HIGH" in s._error_message
+    finally:
+        if orig_gpio is not None:
+            us_mod.GPIO = orig_gpio
+        elif hasattr(us_mod, "GPIO"):
+            delattr(us_mod, "GPIO")
+    s.stop()
+    main_src = (BASE_DIR / "main.py").read_text(encoding="utf-8")
+    assert "is_us_emergency = (raw_d is not None) and (raw_d < emg_thresh)" in main_src
+    assert "global_emergency or" not in main_src
+
+
 if __name__ == "__main__":
     print("Running ultrasonic sensor & risk tests...")
     test_emergency_reaction_under_30ms()

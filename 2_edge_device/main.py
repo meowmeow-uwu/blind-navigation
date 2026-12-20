@@ -281,7 +281,9 @@ def main():
     sensor = HCSR04Sensor(
         trig_pin=us_cfg.get("trig_pin", 23),
         echo_pin=us_cfg.get("echo_pin", 24),
-        poll_rate_hz=us_cfg.get("poll_rate_hz", 40),
+        min_range_m=us_cfg.get("min_range_m", 0.03),
+        max_range_m=us_cfg.get("max_range_m", 4.0),
+        poll_rate_hz=us_cfg.get("poll_rate_hz", 16),
         emergency_distance_m=us_cfg.get("emergency_distance_m", 1.0),
         allow_simulation=is_demo
     )
@@ -378,7 +380,7 @@ def main():
                                 camera_error = "Camera chưa đọc được khung hình"
 
             # Đọc khoảng cách siêu âm mới nhất
-            raw_d, _, is_sensor_emergency = sensor.get_latest_reading()
+            raw_d, _, _ = sensor.get_latest_reading()
             us_connected = (raw_d is not None)
             us_error = "" if us_connected else getattr(sensor, "_error_message", "") or "Chưa kết nối cảm biến siêu âm"
 
@@ -392,12 +394,12 @@ def main():
             tracked_items = tracker.update(detections) if detections or tracker.tracks else []
 
             # Hợp nhất cảm biến siêu âm & Xếp hạng nguy cơ (Yêu cầu 2 & 4)
-            fused_results, global_emergency = fusion_engine.fuse(tracked_items, raw_d)
+            fused_results, _ = fusion_engine.fuse(tracked_items, raw_d)
 
-            # Điều phối phản hồi: chỉ bíp siêu âm khi quá gần; chỉ đọc nhận diện khi người dùng bấm nút GPIO 12
-            is_any_emergency = global_emergency or is_sensor_emergency or (raw_d is not None and raw_d < emg_thresh)
-            if is_any_emergency:
-                audio.trigger_emergency(raw_d if raw_d is not None else 0.8)
+            # Điều phối phản hồi: tiếng bíp cảnh báo CHỈ dựa vào số đo siêu âm thực tế; chỉ đọc nhận diện khi bấm nút GPIO 12
+            is_us_emergency = (raw_d is not None) and (raw_d < emg_thresh)
+            if is_us_emergency:
+                audio.trigger_emergency(raw_d)
             else:
                 audio.clear_emergency()
             if scan_event.is_set():
@@ -431,7 +433,7 @@ def main():
                     frame=frame,
                     fused_results=fused_results,
                     us_dist=raw_d,
-                    is_emergency=is_any_emergency,
+                    is_emergency=is_us_emergency,
                     fps=fps,
                     recognition_enabled=mode_btn.enabled
                 )
@@ -462,7 +464,7 @@ def main():
             ]
             audio.update_telemetry({
                 "device_name": dev_name,
-                "emergency": bool(is_any_emergency),
+                "emergency": bool(is_us_emergency),
                 "camera": {
                     "connected": bool(camera_connected),
                     "error": camera_error,

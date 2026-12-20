@@ -72,10 +72,16 @@ class HCSR04Sensor:
         self._is_simulated = use_sim
         self._gpio_ok = False
         self._error_message = "" if (HAS_RPI_GPIO or allow_simulation) else "Chưa có RPi.GPIO / cảm biến siêu âm"
+        self._last_err_reason = ""
+        self._fail_count = 0
+        self._last_diag_ts = 0.0
+        self._has_valid_once = False
         self.is_manually_overridden = False
 
         if HAS_RPI_GPIO:
             self._setup_gpio()
+        elif not allow_simulation:
+            print(f"[ULTRASONIC] ❌ Không nạp được thư viện RPi.GPIO. Kiểm tra cài đặt rpi-lgpio / RPi.GPIO.")
 
     def set_emergency_callback(self, cb: Callable[[float], None]):
         """Đăng ký callback gọi tức thời (< 30ms) khi cảm biến phát hiện cự ly khẩn cấp."""
@@ -88,9 +94,13 @@ class HCSR04Sensor:
             GPIO.setup(self.trig_pin, GPIO.OUT)
             GPIO.setup(self.echo_pin, GPIO.IN)
             GPIO.output(self.trig_pin, GPIO.LOW)
-            time.sleep(0.05)
+            time.sleep(0.06)
             self._gpio_ok = True
             self._error_message = ""
+            if not self._is_simulated:
+                self.poll_interval = max(self.poll_interval, 0.06)
+                idle_echo = int(GPIO.input(self.echo_pin))
+                print(f"[ULTRASONIC] ✅ Đã khởi tạo HC-SR04 (TRIG=GPIO{self.trig_pin}, ECHO=GPIO{self.echo_pin}, chu kỳ={int(self.poll_interval*1000)}ms, ECHO nghỉ={idle_echo})")
         except Exception as e:
             self._gpio_ok = False
             if self.allow_simulation:
@@ -100,6 +110,16 @@ class HCSR04Sensor:
                 logger.error(f"[DISTANCE SENSOR] Lỗi GPIO: {e}. Không chuyển sang mô phỏng.")
                 self._is_simulated = False
                 self._error_message = f"Lỗi GPIO cảm biến siêu âm: {e}"
+                print(f"[ULTRASONIC] ❌ Lỗi khởi tạo GPIO (TRIG={self.trig_pin}, ECHO={self.echo_pin}): {e}")
+
+    def _record_error(self, reason: str):
+        self._last_err_reason = reason
+        self._error_message = reason
+        self._fail_count += 1
+        now = time.monotonic()
+        if not self._is_simulated and (now - self._last_diag_ts >= 3.0):
+            self._last_diag_ts = now
+            print(f"[ULTRASONIC] ⚠️ Không đo được ({self._fail_count} lần): {reason}")
 
     def _raw_measure(self) -> Optional[float]:
         if self._is_simulated:
@@ -108,30 +128,48 @@ class HCSR04Sensor:
             return None
 
         try:
+            if GPIO.input(self.echo_pin) == GPIO.HIGH:
+                self._record_error(f"Chân ECHO GPIO{self.echo_pin} bị kẹt mức HIGH trước khi phát xung (kiểm tra GND chung và cầu phân áp 1k/2k)")
+                return None
+
+            GPIO.output(self.trig_pin, GPIO.LOW)
+            time.sleep(0.000002)
             GPIO.output(self.trig_pin, GPIO.HIGH)
-            time.sleep(0.00001)
+            time.sleep(0.000010)
             GPIO.output(self.trig_pin, GPIO.LOW)
 
-            pulse_start = time.time()
-            timeout = pulse_start + 0.03
+            t_start = time.perf_counter()
+            wait_high_end = t_start + 0.035
 
+            pulse_start = t_start
             while GPIO.input(self.echo_pin) == GPIO.LOW:
-                pulse_start = time.time()
-                if pulse_start > timeout:
+                pulse_start = time.perf_counter()
+                if pulse_start > wait_high_end:
+                    self._record_error(f"Chân ECHO GPIO{self.echo_pin} không lên mức HIGH (kiểm tra nguồn VCC 5V, dây TRIG GPIO{self.trig_pin}, ECHO hoặc lỏng dây)")
                     return None
 
-            pulse_end = time.time()
+            pulse_end = pulse_start
+            wait_low_end = pulse_start + 0.035
             while GPIO.input(self.echo_pin) == GPIO.HIGH:
-                pulse_end = time.time()
-                if pulse_end > timeout:
+                pulse_end = time.perf_counter()
+                if pulse_end > wait_low_end:
+                    self._record_error(f"Chân ECHO GPIO{self.echo_pin} không hạ về LOW (vật quá xa >4m hoặc lỗi cầu phân áp/GND)")
                     return None
 
             duration = pulse_end - pulse_start
             distance_m = (duration * 343.0) / 2.0
             if self.min_range_m <= distance_m <= self.max_range_m:
+                if self._fail_count > 0 or not self._has_valid_once:
+                    print(f"[ULTRASONIC] ✅ Đo được khoảng cách: {distance_m:.2f} m ({distance_m*100:.1f} cm)")
+                self._has_valid_once = True
+                self._fail_count = 0
+                self._error_message = ""
+                self._last_err_reason = ""
                 return distance_m
+            self._record_error(f"Ngoài phạm vi đo ({distance_m:.2f}m, hợp lệ {self.min_range_m:.2f}-{self.max_range_m:.2f}m)")
             return None
-        except Exception:
+        except Exception as e:
+            self._record_error(f"Lỗi đọc GPIO: {e}")
             return None
 
     def _poll_loop(self):
