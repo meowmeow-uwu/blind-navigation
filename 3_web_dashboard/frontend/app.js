@@ -58,10 +58,10 @@ function pickAndCacheViVoice() {
 	const voices = window.speechSynthesis.getVoices() || [];
 	const viVoices = voices.filter((v) => (v.lang || "").toLowerCase().startsWith("vi"));
 	if (!viVoices.length) return null;
-	// Lock to ONE natural Vietnamese female voice matching HoaiMyNeural offline WAV cache
+	// Prefer Google's Vietnamese voice when the browser exposes it.
 	const preferred =
-		viVoices.find((v) => /hoaimy|hoài my/i.test(v.name || "")) ||
 		viVoices.find((v) => /google/i.test(v.name || "")) ||
+		viVoices.find((v) => /hoaimy|hoài my/i.test(v.name || "")) ||
 		viVoices[0];
 	St.selectedViVoice = preferred;
 	return preferred;

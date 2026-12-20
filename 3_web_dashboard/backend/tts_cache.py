@@ -180,12 +180,15 @@ class LazyNeuralTTSCache:
         if not self.enabled or not text.strip():
             return None, "none"
         primary = self.active_backend_name()
-        candidates = []
-        if primary in ("piper", "edge_tts", "google_tts"):
-            candidates.append(primary)
-        for b in ("piper", "google_tts", "edge_tts"):
-            if b not in candidates:
-                candidates.append(b)
+        # An explicit backend selection must not silently play audio cached from
+        # another voice. Auto mode may still reuse a natural cache from any backend.
+        if self.backend_pref in ("google_tts", "google", "gtts", "piper", "edge_tts"):
+            candidates = [primary]
+        else:
+            candidates = [primary] if primary in ("piper", "edge_tts", "google_tts") else []
+            for b in ("piper", "google_tts", "edge_tts"):
+                if b not in candidates:
+                    candidates.append(b)
         for b in candidates:
             p = self.cache_path(text, b)
             if p.is_file() and p.stat().st_size > 1000:
@@ -342,10 +345,6 @@ class LazyNeuralTTSCache:
             order = ["piper"]
         elif primary == "google_tts":
             order = ["google_tts"]
-            if self.has_piper():
-                order.insert(0, "piper")
-            if self.has_edge_tts():
-                order.append("edge_tts")
         elif primary == "edge_tts":
             order = ["edge_tts"]
             if self.has_piper():

@@ -1440,10 +1440,14 @@ class EdgePipelineEngine:
         """
         while self._running:
             try:
-                text, lang, is_priority = self._tts_queue.get(timeout=0.25)
+                text, lang, is_priority, queued_at, is_auto, is_emergency = self._tts_queue.get(timeout=0.25)
             except queue.Empty:
                 continue
             if self._emergency and not is_priority:
+                continue
+            # Google TTS may take a while over the network. Old automatic guidance
+            # is unsafe to play after the obstacle/event that caused it has passed.
+            if is_auto and not is_emergency and time.monotonic() - queued_at > 3.0:
                 continue
 
             wav_path = self._resolve_cache_wav(text)
@@ -1461,6 +1465,10 @@ class EdgePipelineEngine:
             proc = None
             with self._tts_proc_lock:
                 try:
+                    # Synthesis itself may have blocked on the network. Check again
+                    # immediately before starting playback so stale cues are dropped.
+                    if is_auto and not is_emergency and time.monotonic() - queued_at > 3.0:
+                        continue
                     if wav_path is not None and self._aplay_bin:
                         cmd = [self._aplay_bin, "-q", str(wav_path)] if self._aplay_bin.endswith("aplay") else [self._aplay_bin, str(wav_path)]
                         self._tts_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -1561,7 +1569,7 @@ class EdgePipelineEngine:
                     except queue.Empty:
                         break
             try:
-                self._tts_queue.put_nowait((clean, lang, is_prio))
+                self._tts_queue.put_nowait((clean, lang, is_prio, time.monotonic(), auto, priority == "emergency"))
                 spoken = True
             except queue.Full:
                 pass
