@@ -211,41 +211,44 @@ class LazyNeuralTTSCache:
                 pass
         return False
 
-    def _synth_edge_tts(self, text: str, out_wav: Path) -> bool:
+    def _synth_edge_tts(self, text: str, out_wav: Path, *, timeout_s: float = 6.0, retries: int = 1) -> bool:
         if not self._has_edge_tts:
             return False
         if time.monotonic() < self._edge_disabled_until:
             return False
-        with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
-            raw_mp3 = Path(tf.name)
-        try:
-            import edge_tts
+        import edge_tts
 
-            # Only send pitch param when non-zero (avoids occasional edge-tts WS stalls with custom Hz)
-            kwargs = {"rate": self.edge_rate}
-            if self.edge_pitch and self.edge_pitch not in ("+0Hz", "0Hz", "-0Hz"):
-                kwargs["pitch"] = self.edge_pitch
+        kwargs = {"rate": self.edge_rate}
+        if self.edge_pitch and self.edge_pitch not in ("+0Hz", "0Hz", "-0Hz"):
+            kwargs["pitch"] = self.edge_pitch
 
-            async def _run() -> None:
-                comm = edge_tts.Communicate(text, self.edge_voice, **kwargs)
-                await asyncio.wait_for(comm.save(str(raw_mp3)), timeout=2.5)
-
-            asyncio.run(_run())
-            if self._normalize_to_wav(raw_mp3, out_wav):
-                self._edge_fail_streak = 0
-                return True
-        except Exception as exc:
-            self._edge_fail_streak += 1
-            if self._edge_fail_streak >= 2:
-                self._edge_disabled_until = time.monotonic() + 60.0
-                logger.warning("edge-tts stalled/failed twice; pausing online synth for 60s (%s)", exc)
-            else:
-                logger.debug("edge-tts synthesis failed: %s", exc)
-        finally:
+        for attempt in range(max(1, retries + 1)):
+            with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
+                raw_mp3 = Path(tf.name)
             try:
-                raw_mp3.unlink(missing_ok=True)
-            except Exception:
-                pass
+                async def _run() -> None:
+                    comm = edge_tts.Communicate(text, self.edge_voice, **kwargs)
+                    await asyncio.wait_for(comm.save(str(raw_mp3)), timeout=float(timeout_s))
+
+                asyncio.run(_run())
+                if self._normalize_to_wav(raw_mp3, out_wav):
+                    self._edge_fail_streak = 0
+                    return True
+            except Exception as exc:
+                if attempt < retries:
+                    time.sleep(0.25)
+                    continue
+                self._edge_fail_streak += 1
+                if self._edge_fail_streak >= 3:
+                    self._edge_disabled_until = time.monotonic() + 20.0
+                    logger.warning("edge-tts failed 3x; pausing online synth for 20s (%s)", exc)
+                else:
+                    logger.debug("edge-tts synthesis failed: %s", exc)
+            finally:
+                try:
+                    raw_mp3.unlink(missing_ok=True)
+                except Exception:
+                    pass
         return False
 
     def get_or_synthesize(self, text: str) -> Tuple[Optional[Path], str]:

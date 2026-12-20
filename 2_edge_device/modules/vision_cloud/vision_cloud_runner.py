@@ -29,10 +29,33 @@ DEFAULT_KEEP_ALIVE = os.getenv("OLLAMA_KEEP_ALIVE", "30m")
 
 SYSTEM_PROMPT = (
     "Bạn đang dẫn đường cho người khiếm thị. "
-    "Nhìn ảnh và mô tả cực ngắn trong đúng 1 đến 2 câu tiếng Việt tự nhiên: "
-    "nêu vật cản chính trước mặt, vị trí trái/phải/giữa và hướng đi an toàn. "
-    "Không đánh số, không mở đầu dài dòng, không giải thích thêm."
+    "Mô tả cảnh bằng đúng 1 đến 2 câu tiếng Việt thật tự nhiên, tối đa 25 từ. "
+    "Chỉ nêu vật cản quan trọng nhất và nên đi trái, phải hay đi thẳng. "
+    "Tuyệt đối không liệt kê kiểu 'Vị trí trái:', 'Vị trí giữa:', không đánh số, không giải thích dài."
 )
+
+
+def _trim_vlm_text(raw_text: str, max_sentences: int = 2, max_chars: int = 140) -> str:
+    """Hard-limit VLM speech to 1-2 short natural sentences so TTS stays fast & uncluttered."""
+    cleaned = " ".join(ln.strip(" -*•\t") for ln in (raw_text or "").splitlines() if ln.strip()).strip()
+    if not cleaned:
+        return ""
+    # Split on sentence-ending punctuation while keeping delimiters
+    import re
+    parts = re.split(r"(?<=[.!?])\s+", cleaned)
+    kept = []
+    for p in parts:
+        p = p.strip()
+        if not p:
+            continue
+        kept.append(p)
+        if len(kept) >= max_sentences:
+            break
+    out = " ".join(kept)
+    if len(out) > max_chars:
+        cut = out[:max_chars].rsplit(" ", 1)[0].rstrip(",;:")
+        out = (cut + ".") if cut else out[:max_chars]
+    return out
 
 _SINGLE_FLIGHT_LOCK = threading.Lock()
 
@@ -125,15 +148,14 @@ def describe_scene(
             ],
             "options": {
                 "temperature": 0.25,
-                "num_predict": 64,
+                "num_predict": 48,
             },
         }
         resp = requests.post(endpoint, json=payload, timeout=(2.5, float(timeout_s)))
         resp.raise_for_status()
         data = resp.json()
         raw_text = str((data.get("message") or {}).get("content") or "").strip()
-        # Keep output crisp (single line, no markdown bullets)
-        text = " ".join(ln.strip(" -*•\t") for ln in raw_text.splitlines() if ln.strip()).strip()
+        text = _trim_vlm_text(raw_text, max_sentences=2, max_chars=140)
         latency = round(time.perf_counter() - t0, 2)
 
         if cancel_event is not None and cancel_event.is_set():

@@ -1485,7 +1485,7 @@ class EdgePipelineEngine:
                     self.events.log("AUDIO_TTS", "WARN", f"Lỗi phát loa ({exc}).")
             if proc is not None:
                 try:
-                    proc.wait(timeout=5.0)
+                    proc.wait(timeout=12.0 if is_priority else 6.0)
                 except Exception:
                     self._preempt_speech()
                 with self._tts_proc_lock:

@@ -284,6 +284,11 @@ def test_vlm_runner_resize_defaults_and_single_flight_lock():
     dec = cv2.imdecode(arr, cv2.IMREAD_COLOR)
     assert max(dec.shape[:2]) == 416
 
+    # Hard cap to 2 natural sentences / <= 140 chars
+    long_txt = "Câu một rất ngắn. Câu hai cũng ngắn gọn. Câu ba phải bị cắt bỏ hoàn toàn."
+    trimmed = vr._trim_vlm_text(long_txt, max_sentences=2, max_chars=140)
+    assert "Câu ba" not in trimmed and "Câu một" in trimmed and "Câu hai" in trimmed
+
     # Single-flight lock rejects concurrent request cleanly
     assert vr._SINGLE_FLIGHT_LOCK.acquire(blocking=False)
     try:

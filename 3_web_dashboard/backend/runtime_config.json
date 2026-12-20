@@ -65,7 +65,7 @@
   "tts_edge_pitch": "+0Hz",
   "tts_edge_rate": "+5%",
   "tts_piper_model": "",
-  "tts_pitch": 55,
+  "tts_pitch": 70,
   "tts_use_wav_cache": true,
   "tts_lazy_cache_enabled": true,
   "camera_fx": 480.0,

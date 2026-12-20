@@ -180,7 +180,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "tts_edge_pitch": os.getenv("BLINDNAV_TTS_EDGE_PITCH", "+0Hz"),
     "tts_edge_rate": os.getenv("BLINDNAV_TTS_EDGE_RATE", "+5%"),
     "tts_piper_model": os.getenv("BLINDNAV_PIPER_MODEL", ""),
-    "tts_pitch": int(os.getenv("BLINDNAV_TTS_PITCH", "55")),
+    "tts_pitch": int(os.getenv("BLINDNAV_TTS_PITCH", "70")),
     "tts_use_wav_cache": True,
     "tts_lazy_cache_enabled": True,
     # Camera calibration defaults (Task 3 - Section 4.2)
