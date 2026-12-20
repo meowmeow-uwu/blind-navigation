@@ -34,13 +34,21 @@ def test_audio_recognition_gate_and_emergency():
 	finally:
 		aud.stop()
 def test_normalize_pcm16_uniform_rms():
+	import io,wave
+	from modules.audio.audio_manager import BEEP_WAV_PATH,_create_local_beep_wav
 	t=np.linspace(0,0.5,11025,endpoint=False)
 	quiet=(np.sin(2*np.pi*440*t)*0.05*32767).astype(np.int16).tobytes()
 	loud=(np.sin(2*np.pi*440*t)*0.90*32767).astype(np.int16).tobytes()
-	nq=np.frombuffer(normalize_pcm16(quiet,target_rms=0.22,volume_pct=85),dtype=np.int16).astype(np.float32)/32768.0
-	nl=np.frombuffer(normalize_pcm16(loud,target_rms=0.22,volume_pct=85),dtype=np.int16).astype(np.float32)/32768.0
-	rms_q=float(np.sqrt(np.mean(nq**2)))
-	rms_l=float(np.sqrt(np.mean(nl**2)))
+	nq=np.frombuffer(normalize_pcm16(quiet,target_rms=0.38,volume_pct=100),dtype=np.int16).astype(np.float32)/32768.0
+	nl=np.frombuffer(normalize_pcm16(loud,target_rms=0.38,volume_pct=100),dtype=np.int16).astype(np.float32)/32768.0
+	rms_q=float(np.sqrt(np.mean(nq[np.abs(nq)>0.015]**2)))
+	rms_l=float(np.sqrt(np.mean(nl[np.abs(nl)>0.015]**2)))
 	assert abs(rms_q-rms_l)<0.02
-	assert float(np.max(np.abs(nl)))<=0.93
+	assert rms_q>=0.36
+	assert float(np.max(np.abs(nl)))<=0.96
+	_create_local_beep_wav()
+	with wave.open(BEEP_WAV_PATH,"rb") as wf:
+		bp=np.frombuffer(wf.readframes(wf.getnframes()),dtype=np.int16).astype(np.float32)/32768.0
+	rms_beep=float(np.sqrt(np.mean(bp**2)))
+	assert rms_beep<rms_q
 	assert LABEL_SHORT_VI["electrical pole"]=="Cột điện"

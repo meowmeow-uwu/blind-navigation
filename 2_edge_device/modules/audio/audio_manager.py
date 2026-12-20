@@ -44,17 +44,23 @@ BEEP_WAV_PATH = "/tmp/pbl6_short_beep.wav"
 
 
 def _create_local_beep_wav():
-    """Tạo file wav tiếng bíp 50ms (tần số 1400Hz) chuẩn PCM 16-bit."""
+    """Tạo file wav tiếng bíp 50ms (1400Hz) đã cân bằng độ lớn với giọng TTS."""
     try:
         sample_rate = 22050
         duration = 0.05
         n_samples = int(sample_rate * duration)
+        fade_n = max(1, int(sample_rate * 0.003))
         with wave.open(BEEP_WAV_PATH, "wb") as f:
             f.setnchannels(1)
             f.setsampwidth(2)
             f.setframerate(sample_rate)
             for i in range(n_samples):
-                val = int(28000.0 * math.sin(2.0 * math.pi * 1400.0 * (i / sample_rate)))
+                env = 1.0
+                if i < fade_n:
+                    env = i / fade_n
+                elif i >= n_samples - fade_n:
+                    env = (n_samples - 1 - i) / fade_n
+                val = int(11500.0 * env * math.sin(2.0 * math.pi * 1400.0 * (i / sample_rate)))
                 f.writeframes(struct.pack("<h", val))
     except Exception:
         pass
@@ -105,27 +111,26 @@ LABEL_SHORT_VI = {
 TTS_CACHE_DIR = os.path.join(tempfile.gettempdir(), "pbl6_tts_cache")
 
 
-def normalize_pcm16(raw_pcm: bytes, target_rms: float = 0.22, volume_pct: int = 85) -> bytes:
-    """Chuẩn hóa độ lớn RMS đồng đều cho mọi câu giọng nói để âm lượng luôn thống nhất."""
+def normalize_pcm16(raw_pcm: bytes, target_rms: float = 0.38, volume_pct: int = 100) -> bytes:
+    """Chuẩn hóa độ lớn RMS đồng đều, giới hạn mềm để giọng rõ và không rè."""
     if not raw_pcm or len(raw_pcm) < 2:
         return raw_pcm
     arr = np.frombuffer(raw_pcm, dtype=np.int16).astype(np.float32) / 32768.0
     if arr.size == 0:
         return raw_pcm
-    active = arr[np.abs(arr) > 0.015]
+    active = arr[np.abs(arr) > 0.005]
     rms = float(np.sqrt(np.mean((active if active.size > 0 else arr) ** 2)))
     if rms > 1e-4:
-        gain = min(6.0, float(target_rms) / rms)
+        gain = min(12.0, float(target_rms) / rms)
         arr = arr * gain
+    if float(np.max(np.abs(arr))) > 0.95:
+        arr = np.tanh(arr) / float(np.tanh(1.0)) * 0.95
     vol_scale = max(0.0, min(1.0, float(volume_pct) / 100.0))
     arr = arr * vol_scale
-    peak = float(np.max(np.abs(arr)))
-    if peak > 0.92:
-        arr = arr * (0.92 / peak)
     return (np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
 
 
-def normalize_wav_bytes(wav_bytes: bytes, target_rms: float = 0.22, volume_pct: int = 85) -> bytes:
+def normalize_wav_bytes(wav_bytes: bytes, target_rms: float = 0.38, volume_pct: int = 100) -> bytes:
     """Chuẩn hóa biên độ RMS cho dữ liệu WAV PCM16."""
     try:
         with wave.open(io.BytesIO(wav_bytes), "rb") as rf:
@@ -445,10 +450,11 @@ class AudioManager:
         self.tts_gender = "female"
         self.espeak_voice = "vi+f3"
         self.espeak_pitch = 55
-        self.tts_target_rms = 0.22
+        self.tts_target_rms = 0.38
         self.piper_model = ""
         self._active_engine = "none"
         self._resolved_espeak_voice = "vi"
+        _create_local_beep_wav()
         os.makedirs(TTS_CACHE_DIR, exist_ok=True)
         self._resolve_tts_engine()
         self._boost_system_volume()
@@ -737,7 +743,7 @@ class AudioManager:
                         raw_wav = None
         if not raw_wav:
             return None
-        return normalize_wav_bytes(raw_wav, target_rms=self.tts_target_rms, volume_pct=self.speaker_volume)
+        return normalize_wav_bytes(raw_wav, target_rms=self.tts_target_rms, volume_pct=100)
 
     def _play_wav_bytes(self, wav_bytes: bytes):
         if not wav_bytes:
@@ -889,7 +895,7 @@ class AudioManager:
 
     def _play_local_beep(self):
         """Phát 1 tiếng bíp cục bộ trên máy tính/Raspberry Pi."""
-        if not self.enable_local_audio or not self.beep_enabled:
+        if not self.enable_local_audio or not self.beep_enabled or self.speaker_volume <= 0:
             return
 
         def _worker():
@@ -923,14 +929,19 @@ class AudioManager:
             return
         try:
             if shutil.which("wpctl"):
-                subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"],
+                subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "1" if pct == 0 else "0"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
                 subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{pct / 100.0:.2f}"],
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-            elif shutil.which("amixer"):
-                for ctrl in ("PCM", "Headphone", "Master"):
-                    subprocess.run(["amixer", "sset", ctrl, f"{pct}%", "unmute"],
+            if shutil.which("amixer"):
+                state = "mute" if pct == 0 else "unmute"
+                for ctrl in ("Master", "PCM", "Headphone", "Speaker"):
+                    subprocess.run(["amixer", "sset", ctrl, f"{pct}%", state],
                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                for card_idx in (1, 2):
+                    for ctrl in ("Master", "PCM", "Headphone", "Speaker"):
+                        subprocess.run(["amixer", "-c", str(card_idx), "sset", ctrl, f"{pct}%", state],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
         except Exception:
             pass
 
@@ -966,7 +977,7 @@ class AudioManager:
                 pass
         if "tts_target_rms" in audio_cfg:
             try:
-                self.tts_target_rms = max(0.05, min(0.45, float(audio_cfg["tts_target_rms"])))
+                self.tts_target_rms = max(0.10, min(0.55, float(audio_cfg["tts_target_rms"])))
             except Exception:
                 pass
         if "piper_model" in audio_cfg:
