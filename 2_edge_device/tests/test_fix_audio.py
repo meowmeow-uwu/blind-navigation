@@ -22,6 +22,8 @@ from modules.audio.vi_labels import (
 from core.free_path_advisor import FreePathAdvisor
 from backend.engine import (
     BEEP_WAV_PATH,
+    MotionChangeGate,
+    _ascii_display_label,
     _classify_lane_hysteresis,
     _ensure_beep_wav,
     EdgePipelineEngine,
@@ -101,3 +103,54 @@ def test_slugify_and_cache_key_mapping():
     assert slugify_vi("Xe máy bên trái") == "xe_may_ben_trai"
     assert slugify_vi("Cầu thang bên phải") == "cau_thang_ben_phai"
     assert slugify_vi("Ô tô trước mặt") == "o_to_truoc_mat"
+
+
+def test_ascii_display_label_fixes_vat_can():
+    assert _ascii_display_label("vật cản") == "VAT CAN"
+    assert _ascii_display_label("vật cản (siêu âm)") == "VAT CAN"
+    assert _ascii_display_label("Person") == "Person"
+    assert _ascii_display_label("Cầu thang") == "Cau thang"
+    assert _ascii_display_label("Đèn") == "Den"
+
+
+def test_motion_change_gate_stationary_30s_and_approaching():
+    gate = MotionChangeGate()
+    t = 0.0
+    # Needs >= 3 stable frames to speak once
+    assert gate.should_speak("Người", "center", 2.5, now=t) is False
+    assert gate.should_speak("Người", "center", 2.5, now=t + 0.1) is False
+    assert gate.should_speak("Người", "center", 2.5, now=t + 0.2) is True
+
+    # Standing still for 30 seconds -> 100% SILENT!
+    for sec in range(1, 31):
+        assert gate.should_speak("Người", "center", 2.48, now=t + 0.2 + sec) is False
+
+    # Approaching 2.5 -> 1.8 (Δd = 0.70m >= 0.40m, dt = 1.5s -> v = 0.47 >= 0.25) -> SPEAKS!
+    gate2 = MotionChangeGate()
+    assert gate2.should_speak("Người", "center", 2.5, now=0.0) is False
+    assert gate2.should_speak("Người", "center", 2.5, now=0.1) is False
+    assert gate2.should_speak("Người", "center", 2.5, now=0.2) is True
+    # Too soon (dt < 1.0s) -> suppressed
+    assert gate2.should_speak("Người", "center", 1.8, now=0.8) is False
+    # After 1.5s (dt=1.5 >= 1.0, Δd=0.7 >= 0.4, v=0.47 >= 0.25) -> SPEAKS!
+    assert gate2.should_speak("Người", "center", 1.8, now=1.7) is True
+    # Continues 1.8 -> 1.1 after 1.5s -> SPEAKS!
+    assert gate2.should_speak("Người", "center", 1.1, now=3.2) is True
+    # Moving away 1.1 -> 1.9 -> SILENT!
+    assert gate2.should_speak("Người", "center", 1.9, now=5.0) is False
+    # Absent continuously > 5.0s -> resets cleanly (needs 3 frames again)
+    assert gate2.should_speak("Người", "center", 2.0, now=12.0) is False
+    assert gate2.should_speak("Người", "center", 2.0, now=12.1) is False
+    assert gate2.should_speak("Người", "center", 2.0, now=12.2) is True
+
+
+def test_motion_change_gate_static_emergency_beep_pause():
+    gate = MotionChangeGate()
+    # Static object at 0.65m -> beeps for 3.0s, then pauses
+    assert gate.should_beep(True, 0.65, now=0.0) is True
+    assert gate.should_beep(True, 0.67, now=2.5) is True
+    assert gate.should_beep(True, 0.66, now=3.2) is False
+    # Moves closer (0.65 -> 0.45m, Δd = 0.20 >= 0.10) -> resumes beeping!
+    assert gate.should_beep(True, 0.45, now=4.0) is True
+    # Leaves emergency -> resets
+    assert gate.should_beep(False, 2.0, now=5.0) is False

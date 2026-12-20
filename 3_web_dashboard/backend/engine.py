@@ -126,6 +126,157 @@ def _ensure_beep_wav() -> None:
         pass
 
 
+import unicodedata
+
+
+def _ascii_display_label(name: str) -> str:
+    """Convert label to pure ASCII for OpenCV putText so 'vật cản' never renders as 'v?t c?n'."""
+    s = (name or "VAT CAN").strip()
+    low = s.lower()
+    if "vật cản" in low or "vat can" in low or "obstacle" in low:
+        return "VAT CAN"
+    s = s.replace("đ", "d").replace("Đ", "D")
+    s = unicodedata.normalize("NFD", s)
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    ascii_only = "".join(ch if 32 <= ord(ch) < 127 else "" for ch in s).strip()
+    return ascii_only or "VAT CAN"
+
+
+class MotionChangeGate:
+    """
+    Bộ lọc chống nói lặp theo Δd/Δt (fix_audio.md Mục 2.2) — áp dụng cho MỌI tracker & siêu âm (track_id=-1):
+    - Khóa ngữ nghĩa: (class_vi, lane)
+    - Xuất hiện mới (<= 3.0m) và ổn định >= 3 frame -> đọc 1 lần, lưu (d_spoken, t_spoken).
+    - Tiến lại gần sau min_dt >= 1.0s: chỉ đọc cập nhật khi
+      Δd = d_spoken - d_now >= 0.40m VÀ v = Δd / min(Δt, 3.0) >= 0.25 m/s.
+    - Đứng yên hoặc đi xa -> IM LẶNG HOÀN TOÀN. Chỉ reset khi biến mất liên tục > 5.0s.
+    - Chống bíp lặp trên bàn / sát tường (< 1.0m): nếu |Δd| < 0.10m kéo dài > 3.0s -> tạm dừng bíp.
+    """
+
+    def __init__(
+        self,
+        *,
+        min_stable_frames: int = 3,
+        max_warn_dist_m: float = 3.0,
+        min_dt_s: float = 1.0,
+        min_delta_d_m: float = 0.40,
+        min_speed_mps: float = 0.25,
+        absent_reset_s: float = 5.0,
+        beep_static_tol_m: float = 0.10,
+        beep_static_timeout_s: float = 3.0,
+    ) -> None:
+        self.min_stable_frames = int(min_stable_frames)
+        self.max_warn_dist_m = float(max_warn_dist_m)
+        self.min_dt_s = float(min_dt_s)
+        self.min_delta_d_m = float(min_delta_d_m)
+        self.min_speed_mps = float(min_speed_mps)
+        self.absent_reset_s = float(absent_reset_s)
+        self.beep_static_tol_m = float(beep_static_tol_m)
+        self.beep_static_timeout_s = float(beep_static_timeout_s)
+
+        # (class_vi, lane) -> state dict
+        self._entries: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        # Static emergency beep suppression state
+        self._beep_ref_d: Optional[float] = None
+        self._beep_static_since: Optional[float] = None
+        self._beep_paused: bool = False
+
+    def reset(self) -> None:
+        self._entries.clear()
+        self._beep_ref_d = None
+        self._beep_static_since = None
+        self._beep_paused = False
+
+    def prune_absent(self, now: float) -> None:
+        stale = [k for k, v in self._entries.items() if (now - v["last_seen_t"]) > self.absent_reset_s]
+        for k in stale:
+            del self._entries[k]
+
+    def should_speak(self, class_vi: str, lane: str, dist_m: Optional[float], now: Optional[float] = None) -> bool:
+        t = time.monotonic() if now is None else float(now)
+        self.prune_absent(t)
+        d_now = float(dist_m) if (dist_m is not None and math.isfinite(float(dist_m))) else 2.0
+        if d_now > self.max_warn_dist_m:
+            return False
+
+        key = (class_vi, lane)
+        rec = self._entries.get(key)
+        if rec is None:
+            self._entries[key] = {
+                "frames": 1,
+                "spoken": False,
+                "d_spoken": d_now,
+                "t_spoken": 0.0,
+                "last_seen_t": t,
+            }
+            return self.min_stable_frames <= 1
+
+        rec["last_seen_t"] = t
+        if not rec["spoken"]:
+            rec["frames"] += 1
+            if rec["frames"] >= self.min_stable_frames:
+                rec["spoken"] = True
+                rec["d_spoken"] = d_now
+                rec["t_spoken"] = t
+                return True
+            return False
+
+        # Already spoken: only re-speak on genuine approach (Δd >= 0.40m & v >= 0.25 m/s after min_dt >= 1.0s)
+        dt = t - rec["t_spoken"]
+        if dt < self.min_dt_s:
+            return False
+        delta_d = rec["d_spoken"] - d_now
+        if delta_d < self.min_delta_d_m:
+            return False
+        speed = delta_d / min(dt, 3.0)
+        if speed >= self.min_speed_mps:
+            rec["d_spoken"] = d_now
+            rec["t_spoken"] = t
+            return True
+        return False
+
+    def mark_spoken(self, class_vi: str, lane: str, dist_m: Optional[float], now: Optional[float] = None) -> None:
+        t = time.monotonic() if now is None else float(now)
+        d_now = float(dist_m) if (dist_m is not None and math.isfinite(float(dist_m))) else 2.0
+        self._entries[(class_vi, lane)] = {
+            "frames": self.min_stable_frames,
+            "spoken": True,
+            "d_spoken": d_now,
+            "t_spoken": t,
+            "last_seen_t": t,
+        }
+
+    def should_beep(self, in_emergency: bool, dist_m: Optional[float], now: Optional[float] = None) -> bool:
+        """Pause continuous beep if emergency distance stays static (|Δd| < 0.10m) for > 3.0s."""
+        t = time.monotonic() if now is None else float(now)
+        if not in_emergency:
+            self._beep_ref_d = None
+            self._beep_static_since = None
+            self._beep_paused = False
+            return False
+
+        d_now = float(dist_m) if (dist_m is not None and math.isfinite(float(dist_m))) else 0.7
+        if self._beep_ref_d is None:
+            self._beep_ref_d = d_now
+            self._beep_static_since = t
+            self._beep_paused = False
+            return True
+
+        if abs(d_now - self._beep_ref_d) >= self.beep_static_tol_m:
+            # Significant change: resume beep if getting closer or re-reset reference
+            getting_closer = d_now < self._beep_ref_d
+            self._beep_ref_d = d_now
+            self._beep_static_since = t
+            if getting_closer:
+                self._beep_paused = False
+            return not self._beep_paused
+
+        # Distance static within ±0.10m
+        if self._beep_static_since is not None and (t - self._beep_static_since) > self.beep_static_timeout_s:
+            self._beep_paused = True
+        return not self._beep_paused
+
+
 def _load_edge_fusion_config() -> Dict[str, Any]:
     cfg: Dict[str, Any] = {}
     edge_cfg = EDGE_DEVICE_DIR / "configs" / "config.yaml"
@@ -375,6 +526,7 @@ class EdgePipelineEngine:
         self._last_beep_ts: float = 0.0
         self._last_auto_tts_ts: float = 0.0
         # 3-layer track-independent anti-spam state (fix_audio.md)
+        self._motion_gate = MotionChangeGate()
         self._spoken_phrases: Dict[Tuple[str, str], Tuple[float, float]] = {}  # (label_vi, lane_vi) -> (ts, dist_m)
         self._last_phrase_time: Dict[str, float] = {}                          # phrase -> ts
         self._track_lane_mem: Dict[int, str] = {}                              # track_id -> prev_lane for hysteresis
@@ -935,9 +1087,9 @@ class EdgePipelineEngine:
                         if not self._speaker_bin:
                             self._speaker_bin = shutil.which("espeak-ng") or shutil.which("espeak")
                         if self._speaker_bin:
-                            # Force -a 200 (max amplitude) so speech stands clearly above soft 1000Hz beep
+                            # Force -a 200 -s 165 -p 48 so espeak-ng stands clearly above soft 1000Hz beep
                             self._tts_proc = subprocess.Popen(
-                                [self._speaker_bin, "-v", lang, "-a", "200", "-s", "165", text],
+                                [self._speaker_bin, "-v", lang, "-a", "200", "-s", "165", "-p", "48", text],
                                 stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL,
                             )
@@ -1096,29 +1248,27 @@ class EdgePipelineEngine:
             for o in actionable[1:]:
                 self._track_state_mgr.touch(int(o["track_id"]), float(o.get("risk_score", 0.0)))
 
-        # Pick ONLY the single highest-priority obstacle needing announcement
+        # Track-independent MotionChangeGate (Δd/Δt) — applies to ALL trackers & ultrasonic box (-1)
+        seen_keys: set[Tuple[str, str]] = set()
         for obs in actionable:
-            tid = int(obs["track_id"])
             cls_vi = _vi_label_whitelist(obs["class_name"])
             if cls_vi is None:
                 continue
+            lane_key = str(obs.get("lane", "center")).lower()
+            lane_vi = _lane_vi(lane_key)
+            key = (cls_vi, lane_key)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+
             dist_val = obs.get("distance_m")
             dist_for_mem = float(dist_val) if dist_val is not None else 2.0
-            risk = float(obs.get("risk_score", 0.5))
-            trk = track_by_id.get(tid)
-
-            # Layer 1 & 2: Track-ID-independent Semantic (10s) + Phrase (8s) cooldown for ALL trackers
-            lane_vi = _lane_vi(obs.get("lane", "center"))
-            phrase = f"{cls_vi} {lane_vi}"
-            if not self._allow_semantic_speech(cls_vi, lane_vi, phrase, dist_for_mem):
+            if not self._motion_gate.should_speak(cls_vi, lane_key, dist_for_mem):
                 continue
 
+            phrase = f"{cls_vi} {lane_vi}"
             self._last_auto_tts_ts = now
             self._audio_mode = "guidance"
-            if trk is not None and hasattr(trk, "mark_announced"):
-                trk.mark_announced(dist_for_mem)
-            if self._track_state_mgr is not None:
-                self._track_state_mgr.should_alert(tid, risk)
             self.speak_tts(phrase, priority="guidance", auto=True)
             break
 
@@ -1515,29 +1665,34 @@ class EdgePipelineEngine:
                     if fall_state_now not in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
                         if bool(self.config_store.get("tts_enabled", True)):
                             if cue.priority == "P0":
-                                self._audio_mode = "emergency"
-                                self._beep_interval_s = cue.beep_interval_s or 0.25
-                                if cue.should_speak and cue.text:
-                                    lbl_vi = _vi_label(cue.top_class) if cue.top_class else "Vật cản"
-                                    l_vi = _lane_vi(cue.top_zone.lower() if cue.top_zone else "center")
-                                    self._allow_semantic_speech(lbl_vi, l_vi, cue.text, cue.top_distance_m or 0.5, force_emergency=True)
-                                    self.speak_tts(cue.text, priority="emergency", auto=True)
-                                elif time.time() - self._last_beep_ts >= self._beep_interval_s:
-                                    self._last_beep_ts = time.time()
-                                    self._play_local_beep()
+                                allow_beep = self._motion_gate.should_beep(True, cue.top_distance_m if cue.top_distance_m is not None else us_for_fp)
+                                self._audio_mode = "emergency" if allow_beep else "safe"
+                                self._beep_interval_s = (cue.beep_interval_s or 0.25) if allow_beep else 0.0
+                                lbl_vi = _vi_label(cue.top_class) if cue.top_class else "Vật cản"
+                                l_key = (cue.top_zone or "CENTER").lower()
+                                d_emg = cue.top_distance_m if cue.top_distance_m is not None else (us_for_fp if us_for_fp is not None else 0.5)
+                                if allow_beep:
+                                    if self._motion_gate.should_speak(lbl_vi, l_key, d_emg) and cue.text:
+                                        self.speak_tts(cue.text, priority="emergency", auto=True)
+                                    elif time.time() - self._last_beep_ts >= (self._beep_interval_s or 0.25):
+                                        self._last_beep_ts = time.time()
+                                        self._play_local_beep()
                             elif cue.priority in ("P1", "P2"):
+                                self._motion_gate.should_beep(False, None)
                                 self._audio_mode = "guidance"
-                                self._beep_interval_s = cue.beep_interval_s
-                                if cue.should_speak and cue.text:
-                                    lbl_vi = _vi_label_whitelist(cue.top_class) if cue.top_class else "Vật cản"
-                                    if lbl_vi is not None:
-                                        l_vi = _lane_vi(cue.top_zone.lower() if cue.top_zone else "center")
-                                        d_mem = cue.top_distance_m if cue.top_distance_m is not None else 2.0
-                                        # Build crisp phrase matching offline .wav cache when possible
+                                self._beep_interval_s = 0.0
+                                lbl_vi = _vi_label_whitelist(cue.top_class) if cue.top_class else None
+                                if lbl_vi is not None:
+                                    l_key = (cue.top_zone or "CENTER").lower()
+                                    l_vi = _lane_vi(l_key)
+                                    d_mem = cue.top_distance_m if cue.top_distance_m is not None else 2.0
+                                    # MotionChangeGate (Δd/Δt) — stationary objects stay completely silent!
+                                    if self._motion_gate.should_speak(lbl_vi, l_key, d_mem):
                                         short_phrase = f"{lbl_vi} {l_vi}"
-                                        if self._allow_semantic_speech(lbl_vi, l_vi, short_phrase, d_mem):
-                                            self.speak_tts(short_phrase, priority="guidance", auto=True)
+                                        self.speak_tts(short_phrase, priority="guidance", auto=True)
                             else:
+                                self._motion_gate.should_beep(False, None)
+                                self._motion_gate.prune_absent(time.monotonic())
                                 self._audio_mode = "safe"
                                 self._beep_interval_s = 0.0
                 else:
@@ -1614,7 +1769,8 @@ class EdgePipelineEngine:
             tid_lbl = f"#{obs['track_id']} " if obs["track_id"] >= 0 else ""
             dm = obs.get("distance_m")
             dist_lbl = f" {dm:.2f}m" if dm is not None else ""
-            label = f"{tid_lbl}{obs['class_name']}{dist_lbl}"
+            disp_name = _ascii_display_label(obs["class_name"])
+            label = f"{tid_lbl}{disp_name}{dist_lbl}"
             (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.48, 1)
             ty = max(th + 6, y1)
             cv2.rectangle(out, (x1, ty - th - 6), (x1 + tw + 8, ty), color, -1)

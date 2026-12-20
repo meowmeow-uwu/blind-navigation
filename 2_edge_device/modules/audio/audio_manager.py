@@ -794,12 +794,12 @@ class AudioManager:
                         )
                     elif shutil.which("espeak-ng"):
                         self._current_proc = subprocess.Popen(
-                            ["espeak-ng", "-v", self.speech_language, "-a", "200", "-s", str(self.speech_rate), text],
+                            ["espeak-ng", "-v", self.speech_language, "-a", "200", "-s", "165", "-p", "48", text],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                     elif shutil.which("espeak"):
                         self._current_proc = subprocess.Popen(
-                            ["espeak", "-v", self.speech_language, "-a", "200", "-s", str(self.speech_rate), text],
+                            ["espeak", "-v", self.speech_language, "-a", "200", "-s", "165", "-p", "48", text],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                 except Exception:
