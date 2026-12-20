@@ -124,3 +124,28 @@ C0,yolov12n,Baseline,Plant Pot,False,0.852941,5,0.882353
 C0,yolov12n,Baseline,Electrical Box,False,1.0,0,0.941176
 C0,yolov12n,Baseline,Chair,False,0.955975,7,0.893082
 C0,yolov12n,Baseline,Bicycle Rack,False,0.888889,4,0.908104
+C1,yolov12n,Winner,Bike,True,0.959184,2,0.959184
+C1,yolov12n,Winner,Building,False,0.981481,1,0.962963
+C1,yolov12n,Winner,Car,True,0.843621,38,0.754385
+C1,yolov12n,Winner,Person,True,0.85625,46,0.730019
+C1,yolov12n,Winner,Stairs,True,0.927928,16,0.906242
+C1,yolov12n,Winner,Traffic sign,False,0.903846,10,0.859979
+C1,yolov12n,Winner,Electrical Pole,True,0.952381,2,0.88918
+C1,yolov12n,Winner,Road,False,0.837838,6,0.405405
+C1,yolov12n,Winner,Motorcycle,True,0.810811,7,0.681676
+C1,yolov12n,Winner,Dustbin,False,0.688889,14,0.643445
+C1,yolov12n,Winner,Dog,False,1.0,0,1.0
+C1,yolov12n,Winner,Manhole,True,0.938017,15,0.932171
+C1,yolov12n,Winner,Tree,False,0.853333,22,0.786667
+C1,yolov12n,Winner,Guard rail,False,0.942029,4,0.871692
+C1,yolov12n,Winner,Pedestrian crosswalk,False,0.809524,36,0.777659
+C1,yolov12n,Winner,Truck,True,0.906977,4,0.883721
+C1,yolov12n,Winner,Bus,True,0.836364,9,0.818182
+C1,yolov12n,Winner,Bench,False,0.964286,1,0.961334
+C1,yolov12n,Winner,Traffic Cone,False,0.956522,4,0.934783
+C1,yolov12n,Winner,Fire hydrant,False,1.0,0,1.0
+C1,yolov12n,Winner,Teraffic Barrel,False,1.0,0,1.0
+C1,yolov12n,Winner,Plant Pot,False,0.911765,3,0.879188
+C1,yolov12n,Winner,Electrical Box,False,0.970588,1,0.941176
+C1,yolov12n,Winner,Chair,False,0.955975,7,0.886731
+C1,yolov12n,Winner,Bicycle Rack,False,0.888889,4,0.916667

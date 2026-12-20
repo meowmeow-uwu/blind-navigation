@@ -1,5 +1,5 @@
 {
-  "generated_at": "2026-11-26T05:32:09.318171+00:00",
+  "generated_at": "2026-12-19T18:37:23.390194+00:00",
   "dataset_selection": "rod_clean_v1/valid",
   "dataset_test": "rod_clean_v1/test",
   "test_images": 1615,
@@ -88,6 +88,23 @@
       "fp_per_image_op": 0.467492,
       "dangerous_recall_f1": 0.83466,
       "critical_min_f1": 0.70625
+    },
+    {
+      "id": "C1",
+      "model": "yolov12n",
+      "variant": "Winner",
+      "checkpoint": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/runs/improvement/yolov12n_winner_confirm_full_20261219T163205Z/weights/best_by_safety_score.pt",
+      "threshold": 0.15,
+      "mAP50": 0.908771,
+      "mAP50_95": 0.751599,
+      "precision_op": 0.784885,
+      "recall_op": 0.90786,
+      "dangerous_recall_op": 0.892393,
+      "critical_min_op": 0.810811,
+      "critical_fn_op": 139,
+      "fp_per_image_op": 0.533746,
+      "dangerous_recall_f1": 0.839418,
+      "critical_min_f1": 0.681676
     }
   ],
   "deltas_vs_baseline": {
@@ -114,6 +131,14 @@
       "critical_min_op_pp": 2.388,
       "critical_fn_op": -40,
       "precision_op_pp": -0.806
+    },
+    "delta_yolov12n_confirm": {
+      "mAP50_pp": 0.287,
+      "mAP50_95_pp": 0.099,
+      "dangerous_recall_op_pp": 2.079,
+      "critical_min_op_pp": -2.555,
+      "critical_fn_op": -16,
+      "precision_op_pp": -1.295
     }
   }
 }

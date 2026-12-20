@@ -19,7 +19,7 @@
       "max_consecutive_critical_loss_frames": 10,
       "critical_class_set_switches": 23,
       "nan_or_inf_detected": false,
-      "process_peak_rss_mb": 1489.67
+      "process_peak_rss_mb": 1485.6
     },
     {
       "id": "E1",
@@ -34,7 +34,7 @@
       "max_consecutive_critical_loss_frames": 6,
       "critical_class_set_switches": 33,
       "nan_or_inf_detected": false,
-      "process_peak_rss_mb": 1489.8
+      "process_peak_rss_mb": 1485.85
     },
     {
       "id": "E2",
@@ -49,7 +49,7 @@
       "max_consecutive_critical_loss_frames": 13,
       "critical_class_set_switches": 29,
       "nan_or_inf_detected": false,
-      "process_peak_rss_mb": 1508.8
+      "process_peak_rss_mb": 1503.85
     },
     {
       "id": "E3",
@@ -64,7 +64,7 @@
       "max_consecutive_critical_loss_frames": 4,
       "critical_class_set_switches": 20,
       "nan_or_inf_detected": false,
-      "process_peak_rss_mb": 1508.8
+      "process_peak_rss_mb": 1503.85
     },
     {
       "id": "C0",
@@ -79,7 +79,22 @@
       "max_consecutive_critical_loss_frames": 26,
       "critical_class_set_switches": 12,
       "nan_or_inf_detected": false,
-      "process_peak_rss_mb": 1508.8
+      "process_peak_rss_mb": 1503.85
+    },
+    {
+      "id": "C1",
+      "model": "yolov12n",
+      "variant": "Winner",
+      "threshold": 0.15,
+      "frames_analyzed": 120,
+      "empty_prediction_frames": 22,
+      "empty_frame_rate": 0.1833,
+      "mean_detections_per_frame": 1.208,
+      "mean_critical_detections_per_frame": 0.842,
+      "max_consecutive_critical_loss_frames": 37,
+      "critical_class_set_switches": 15,
+      "nan_or_inf_detected": false,
+      "process_peak_rss_mb": 1506.86
     }
   ]
 }
