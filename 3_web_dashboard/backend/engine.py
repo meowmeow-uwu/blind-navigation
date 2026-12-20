@@ -12,18 +12,27 @@ from __future__ import annotations
 import base64
 import logging
 import math
+import os
 import shutil
+import struct
 import subprocess
+import sys
 import threading
 import time
+import wave
 from collections import deque
+from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
 import cv2
 import numpy as np
+import yaml
 
 from .config import (
+    BLIND_NAV_ROOT,
     DEFAULT_CLASS_DANGER_WEIGHTS,
+    EDGE_DEVICE_DIR,
+    MODEL_DEV_DIR,
     RuntimeConfigStore,
 )
 from .detectors import BaseEdgeDetector, FallbackNoopDetector, build_detector
@@ -38,10 +47,425 @@ from .hardware.camera import CameraManager
 from .hardware.gps import GpsManager
 from .hardware.system_monitor import SystemMonitor
 from .hardware.ultrasonic import UltrasonicManager
+from .hardware.vlm_button import GpioButtonManager
 from .model_registry import ModelRegistry, ModelSpec
 from .tracker_manager import TrackerManager
+from .tts_cache import LazyNeuralTTSCache
 
 logger = logging.getLogger("blindnav.engine")
+
+if str(EDGE_DEVICE_DIR) not in sys.path:
+    sys.path.insert(0, str(EDGE_DEVICE_DIR))
+
+try:
+    from core.fusion_engine import SensorFusionEngine
+    from core.kalman_fusion import (
+        CameraDistanceEstimator,
+        OnlineScaleCalibrator,
+        TrackDistanceKalmanFilter,
+    )
+    from core.free_path_advisor import FreePathAdvisor, compute_ttc, map_corridor_zone
+    from modules.decision.track_state_manager import TrackStateManager
+    from modules.tracking.byte_tracker import TrackedItem
+    from modules.sensors.mpu6050_driver import MPU6050Driver
+    from modules.safety.fall_detector import FallDetector, STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED
+    from modules.audio.vi_labels import (
+        AUDIO_CACHE_DIR,
+        normalize_label_vi,
+        normalize_lane_vi,
+        resolve_audio_cache_path,
+    )
+    from modules.vision_cloud.vision_cloud_runner import describe_scene as vlm_describe_scene, is_vlm_busy
+    HAS_EDGE_DECISION = True
+except Exception as exc:
+    SensorFusionEngine = None
+    CameraDistanceEstimator = None
+    OnlineScaleCalibrator = None
+    TrackDistanceKalmanFilter = None
+    FreePathAdvisor = None
+    compute_ttc = None
+    map_corridor_zone = None
+    TrackStateManager = None
+    TrackedItem = None
+    MPU6050Driver = None
+    FallDetector = None
+    AUDIO_CACHE_DIR = BLIND_NAV_ROOT / "audio_cache" / "vi"
+    normalize_label_vi = None
+    normalize_lane_vi = None
+    resolve_audio_cache_path = None
+    vlm_describe_scene = None
+    is_vlm_busy = lambda: False
+    STATE_COUNTDOWN_SOS = "COUNTDOWN_SOS"
+    STATE_SOS_TRIGGERED = "SOS_TRIGGERED"
+    HAS_EDGE_DECISION = False
+    logger.warning("Could not import edge_device decision modules (%s); using built-in fallback.", exc)
+
+SOS_EVENTS_DIR: Path = BLIND_NAV_ROOT / "logs" / "sos_events"
+
+# Soft gentle beep (Task 2): 700 Hz sine, 130 ms, 15 ms fade-in/out, amp=6500 (~20% full-scale)
+BEEP_WAV_PATH = "/tmp/blind_nav_beep_soft.wav"
+_OLD_BEEP_WAV_PATHS = ("/tmp/blindnav_short_beep.wav", "/tmp/blind_nav_beep_v2.wav")
+
+
+def _soft_beep_interval(dist_m: Optional[float]) -> float:
+    """Spaced-out interval: 0.2m->0.65s | 0.5m->0.95s | 0.9m->1.35s (clamped 0.60s..1.50s)."""
+    d = float(dist_m) if (dist_m is not None and math.isfinite(float(dist_m))) else 0.5
+    return round(max(0.60, min(1.50, 0.45 + d * 1.0)), 2)
+
+
+def _ensure_beep_wav() -> None:
+    for old in _OLD_BEEP_WAV_PATHS:
+        try:
+            if os.path.exists(old):
+                os.remove(old)
+        except Exception:
+            pass
+    if os.path.exists(BEEP_WAV_PATH):
+        return
+    try:
+        sr = 16000
+        dur = 0.130
+        n = int(sr * dur)
+        fade = max(1, int(sr * 0.015))
+        amp = 6500.0
+        freq = 700.0
+        with wave.open(BEEP_WAV_PATH, "wb") as f:
+            f.setnchannels(1)
+            f.setsampwidth(2)
+            f.setframerate(sr)
+            for i in range(n):
+                env = 1.0
+                if i < fade:
+                    env = i / float(fade)
+                elif i >= n - fade:
+                    env = (n - 1 - i) / float(fade)
+                val = int(amp * env * math.sin(2.0 * math.pi * freq * (i / sr)))
+                f.writeframes(struct.pack("<h", val))
+    except Exception:
+        pass
+
+
+class LastKnownCenterMemory:
+    """
+    Nhớ nhãn đối tượng hợp lệ gần nhất ở làn CENTER (Task 2 - Mục 3.2):
+    - Lưu lại nhãn khi YOLO thấy vật ở làn CENTER trong vùng 0.8m..2.5m (hoặc không có khoảng cách).
+    - Khi vật tiến sát camera (<1.5m) làm YOLO mất bbox -> kế thừa nhãn nếu còn trong 4.0s.
+    - Tự xóa nếu siêu âm đo trống (> 2.2m) liên tục > 1.5s.
+    """
+
+    def __init__(self, max_age_s: float = 4.0, clear_dist_m: float = 2.2, clear_hold_s: float = 1.5) -> None:
+        self.max_age_s = float(max_age_s)
+        self.clear_dist_m = float(clear_dist_m)
+        self.clear_hold_s = float(clear_hold_s)
+        self._item: Optional[Dict[str, Any]] = None
+        self._clear_since: Optional[float] = None
+
+    def update_from_center(self, class_name: str, dist_m: Optional[float], now: Optional[float] = None) -> None:
+        t = time.monotonic() if now is None else float(now)
+        if dist_m is not None and not (0.8 <= float(dist_m) <= 2.5):
+            return
+        lbl_vi = _vi_label_whitelist(class_name)
+        if lbl_vi is None or lbl_vi.lower() == "vật cản":
+            return
+        self._item = {
+            "class_name": str(class_name),
+            "label_vi": lbl_vi,
+            "label_ascii": _ascii_display_label(class_name),
+            "timestamp": t,
+            "dist_m": dist_m,
+        }
+        self._clear_since = None
+
+    def observe_ultrasonic(self, us_dist_m: Optional[float], now: Optional[float] = None) -> None:
+        t = time.monotonic() if now is None else float(now)
+        if us_dist_m is not None and float(us_dist_m) > self.clear_dist_m:
+            if self._clear_since is None:
+                self._clear_since = t
+            elif (t - self._clear_since) > self.clear_hold_s:
+                self._item = None
+                self._clear_since = None
+        else:
+            self._clear_since = None
+
+    def recall(self, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        if self._item is None:
+            return None
+        t = time.monotonic() if now is None else float(now)
+        if (t - self._item["timestamp"]) <= self.max_age_s:
+            return self._item
+        self._item = None
+        return None
+
+    def reset(self) -> None:
+        self._item = None
+        self._clear_since = None
+
+
+import unicodedata
+
+
+def _ascii_display_label(name: str) -> str:
+    """Convert label to pure ASCII for OpenCV putText so 'vật cản' never renders as 'v?t c?n'."""
+    s = (name or "VAT CAN").strip()
+    low = s.lower()
+    if "vật cản" in low or "vat can" in low or "obstacle" in low:
+        return "VAT CAN"
+    s = s.replace("đ", "d").replace("Đ", "D")
+    s = unicodedata.normalize("NFD", s)
+    s = "".join(ch for ch in s if unicodedata.category(ch) != "Mn")
+    ascii_only = "".join(ch if 32 <= ord(ch) < 127 else "" for ch in s).strip()
+    return ascii_only or "VAT CAN"
+
+
+class MotionChangeGate:
+    """
+    Bộ lọc chống nói lặp theo Δd/Δt (fix_audio.md Mục 2.2) — áp dụng cho MỌI tracker & siêu âm (track_id=-1):
+    - Khóa ngữ nghĩa: (class_vi, lane)
+    - Xuất hiện mới (<= 3.0m) và ổn định >= 3 frame -> đọc 1 lần, lưu (d_spoken, t_spoken).
+    - Tiến lại gần sau min_dt >= 1.0s: chỉ đọc cập nhật khi
+      Δd = d_spoken - d_now >= 0.40m VÀ v = Δd / min(Δt, 3.0) >= 0.25 m/s.
+    - Đứng yên hoặc đi xa -> IM LẶNG HOÀN TOÀN. Chỉ reset khi biến mất liên tục > 5.0s.
+    - Chống bíp lặp trên bàn / sát tường (< 1.0m): nếu |Δd| < 0.10m kéo dài > 3.0s -> tạm dừng bíp.
+    """
+
+    def __init__(
+        self,
+        *,
+        min_stable_frames: int = 3,
+        max_warn_dist_m: float = 3.0,
+        min_dt_s: float = 1.0,
+        min_delta_d_m: float = 0.40,
+        min_speed_mps: float = 0.25,
+        absent_reset_s: float = 5.0,
+        beep_static_tol_m: float = 0.10,
+        beep_static_timeout_s: float = 3.0,
+    ) -> None:
+        self.min_stable_frames = int(min_stable_frames)
+        self.max_warn_dist_m = float(max_warn_dist_m)
+        self.min_dt_s = float(min_dt_s)
+        self.min_delta_d_m = float(min_delta_d_m)
+        self.min_speed_mps = float(min_speed_mps)
+        self.absent_reset_s = float(absent_reset_s)
+        self.beep_static_tol_m = float(beep_static_tol_m)
+        self.beep_static_timeout_s = float(beep_static_timeout_s)
+
+        # (class_vi, lane) -> state dict
+        self._entries: Dict[Tuple[str, str], Dict[str, Any]] = {}
+        # Static emergency beep suppression state
+        self._beep_ref_d: Optional[float] = None
+        self._beep_static_since: Optional[float] = None
+        self._beep_paused: bool = False
+
+    def reset(self) -> None:
+        self._entries.clear()
+        self._beep_ref_d = None
+        self._beep_static_since = None
+        self._beep_paused = False
+
+    def prune_absent(self, now: float) -> None:
+        stale = [k for k, v in self._entries.items() if (now - v["last_seen_t"]) > self.absent_reset_s]
+        for k in stale:
+            del self._entries[k]
+
+    def should_speak(self, class_vi: str, lane: str, dist_m: Optional[float], now: Optional[float] = None) -> bool:
+        t = time.monotonic() if now is None else float(now)
+        self.prune_absent(t)
+        d_now = float(dist_m) if (dist_m is not None and math.isfinite(float(dist_m))) else 2.0
+        if d_now > self.max_warn_dist_m:
+            return False
+
+        key = (class_vi, lane)
+        rec = self._entries.get(key)
+        if rec is None:
+            self._entries[key] = {
+                "frames": 1,
+                "spoken": False,
+                "d_spoken": d_now,
+                "t_spoken": 0.0,
+                "last_seen_t": t,
+            }
+            return self.min_stable_frames <= 1
+
+        rec["last_seen_t"] = t
+        if not rec["spoken"]:
+            rec["frames"] += 1
+            if rec["frames"] >= self.min_stable_frames:
+                rec["spoken"] = True
+                rec["d_spoken"] = d_now
+                rec["t_spoken"] = t
+                return True
+            return False
+
+        # Already spoken: only re-speak on genuine approach (Δd >= 0.40m & v >= 0.25 m/s after min_dt >= 1.0s)
+        dt = t - rec["t_spoken"]
+        if dt < self.min_dt_s:
+            return False
+        delta_d = rec["d_spoken"] - d_now
+        if delta_d < self.min_delta_d_m:
+            return False
+        speed = delta_d / min(dt, 3.0)
+        if speed >= self.min_speed_mps:
+            rec["d_spoken"] = d_now
+            rec["t_spoken"] = t
+            return True
+        return False
+
+    def mark_spoken(self, class_vi: str, lane: str, dist_m: Optional[float], now: Optional[float] = None) -> None:
+        t = time.monotonic() if now is None else float(now)
+        d_now = float(dist_m) if (dist_m is not None and math.isfinite(float(dist_m))) else 2.0
+        self._entries[(class_vi, lane)] = {
+            "frames": self.min_stable_frames,
+            "spoken": True,
+            "d_spoken": d_now,
+            "t_spoken": t,
+            "last_seen_t": t,
+        }
+
+    def should_beep(self, in_emergency: bool, dist_m: Optional[float], now: Optional[float] = None) -> bool:
+        """Pause continuous beep if emergency distance stays static (|Δd| < 0.10m) for > 3.0s."""
+        t = time.monotonic() if now is None else float(now)
+        if not in_emergency:
+            self._beep_ref_d = None
+            self._beep_static_since = None
+            self._beep_paused = False
+            return False
+
+        d_now = float(dist_m) if (dist_m is not None and math.isfinite(float(dist_m))) else 0.7
+        if self._beep_ref_d is None:
+            self._beep_ref_d = d_now
+            self._beep_static_since = t
+            self._beep_paused = False
+            return True
+
+        if abs(d_now - self._beep_ref_d) >= self.beep_static_tol_m:
+            # Resume beep only when distance decreases >= 0.15m from paused ref
+            delta_closer = self._beep_ref_d - d_now
+            if delta_closer >= 0.15:
+                self._beep_ref_d = d_now
+                self._beep_static_since = t
+                self._beep_paused = False
+            elif not self._beep_paused:
+                self._beep_ref_d = d_now
+                self._beep_static_since = t
+            return not self._beep_paused
+
+        # Distance static within ±0.10m
+        if self._beep_static_since is not None and (t - self._beep_static_since) > self.beep_static_timeout_s:
+            self._beep_paused = True
+        return not self._beep_paused
+
+
+def _load_edge_fusion_config() -> Dict[str, Any]:
+    cfg: Dict[str, Any] = {}
+    edge_cfg = EDGE_DEVICE_DIR / "configs" / "config.yaml"
+    if edge_cfg.exists():
+        try:
+            cfg = yaml.safe_load(edge_cfg.read_text(encoding="utf-8")) or {}
+        except Exception:
+            cfg = {}
+    # Merge ROD danger weights from 1_model_development/configs/danger_classes.yaml
+    weights = dict(DEFAULT_CLASS_DANGER_WEIGHTS)
+    if isinstance(cfg.get("class_danger_weights"), dict):
+        for k, v in cfg["class_danger_weights"].items():
+            weights[str(k).lower()] = float(v)
+    danger_yaml = MODEL_DEV_DIR / "configs" / "danger_classes.yaml"
+    if danger_yaml.exists():
+        try:
+            dy = yaml.safe_load(danger_yaml.read_text(encoding="utf-8")) or {}
+            groups = dy.get("groups", {})
+            for cname in groups.get("critical", {}).get("classes", []):
+                weights[str(cname).lower()] = max(weights.get(str(cname).lower(), 0.5), 0.90)
+            for cname in groups.get("surface_hazard", {}).get("classes", []):
+                if str(cname).lower() not in ("road", "pedestrian crosswalk"):
+                    weights[str(cname).lower()] = max(weights.get(str(cname).lower(), 0.5), 0.88)
+        except Exception:
+            pass
+    cfg["class_danger_weights"] = weights
+    return cfg
+
+
+# Short 1-2 word Vietnamese keywords (matches 2_edge_device/modules/audio/audio_manager.py)
+CLASS_VI_MAP: Dict[str, str] = {
+    "person": "Người",
+    "bike": "Xe đạp",
+    "bicycle": "Xe đạp",
+    "car": "Ô tô",
+    "motorcycle": "Xe máy",
+    "bus": "Xe buýt",
+    "truck": "Xe tải",
+    "train": "Tàu",
+    "stairs": "Cầu thang",
+    "manhole": "Hố ga",
+    "electrical pole": "Cột điện",
+    "pole": "Cột",
+    "electrical box": "Tủ điện",
+    "guard rail": "Lan can",
+    "traffic cone": "Cọc chắn",
+    "teraffic barrel": "Thùng chắn",
+    "fire hydrant": "Trụ nước",
+    "dustbin": "Thùng rác",
+    "bench": "Băng ghế",
+    "chair": "Ghế",
+    "couch": "Ghế dài",
+    "dining table": "Bàn",
+    "table": "Bàn",
+    "door": "Cửa",
+    "bed": "Giường",
+    "plant pot": "Chậu cây",
+    "potted plant": "Chậu cây",
+    "bicycle rack": "Giá xe",
+    "dog": "Chó",
+    "cat": "Mèo",
+    "backpack": "Ba lô",
+    "suitcase": "Vali",
+    "vật cản": "Vật cản",
+    "vật cản (siêu âm)": "Vật cản",
+}
+
+# Background/non-actionable classes that should NEVER spam voice guidance
+NON_OBSTACLE_CLASSES = {"road", "building", "pedestrian crosswalk", "traffic sign", "tree", "traffic light"}
+
+
+def _vi_label(name: str) -> str:
+    """Strictly normalized Vietnamese label; fallback is ALWAYS 'Vật cản' (never English)."""
+    if normalize_label_vi is not None:
+        res = normalize_label_vi(name)
+        return res if res is not None else "Vật cản"
+    key = (name or "").strip().lower()
+    return CLASS_VI_MAP.get(key, "Vật cản")
+
+
+def _vi_label_whitelist(name: str) -> Optional[str]:
+    """Returns Vietnamese label if in obstacle whitelist, else None (ignore non-obstacle)."""
+    if normalize_label_vi is not None:
+        return normalize_label_vi(name)
+    key = (name or "").strip().lower()
+    return CLASS_VI_MAP.get(key)
+
+
+def _lane_vi(lane: str) -> str:
+    if normalize_lane_vi is not None:
+        return normalize_lane_vi(lane)
+    return {"left": "bên trái", "center": "trước mặt", "right": "bên phải"}.get(lane, "trước mặt")
+
+
+def _classify_lane_hysteresis(cx_norm: float, prev_lane: Optional[str] = None) -> str:
+    """Lane classifier with 0.05 hysteresis band around 0.33 / 0.67 to stop jitter."""
+    if prev_lane == "left":
+        return "center" if cx_norm > 0.38 else "left"
+    if prev_lane == "right":
+        return "center" if cx_norm < 0.62 else "right"
+    if prev_lane == "center":
+        if cx_norm < 0.28:
+            return "left"
+        if cx_norm > 0.72:
+            return "right"
+        return "center"
+    if cx_norm < 1.0 / 3.0:
+        return "left"
+    if cx_norm > 2.0 / 3.0:
+        return "right"
+    return "center"
 
 
 def _classify_lane(bbox: Tuple[int, int, int, int], width: int) -> str:
@@ -174,6 +598,170 @@ class EdgePipelineEngine:
         self._alert_seq: int = 0
         self._last_tts_text: str = ""
         self._last_tts_ts: float = 0.0
+        self._last_tts_id: int = 0
+        self._last_tts_priority: str = "normal"
+        self._last_tts_hw_played: bool = False
+        self._audio_mode: str = "safe"  # "safe" | "guidance" | "emergency"
+        self._beep_interval_s: float = 0.0
+        self._last_beep_ts: float = 0.0
+        self._last_auto_tts_ts: float = 0.0
+        # 3-layer track-independent anti-spam state (fix_audio.md + task_2.md)
+        self._motion_gate = MotionChangeGate()
+        self._last_center_mem = LastKnownCenterMemory(max_age_s=4.0, clear_dist_m=2.2, clear_hold_s=1.5)
+        self._spoken_phrases: Dict[Tuple[str, str], Tuple[float, float]] = {}  # (label_vi, lane_vi) -> (ts, dist_m)
+        self._last_phrase_time: Dict[str, float] = {}                          # phrase -> ts
+        self._track_lane_mem: Dict[int, str] = {}                              # track_id -> prev_lane for hysteresis
+        self._tts_thread: Optional[threading.Thread] = None
+        self._tts_job_lock = threading.Lock()
+        self._tts_proc: Optional[subprocess.Popen] = None
+        self._tts_proc_lock = threading.Lock()
+        self._speaker_bin: Optional[str] = shutil.which("espeak-ng") or shutil.which("espeak")
+        self._aplay_bin: Optional[str] = shutil.which("aplay") or shutil.which("afplay")
+        self._last_tts_backend: str = "browser"
+        self._last_tts_hw_played: bool = False
+        self._lazy_tts = LazyNeuralTTSCache(
+            BLIND_NAV_ROOT / "audio_cache",
+            backend=str(cfg.get("tts_backend", "auto")),
+            piper_model_path=str(cfg.get("tts_piper_model", "") or ""),
+            edge_voice=str(cfg.get("tts_edge_voice", "vi-VN-HoaiMyNeural") or "vi-VN-HoaiMyNeural"),
+            edge_pitch=str(cfg.get("tts_edge_pitch", "+0Hz") or "+0Hz"),
+            edge_rate=str(cfg.get("tts_edge_rate", "+5%") or "+5%"),
+            espeak_voice=str(cfg.get("tts_voice", "vi+f3") or "vi+f3"),
+            espeak_pitch=int(cfg.get("tts_pitch", 55)),
+            enabled=bool(cfg.get("tts_lazy_cache_enabled", True)),
+        )
+        _ensure_beep_wav()
+
+        # Reuse real 2_edge_device decision & fusion engines
+        self._edge_fusion_cfg = _load_edge_fusion_config()
+        self._edge_fusion_cfg.setdefault("ultrasonic", {})["emergency_distance_m"] = float(cfg["emergency_distance_m"])
+        self._fusion_engine = SensorFusionEngine(self._edge_fusion_cfg) if HAS_EDGE_DECISION else None
+        self._track_state_mgr = (
+            TrackStateManager(
+                cooldown_seconds=max(3.0, float(cfg.get("tts_cooldown_s", 3.0))),
+                re_alert_delta=0.25,
+                max_ttl=30.0,
+            )
+            if HAS_EDGE_DECISION
+            else None
+        )
+        self._frame_counter: int = 0
+        # 3-mode distance source control: "ultrasonic_only" | "camera_only" | "auto_fusion"
+        init_dmode = str(cfg.get("distance_mode", "ultrasonic_only"))
+        if init_dmode not in ("ultrasonic_only", "camera_only", "auto_fusion"):
+            init_dmode = "ultrasonic_only"
+        self._distance_mode: str = init_dmode
+        self._track_dist_ema: Dict[int, float] = {}
+        self._cam_dist_est = (
+            CameraDistanceEstimator(
+                f_x=float(cfg.get("camera_fx", 480.0)),
+                f_y=float(cfg.get("camera_fy", 480.0)),
+                c_x=float(cfg.get("camera_width", 640)) / 2.0,
+                c_y=float(cfg.get("camera_height", 480)) / 2.0,
+                camera_height_m=float(cfg.get("camera_height_m", 1.45)),
+                tilt_angle_deg=float(cfg.get("camera_tilt_deg", 5.0)),
+                frame_height=int(cfg.get("camera_height", 480)),
+                frame_width=int(cfg.get("camera_width", 640)),
+            )
+            if CameraDistanceEstimator is not None
+            else None
+        )
+        self._track_kalman: Dict[int, Any] = {}
+        self._track_kalman_ts: Dict[int, float] = {}
+        self._scale_calib = OnlineScaleCalibrator() if OnlineScaleCalibrator is not None else None
+        self._last_valid_us_dist: Optional[float] = None
+        self._last_valid_us_ts: float = 0.0
+        self._cam_emg_streak: int = 0
+        # Track previous smoothed distance to estimate closing speed (v_close = -d_dot) for TTC
+        self._track_dist_hist: Dict[int, Tuple[float, float]] = {}
+
+        # Task 1: FreePathAdvisor (LEFT < 0.35W, CENTER, RIGHT > 0.65W) & TTC priority
+        fp_cfg = self._edge_fusion_cfg.get("free_path", {})
+        self._free_path_advisor = FreePathAdvisor(fp_cfg) if FreePathAdvisor is not None else None
+        self._last_cue: Dict[str, Any] = {
+            "priority": "NONE",
+            "text": "",
+            "beep_pattern": "none",
+            "free_direction": "CENTER",
+            "should_speak": False,
+            "zone_distances": {"LEFT": 5.0, "CENTER": 5.0, "RIGHT": 5.0},
+            "zone_clear": {"LEFT": True, "CENTER": True, "RIGHT": True},
+            "top_ttc_sec": None,
+        }
+
+        # Task 1: MPU-6050 (I2C1 0x68, INT GPIO4) & 4-stage Fall Detection FSM + SOS
+        mpu_cfg = dict(self._edge_fusion_cfg.get("mpu6050", {}))
+        fall_overrides = {
+            "free_fall_g": cfg.get("fall_free_fall_g"),
+            "free_fall_ms": cfg.get("fall_free_fall_ms"),
+            "impact_g": cfg.get("fall_impact_g"),
+            "strong_impact_g": cfg.get("fall_strong_impact_g"),
+            "tilt_change_deg": cfg.get("fall_tilt_change_deg"),
+            "still_acc_tol_g": cfg.get("fall_still_acc_tol_g"),
+            "still_gyro_dps": cfg.get("fall_still_gyro_dps"),
+            "still_confirm_s": cfg.get("fall_still_confirm_s"),
+            "sos_countdown_sec": cfg.get("fall_sos_countdown_s"),
+            "cancel_gyro_dps": cfg.get("fall_cancel_gyro_dps"),
+        }
+        for fk, fv in fall_overrides.items():
+            if fv is not None:
+                mpu_cfg[fk] = fv
+        self._mpu = (
+            MPU6050Driver(
+                i2c_bus=int(mpu_cfg.get("i2c_bus", 1)),
+                address=int(mpu_cfg.get("address", 0x68)),
+                int_pin=int(mpu_cfg.get("int_pin", 4)),
+                sample_rate_hz=int(mpu_cfg.get("sample_rate_hz", 50)),
+                alpha=float(mpu_cfg.get("alpha", 0.96)),
+                calibrate_seconds=float(mpu_cfg.get("calibrate_seconds", 2.0)),
+                allow_simulation=True,
+            )
+            if MPU6050Driver is not None
+            else None
+        )
+        self._fall_detector = (
+            FallDetector(
+                mpu_cfg,
+                on_state_change=self._on_fall_state_change,
+                on_sos_triggered=self._on_sos_triggered,
+                on_sos_cancelled=self._on_sos_cancelled,
+            )
+            if FallDetector is not None
+            else None
+        )
+        self._sos_event: Optional[Dict[str, Any]] = None
+        self._sos_latest_image_path: Optional[Path] = None
+        self._last_sos_alarm_ts: float = 0.0
+        self._last_sos_repeat_tts_ts: float = 0.0
+        self._last_countdown_spoken_s: int = -1
+        # GPS Geofence alert state (hysteresis + anti-spam repeat cooldown)
+        self._geofence_breached: bool = False
+        self._last_geofence_alert_ts: float = 0.0
+        # On-demand VLM Scene Description (Ollama qwen2.5vl:3b — OFF until toggled by user)
+        self._vlm_lock = threading.RLock()
+        self._vlm_active: bool = False
+        self._vlm_running: bool = False
+        self._vlm_cancel_event: threading.Event = threading.Event()
+        self._vlm_thread: Optional[threading.Thread] = None
+        self._vlm_last_text: str = ""
+        self._vlm_last_error: str = ""
+        self._vlm_last_latency_s: float = 0.0
+        self._vlm_last_ts: float = 0.0
+        self._vlm_last_fallback: bool = False
+        self.vlm_button = GpioButtonManager(
+            pin=int(cfg.get("vlm_button_pin", 12)),
+            on_press=lambda: self.trigger_vlm_describe("toggle"),
+            debounce_ms=250,
+            poll_rate_hz=40,
+            events=self.events,
+        )
+        self._last_known_gps: Dict[str, Any] = {
+            "lat": float(cfg["home_lat"]),
+            "lon": float(cfg["home_lng"]),
+            "fix": False,
+        }
+        if self._mpu is not None and self._fall_detector is not None:
+            self._mpu.set_callback(self._on_imu_sample)
 
     # ------------------------------------------------------------------
     # Lifecycle
@@ -194,19 +782,388 @@ class EdgePipelineEngine:
         self.camera.start()
         self.ultrasonic.start()
         self.gps.start()
+        self._start_mpu()
+        self.vlm_button.start()
 
         self._running = True
         self._thread = threading.Thread(target=self._loop, name="InferenceEngine", daemon=True)
         self._thread.start()
         self.events.log("SYSTEM", "INFO", "Pipeline AI & phần cứng đã sẵn sàng.")
 
+    def _start_mpu(self) -> None:
+        if self._mpu is None:
+            self.events.set_warning(
+                "hw.mpu6050",
+                "IMU",
+                "MPU6050_DRIVER_MISSING",
+                "Thiếu driver MPU-6050. Tính năng phát hiện té ngã chạy chế độ mô phỏng.",
+                degraded_mode="simulated",
+            )
+            return
+        try:
+            self._mpu.start()
+            if self._mpu.available and not self._mpu.simulated:
+                self.events.clear_warning("hw.mpu6050", resolved_msg=self._mpu.message)
+            else:
+                self.events.set_warning(
+                    "hw.mpu6050",
+                    "IMU",
+                    "MPU6050_MISSING",
+                    self._mpu.message,
+                    degraded_mode="simulated",
+                )
+        except Exception as exc:
+            self.events.set_warning(
+                "hw.mpu6050",
+                "IMU",
+                "MPU6050_ERROR",
+                f"Lỗi khởi tạo MPU-6050 ({exc}). Hệ thống vẫn chạy bình thường.",
+                degraded_mode="simulated",
+            )
+
+    def _on_imu_sample(self, sample) -> None:
+        if self._fall_detector is not None:
+            self._fall_detector.update(
+                svm_g=sample.svm_g,
+                gyro_mag_dps=sample.gyro_mag_dps,
+                pitch_deg=sample.pitch_deg,
+                roll_deg=sample.roll_deg,
+                gz_dps=sample.gz,
+            )
+
+    def _on_fall_state_change(self, old_state: str, new_state: str, info: Dict[str, Any]) -> None:
+        self.events.log("IMU", "WARN" if new_state != "NORMAL" else "INFO", f"Fall FSM: {old_state} -> {new_state}")
+        if new_state == STATE_COUNTDOWN_SOS:
+            secs = int(round(self._fall_detector.sos_countdown_s)) if self._fall_detector else 10
+            self._last_countdown_spoken_s = secs
+            self.speak_tts(f"Phát hiện té ngã! Lắc đầu để hủy trong {secs} giây.", priority="emergency", auto=True)
+
+    def _on_sos_cancelled(self, reason: str) -> None:
+        with self._state_lock:
+            self._sos_event = None
+            self._last_countdown_spoken_s = -1
+        msg = "Đã hủy cảnh báo"
+        self.events.log("IMU", "INFO", f"Đã hủy SOS té ngã (reason={reason}).")
+        self.speak_tts(msg, priority="priority", auto=True)
+
+    def _on_sos_triggered(self, info: Dict[str, Any]) -> None:
+        # 1. Capture latest frame & save locally to logs/sos_events/sos_<timestamp>.jpg
+        snapshot_path_str = ""
+        try:
+            SOS_EVENTS_DIR.mkdir(parents=True, exist_ok=True)
+            ts_slug = time.strftime("%Y%m%d_%H%M%S")
+            out_file = SOS_EVENTS_DIR / f"sos_{ts_slug}.jpg"
+            raw_frame, _fid, _fts = self.camera.read_latest()
+            if raw_frame is not None:
+                h, w = raw_frame.shape[:2]
+                if w > 640 or h > 480:
+                    scale = min(640.0 / w, 480.0 / h)
+                    raw_frame = cv2.resize(raw_frame, (max(1, int(w * scale)), max(1, int(h * scale))))
+                ok, buf = cv2.imencode(".jpg", raw_frame, [int(cv2.IMWRITE_JPEG_QUALITY), 75])
+                if ok:
+                    out_file.write_bytes(buf.tobytes())
+                    self._sos_latest_image_path = out_file
+                    snapshot_path_str = "/api/sos/latest_image"
+            else:
+                jpg, _jid = self.get_latest_jpeg()
+                if jpg:
+                    out_file.write_bytes(jpg)
+                    self._sos_latest_image_path = out_file
+                    snapshot_path_str = "/api/sos/latest_image"
+        except Exception as exc:
+            self.events.log("IMU", "ERR", f"Không lưu được ảnh SOS: {exc}")
+
+        # 2. Gather GPS (or last known GPS if no fix indoors)
+        gps_data = self.gps.get_data()
+        if gps_data.get("has_fix"):
+            lat = float(gps_data["lat"])
+            lon = float(gps_data["lng"])
+            fix = True
+            self._last_known_gps = {"lat": lat, "lon": lon, "fix": True}
+        else:
+            lat = float(self._last_known_gps["lat"])
+            lon = float(self._last_known_gps["lon"])
+            fix = False
+
+        # 3. Package exact Task 1 FALL_SOS JSON payload
+        iso_ts = time.strftime("%Y-%m-%dT%H:%M:%S%z")
+        if len(iso_ts) >= 5 and (iso_ts[-5] in ("+", "-")):
+            iso_ts = iso_ts[:-2] + ":" + iso_ts[-2:]
+        sos_payload: Dict[str, Any] = {
+            "event": "FALL_SOS",
+            "timestamp": iso_ts,
+            "gps": {
+                "lat": round(lat, 6),
+                "lon": round(lon, 6),
+                "fix": fix,
+                "maps_url": f"https://maps.google.com/?q={lat:.6f},{lon:.6f}",
+            },
+            "imu": {
+                "impact_g": float(info.get("impact_g", 0.0)),
+                "tilt_change_deg": float(info.get("tilt_change_deg", 0.0)),
+            },
+            "snapshot_path": snapshot_path_str or "/api/sos/latest_image",
+        }
+        with self._state_lock:
+            self._sos_event = sos_payload
+            self._last_sos_alarm_ts = time.time()
+            self._last_sos_repeat_tts_ts = time.time()
+            self._alert_seq += 1
+            self._alerts.appendleft({
+                "id": self._alert_seq,
+                "ts": time.strftime("%H:%M:%S"),
+                "class_name": "FALL_SOS",
+                "confidence": 1.0,
+                "distance_m": None,
+                "lane": "system",
+                "risk_score": 1.0,
+                "source": "mpu6050",
+                "level": "dng",
+                "message": f"Phát hiện té ngã (SOS)! GPS=({lat:.5f},{lon:.5f}) impact={sos_payload['imu']['impact_g']}g",
+                "snapshot": snapshot_path_str,
+                "acked": False,
+            })
+            self._unacked_alerts += 1
+
+        self.events.log(
+            "IMU",
+            "ERR",
+            f"FALL_SOS KÍCH HOẠT! GPS=({lat:.6f},{lon:.6f}, fix={fix}) impact={sos_payload['imu']['impact_g']}g tilt={sos_payload['imu']['tilt_change_deg']}°",
+            code="FALL_SOS",
+        )
+        self.speak_tts("Đã gửi tín hiệu cấp cứu", priority="emergency", auto=True)
+        self._play_local_beep()
+
+    def _check_geofence_alert(self, g_now: Dict[str, Any], *, now_ts: Optional[float] = None) -> Optional[str]:
+        """
+        Kiểm tra người dùng đi khỏi / quay lại vùng an toàn GPS và ghi cảnh báo dashboard:
+        - Chỉ cảnh báo khi có GPS fix thật hoặc đang mô phỏng kịch bản geofence.
+        - Có hysteresis 5m chống nhảy liên tục quanh biên ranh giới.
+        - Ghi cảnh báo ngay khi vượt biên, nhắc lại mỗi geofence_repeat_s (mặc định 30s).
+        """
+        has_valid_pos = bool(g_now.get("has_fix") or g_now.get("simulated"))
+        if not has_valid_pos:
+            return None
+        dist_m = g_now.get("home_distance_m")
+        radius_m = g_now.get("geofence_radius_m")
+        if dist_m is None or radius_m is None:
+            return None
+        dist_f = float(dist_m)
+        rad_f = float(radius_m)
+        t = time.time() if now_ts is None else float(now_ts)
+        repeat_s = max(10.0, float(self.config_store.get("geofence_repeat_s", 30.0)))
+        hysteresis_m = 5.0
+
+        if dist_f > rad_f:
+            if not self._geofence_breached:
+                self._geofence_breached = True
+                self._last_geofence_alert_ts = t
+                msg = "Cảnh báo! Bạn đã rời khỏi vùng an toàn."
+                with self._state_lock:
+                    self._alert_seq += 1
+                    self._alerts.appendleft({
+                        "id": self._alert_seq,
+                        "ts": time.strftime("%H:%M:%S"),
+                        "class_name": "GEOFENCE",
+                        "confidence": 1.0,
+                        "distance_m": round(dist_f, 1),
+                        "lane": "gps",
+                        "risk_score": 0.92,
+                        "source": "gps",
+                        "level": "wrn",
+                        "message": f"Đã rời vùng an toàn ({dist_f:.0f} m > bán kính {rad_f:.0f} m)",
+                        "snapshot": "",
+                        "acked": False,
+                    })
+                    self._unacked_alerts += 1
+                self.events.log("GPS", "WARN", f"Vượt vùng an toàn: {dist_f:.0f} m / {rad_f:.0f} m", code="GEOFENCE_BREACH")
+                return msg
+            if (t - self._last_geofence_alert_ts) >= repeat_s:
+                self._last_geofence_alert_ts = t
+                msg = "Cảnh báo! Bạn vẫn đang ngoài vùng an toàn."
+                self.events.log("GPS", "WARN", f"Vẫn ngoài vùng an toàn: {dist_f:.0f} m / {rad_f:.0f} m", code="GEOFENCE_BREACH")
+                return msg
+        elif self._geofence_breached and dist_f <= max(0.0, rad_f - hysteresis_m):
+            self._geofence_breached = False
+            msg = "Bạn đã quay lại vùng an toàn."
+            self.events.log("GPS", "INFO", f"Đã quay lại vùng an toàn ({dist_f:.0f} m / {rad_f:.0f} m)", code="GEOFENCE_RECOVER")
+            return msg
+        return None
+
+    def get_sos_status(self) -> Dict[str, Any]:
+        fall_st = self._fall_detector.get_status() if self._fall_detector is not None else {"state": "NORMAL", "sos_active": False, "is_countdown": False, "countdown_remaining_s": 0.0}
+        with self._state_lock:
+            ev = dict(self._sos_event) if self._sos_event is not None else None
+        return {
+            **fall_st,
+            "sos_event": ev,
+            "has_snapshot": self._sos_latest_image_path is not None and self._sos_latest_image_path.exists(),
+        }
+
+    def cancel_sos(self, reason: str = "manual_dashboard") -> Dict[str, Any]:
+        cancelled = self._fall_detector.cancel(reason=reason) if self._fall_detector is not None else False
+        return {"ok": True, "cancelled": cancelled, **self.get_sos_status()}
+
+    def simulate_sos(self, action: str) -> Dict[str, Any]:
+        if self._fall_detector is None:
+            return {"ok": False, "error": "FallDetector chưa sẵn sàng."}
+        act = (action or "fall").lower()
+        if act == "fall":
+            self._fall_detector.trigger_simulated_fall()
+        elif act == "trigger":
+            self._fall_detector.trigger_immediate_sos()
+        elif act == "head_shake":
+            # Simulate 2 rapid opposite-sign yaw shakes (>110 deg/s)
+            t0 = time.monotonic()
+            for dt, gz in ((0.0, 150.0), (0.2, -160.0), (0.4, 155.0)):
+                self._fall_detector.update(1.0, abs(gz), 0.0, 0.0, gz_dps=gz, now=t0 + dt)
+        else:
+            raise ValueError(f"Hành động mô phỏng SOS không hợp lệ: {action}")
+        return {"ok": True, "action": act, **self.get_sos_status()}
+
+    def get_vlm_status(self) -> Dict[str, Any]:
+        with self._vlm_lock:
+            return {
+                "active": self._vlm_active,
+                "running": self._vlm_running,
+                "busy": bool(is_vlm_busy()) or self._vlm_running,
+                "model": str(self.config_store.get("vlm_model", "qwen2.5vl:3b")),
+                "url": str(self.config_store.get("vlm_url", "http://127.0.0.1:11434")),
+                "max_size": int(self.config_store.get("vlm_max_size", 416)),
+                "last_text": self._vlm_last_text,
+                "last_error": self._vlm_last_error,
+                "last_latency_s": self._vlm_last_latency_s,
+                "last_ts": self._vlm_last_ts,
+                "last_fallback": self._vlm_last_fallback,
+                "button_pin": self.vlm_button.pin,
+                "button_available": self.vlm_button.available,
+            }
+
+    def _build_vlm_offline_fallback(self) -> str:
+        with self._state_lock:
+            obs = list(self._obstacles)
+        if obs:
+            top = obs[0]
+            lbl = _vi_label(top.get("class_name", "vật cản"))
+            l_vi = _lane_vi(top.get("lane", "center"))
+            return f"Mất kết nối mô tả. Có {lbl.lower()} {l_vi}."
+        return "Không kết nối được server mô tả."
+
+    def trigger_vlm_describe(self, action: str = "describe") -> Dict[str, Any]:
+        """
+        Điều khiển VLM bất đồng bộ (không bao giờ chặn vòng lặp YOLO / HC-SR04):
+        - action="toggle": đang tắt -> bật & mô tả ngay; đang chạy -> hủy & tắt ngay.
+        - action="stop": hủy yêu cầu hiện tại & tắt VLM.
+        - action="start"/"describe": bật & mô tả 1 lượt bằng qwen2.5vl:3b.
+        """
+        act = (action or "describe").strip().lower()
+        with self._vlm_lock:
+            if act == "stop" or (act == "toggle" and (self._vlm_active or self._vlm_running)):
+                self._vlm_active = False
+                self._vlm_running = False
+                self._vlm_cancel_event.set()
+                self.events.log("VLM", "INFO", "Đã tắt VLM mô tả cảnh.")
+                return {"ok": True, "action": "stopped", "message": "Đã tắt VLM.", "vlm": self.get_vlm_status()}
+
+            if self._vlm_running:
+                return {
+                    "ok": True,
+                    "action": "busy",
+                    "message": "VLM đang phân tích ảnh trước đó.",
+                    "vlm": self.get_vlm_status(),
+                }
+
+            if vlm_describe_scene is None:
+                self._vlm_last_error = "Chưa nạp được module vision_cloud_runner."
+                return {"ok": False, "action": "error", "message": self._vlm_last_error, "vlm": self.get_vlm_status()}
+
+            frame, _fid, _fts = self.camera.read_latest()
+            if frame is None or getattr(frame, "size", 0) == 0:
+                self._vlm_last_error = "Chưa có khung hình camera để mô tả."
+                return {"ok": False, "action": "no_frame", "message": self._vlm_last_error, "vlm": self.get_vlm_status()}
+
+            frame_copy = frame.copy()
+            cancel_ev = threading.Event()
+            self._vlm_cancel_event = cancel_ev
+            self._vlm_active = True
+            self._vlm_running = True
+            self._vlm_last_error = ""
+            self._vlm_last_fallback = False
+
+            cfg_vlm_url = str(self.config_store.get("vlm_url", "http://127.0.0.1:11434"))
+            cfg_vlm_model = str(self.config_store.get("vlm_model", "qwen2.5vl:3b"))
+            cfg_vlm_size = max(384, min(448, int(self.config_store.get("vlm_max_size", 416))))
+            cfg_vlm_timeout = float(self.config_store.get("vlm_timeout_s", 12.0))
+            cfg_vlm_keep = str(self.config_store.get("vlm_keep_alive", "30m"))
+
+        def _worker() -> None:
+            try:
+                res = vlm_describe_scene(
+                    frame_copy,
+                    base_url=cfg_vlm_url,
+                    model=cfg_vlm_model,
+                    max_size=cfg_vlm_size,
+                    timeout_s=cfg_vlm_timeout,
+                    keep_alive=cfg_vlm_keep,
+                    cancel_event=cancel_ev,
+                )
+                with self._vlm_lock:
+                    if cancel_ev.is_set() or not self._vlm_active:
+                        return
+                    self._vlm_last_latency_s = float(res.get("latency_s", 0.0))
+                    self._vlm_last_ts = time.time()
+                    if res.get("ok") and res.get("text"):
+                        desc = str(res["text"])
+                        self._vlm_last_text = desc
+                        self._vlm_last_error = ""
+                        self._vlm_last_fallback = False
+                        speak_txt = desc
+                    elif res.get("busy") or res.get("cancelled"):
+                        return
+                    else:
+                        err = str(res.get("error") or "Lỗi VLM")
+                        self._vlm_last_error = err
+                        self._vlm_last_fallback = True
+                        speak_txt = self._build_vlm_offline_fallback()
+                        self._vlm_last_text = speak_txt
+
+                if res.get("ok"):
+                    self.events.log("VLM", "INFO", f"Mô tả ({self._vlm_last_latency_s:.2f}s): \"{speak_txt}\"")
+                else:
+                    self.events.log("VLM", "WARN", f"VLM fallback ({self._vlm_last_error}): \"{speak_txt}\"")
+                if bool(self.config_store.get("tts_enabled", True)) and not cancel_ev.is_set():
+                    self.speak_tts(speak_txt, priority="priority", auto=True)
+            finally:
+                with self._vlm_lock:
+                    if self._vlm_cancel_event is cancel_ev:
+                        self._vlm_running = False
+                        self._vlm_active = False
+
+        t = threading.Thread(target=_worker, name="VlmWorker", daemon=True)
+        with self._vlm_lock:
+            self._vlm_thread = t
+        t.start()
+        self.events.log("VLM", "INFO", f"Đã bật VLM ({cfg_vlm_model} @ {cfg_vlm_url}) — đang phân tích...")
+        return {"ok": True, "action": "started", "message": "Đang mô tả cảnh bằng VLM...", "vlm": self.get_vlm_status()}
+
+    def get_sos_latest_image_path(self) -> Optional[Path]:
+        if self._sos_latest_image_path and self._sos_latest_image_path.exists():
+            return self._sos_latest_image_path
+        return None
+
     def stop(self) -> None:
         self._running = False
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=1.5)
+        self._preempt_speech()
+        if self._tts_thread and self._tts_thread.is_alive():
+            self._tts_thread.join(timeout=0.8)
         self.camera.stop()
         self.ultrasonic.stop()
         self.gps.stop()
+        if self._mpu is not None:
+            self._mpu.stop()
+        self.vlm_button.stop()
         self.events.log("SYSTEM", "SYS", "Đã dừng BlindNav Edge Backend an toàn.")
 
     def _load_initial_model(self, cfg: Dict[str, Any]) -> None:
@@ -234,6 +1191,22 @@ class EdgePipelineEngine:
                 degraded_mode="no_detector",
             )
 
+    def set_distance_mode(self, mode: str) -> Dict[str, Any]:
+        if mode not in ("ultrasonic_only", "camera_only", "auto_fusion"):
+            raise ValueError(f"Chế độ đo khoảng cách không hợp lệ: {mode}")
+        with self._state_lock:
+            self._distance_mode = mode
+            self._cam_emg_streak = 0
+            self._track_dist_ema.clear()
+        self.config_store.update({"distance_mode": mode})
+        labels = {
+            "ultrasonic_only": "Chỉ Siêu âm HC-SR04 (ổn định, chống cảnh báo giả)",
+            "camera_only": "Chỉ Camera AI (ước lượng có lọc EMA)",
+            "auto_fusion": "Kết hợp tự động (ưu tiên Siêu âm + giữ mẫu 0.8s + chống nhiễu)",
+        }
+        self.events.log("SYSTEM", "INFO", f"Đã đổi chế độ đo khoảng cách: {labels[mode]}")
+        return {"distance_mode": mode, "label": labels[mode]}
+
     def _on_ultrasonic_emergency(self, distance_m: float) -> None:
         # Lightweight callback for emergency readings, outside the inference loop.
         with self._state_lock:
@@ -250,11 +1223,14 @@ class EdgePipelineEngine:
         nms_thresh: float,
         num_threads: int,
     ) -> Dict[str, Any]:
+        cfg_now = self.config_store.get_all()
+        pcc = cfg_now.get("per_class_conf") if bool(cfg_now.get("per_class_conf_enabled", True)) else None
         new_det = build_detector(
             spec,
             conf_thresh=conf_thresh,
             nms_thresh=nms_thresh,
             num_threads=num_threads,
+            per_class_conf=pcc,
         )
         # Warm-up dummy frame to verify shapes/runtime BEFORE swapping live detector
         dummy = np.zeros((320, 320, 3), dtype=np.uint8)
@@ -375,11 +1351,14 @@ class EdgePipelineEngine:
     # Hardware Actions / Simulation / TTS
     # ------------------------------------------------------------------
     def reconnect_hardware(self) -> Dict[str, Any]:
-        self.events.log("SYSTEM", "INFO", "Đang thử kết nối lại toàn bộ phần cứng (Camera, HC-SR04, GPS)...")
+        self.events.log("SYSTEM", "INFO", "Đang thử kết nối lại toàn bộ phần cứng (Camera, HC-SR04, GPS, MPU-6050)...")
         cam = self.camera.reconnect()
         us = self.ultrasonic.reconnect()
         gps = self.gps.reconnect()
-        return {"camera": cam, "ultrasonic": us, "gps": gps, "warnings": self.events.get_warnings()}
+        self._start_mpu()
+        btn_st = self.vlm_button.reconnect()
+        mpu_st = self._mpu.get_status() if self._mpu is not None else {"name": "IMU MPU-6050", "status": "warning", "available": False, "simulated": True, "message": "Không có driver"}
+        return {"camera": cam, "ultrasonic": us, "gps": gps, "mpu6050": mpu_st, "vlm_button": btn_st, "warnings": self.events.get_warnings()}
 
     def set_scenario(self, scenario: str, distance_m: Optional[float] = None) -> Dict[str, Any]:
         scn = (scenario or "normal").lower()
@@ -407,38 +1386,285 @@ class EdgePipelineEngine:
             raise ValueError(f"Kịch bản không hợp lệ: {scenario}")
         return {"scenario": scn}
 
-    def speak_tts(self, text: str) -> Dict[str, Any]:
+    def _preempt_speech(self) -> None:
+        with self._tts_proc_lock:
+            if self._tts_proc is not None and self._tts_proc.poll() is None:
+                try:
+                    self._tts_proc.terminate()
+                except Exception:
+                    pass
+                self._tts_proc = None
+
+    def _play_local_beep(self) -> None:
+        if not os.path.exists(BEEP_WAV_PATH):
+            return
+        player = shutil.which("aplay") or shutil.which("afplay")
+        if not player:
+            return
+        cmd = [player, "-q", BEEP_WAV_PATH] if player.endswith("aplay") else [player, "-q", "1", BEEP_WAV_PATH]
+        threading.Thread(
+            target=lambda: subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False),
+            daemon=True,
+        ).start()
+
+    def _resolve_cache_wav(self, text: str) -> Optional[Path]:
+        if not bool(self.config_store.get("tts_use_wav_cache", True)):
+            return None
+        if resolve_audio_cache_path is not None:
+            return resolve_audio_cache_path(text)
+        return None
+
+    def _tts_worker(self, text: str, lang: str, is_priority: bool, is_auto: bool, started_at: float) -> None:
+        """
+        Speak one accepted request immediately in a background thread (no speech queue):
+        1. Pre-generated natural WAV cache (`audio_cache/vi/*.wav`, HoaiMyNeural)
+        2. Lazy MD5 neural cache (Piper offline / edge-tts HoaiMyNeural w/ 2.5s timeout + circuit breaker)
+        3. Emergency fallback to `urgent_stop.wav` if a P0 phrase misses cache offline (avoids robotic voice)
+        4. Last resort: `espeak-ng -v vi+f3`
+        """
+        try:
+            if self._emergency and not is_priority:
+                return
+            # Google TTS may take a while over the network. Old automatic guidance
+            # is unsafe to play after the obstacle/event that caused it has passed.
+            if is_auto and time.monotonic() - started_at > 3.0:
+                return
+
+            wav_path = self._resolve_cache_wav(text)
+            lazy_backend = "none"
+            if wav_path is None and self._aplay_bin:
+                wav_path, lazy_backend = self._lazy_tts.lookup_cached(text)
+                if wav_path is None:
+                    wav_path, lazy_backend = self._lazy_tts.get_or_synthesize(text)
+                if wav_path is None and is_priority and ("dừng lại" in text.lower() or "cẩn thận" in text.lower()):
+                    wav_path = self._resolve_cache_wav("Dừng lại!")
+                    lazy_backend = "wav_cache_fallback"
+            proc = None
+            with self._tts_proc_lock:
+                try:
+                    # Synthesis itself may have blocked on the network. Check again
+                    # immediately before starting playback so stale cues are dropped.
+                    if is_auto and time.monotonic() - started_at > 3.0:
+                        return
+                    if wav_path is not None and self._aplay_bin:
+                        cmd = [self._aplay_bin, "-q", str(wav_path)] if self._aplay_bin.endswith("aplay") else [self._aplay_bin, str(wav_path)]
+                        self._tts_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        self._last_tts_backend = lazy_backend if lazy_backend != "none" else "wav_cache"
+                        proc = self._tts_proc
+                    else:
+                        if not self._speaker_bin:
+                            self._speaker_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+                        if self._speaker_bin:
+                            cfg_voice = str(self.config_store.get("tts_voice", "vi+f3") or "vi+f3")
+                            cfg_pitch = str(max(0, min(99, int(self.config_store.get("tts_pitch", 55)))))
+                            voice_arg = cfg_voice if (lang.lower().startswith("vi")) else lang
+                            self._tts_proc = subprocess.Popen(
+                                [self._speaker_bin, "-v", voice_arg, "-a", "200", "-s", "180", "-p", cfg_pitch, text],
+                                stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL,
+                            )
+                            self._last_tts_backend = "espeak"
+                            proc = self._tts_proc
+                except Exception as exc:
+                    self._tts_proc = None
+                    self.events.log("AUDIO_TTS", "WARN", f"Lỗi phát loa ({exc}).")
+            if proc is not None:
+                try:
+                    proc.wait(timeout=12.0 if is_priority else 6.0)
+                except Exception:
+                    self._preempt_speech()
+                with self._tts_proc_lock:
+                    if self._tts_proc is proc:
+                        self._tts_proc = None
+        finally:
+            self._tts_job_lock.release()
+
+    def _allow_semantic_speech(self, label_vi: str, lane_vi: str, phrase: str, curr_dist: float, *, force_emergency: bool = False) -> bool:
+        """
+        Global Track-ID-independent anti-spam (applies to ALL trackers):
+        - Semantic Cooldown (10.0s) on (label_vi, lane_vi), broken only by Δd >= 1.0m or < 1.0m emergency.
+        - Phrase Cooldown (8.0s) on exact spoken phrase string.
+        """
+        now = time.monotonic()
+        if force_emergency:
+            self._spoken_phrases[(label_vi, lane_vi)] = (now, curr_dist)
+            self._last_phrase_time[phrase] = now
+            return True
+
+        sem_cd = float(self.config_store.get("semantic_cooldown_s", 10.0))
+        phr_cd = float(self.config_store.get("phrase_cooldown_s", 8.0))
+
+        # Prune stale keys (>60s)
+        if len(self._spoken_phrases) > 100:
+            self._spoken_phrases = {k: v for k, v in self._spoken_phrases.items() if now - v[0] < 60.0}
+        if len(self._last_phrase_time) > 100:
+            self._last_phrase_time = {k: v for k, v in self._last_phrase_time.items() if now - v < 60.0}
+
+        last_phr_ts = self._last_phrase_time.get(phrase)
+        if last_phr_ts is not None and (now - last_phr_ts < phr_cd):
+            return False
+
+        prev = self._spoken_phrases.get((label_vi, lane_vi))
+        if prev is not None:
+            last_ts, last_dist = prev
+            if (now - last_ts < sem_cd) and (last_dist - curr_dist < 1.0) and curr_dist >= 1.0:
+                return False
+
+        self._spoken_phrases[(label_vi, lane_vi)] = (now, curr_dist)
+        self._last_phrase_time[phrase] = now
+        return True
+
+    def speak_tts(self, text: str, *, priority: str = "normal", auto: bool = False) -> Dict[str, Any]:
         clean = (text or "").strip()
         if not clean:
             return {"ok": False, "message": "Nội dung TTS trống."}
-        self._last_tts_text = clean
-        self._last_tts_ts = time.time()
+        now = time.time()
+        is_prio = (priority in ("priority", "emergency"))
+        with self._state_lock:
+            self._last_tts_id += 1
+            self._last_tts_text = clean
+            self._last_tts_ts = now
+            self._last_tts_priority = priority
+            tts_id = self._last_tts_id
 
-        # Non-blocking best-effort speaker output (espeak-ng / espeak)
+        lang = str(self.config_store.get("language", "vi") or "vi")
+        has_wav = self._resolve_cache_wav(clean) is not None and bool(self._aplay_bin)
+        has_lazy_neural = bool(
+            self._aplay_bin
+            and self._lazy_tts.enabled
+            and (
+                self._lazy_tts.has_piper()
+                or self._lazy_tts.has_google_tts()
+                or self._lazy_tts.has_edge_tts()
+            )
+        )
         spoken = False
-        speaker_bin = shutil.which("espeak-ng") or shutil.which("espeak")
-        if speaker_bin:
-            try:
-                lang = self.config_store.get("language", "vi")
-                threading.Thread(
-                    target=lambda: subprocess.run(
-                        [speaker_bin, "-v", lang, clean],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        timeout=8,
-                        check=False,
-                    ),
+        if has_wav or has_lazy_neural or self._speaker_bin:
+            # Route automatic alerts to the hardware even when busy, so the
+            # dashboard does not replay a dropped cue later through browser TTS.
+            spoken = True
+            # No pending speech queue: if a sentence is already being spoken, drop
+            # this event instead of reading it late and out of sync with the camera.
+            if self._tts_job_lock.acquire(blocking=False):
+                self._tts_thread = threading.Thread(
+                    target=self._tts_worker,
+                    args=(clean, lang, is_prio, auto, time.monotonic()),
+                    name="TtsImmediate",
                     daemon=True,
-                ).start()
-                spoken = True
-            except Exception as exc:
-                self.events.log("AUDIO_TTS", "WARN", f"Không phát được loa ({exc}); đã ghi log TTS.")
+                )
+                self._tts_thread.start()
+        self._last_tts_hw_played = spoken
 
-        if spoken:
-            self.events.log("AUDIO_TTS", "INFO", f"Phát loa ({speaker_bin}): \"{clean}\"")
-        else:
-            self.events.log("AUDIO_TTS", "WARN", f"Chưa cài espeak/espeak-ng (hoặc không có loa). Đã mô phỏng TTS: \"{clean}\"")
-        return {"ok": True, "text": clean, "hardware_played": spoken}
+        if not auto:
+            if has_wav:
+                self.events.log("AUDIO_TTS", "INFO", f"Phát WAV cache offline: \"{clean}\"")
+            elif spoken:
+                self.events.log("AUDIO_TTS", "INFO", f"Phát loa ({self._speaker_bin} -a 200): \"{clean}\"")
+            else:
+                self.events.log("AUDIO_TTS", "INFO", f"Gửi TTS lên trình duyệt: \"{clean}\"")
+        return {"ok": True, "id": tts_id, "text": clean, "priority": priority, "hardware_played": spoken, "cache_hit": has_wav}
+
+    def _run_edge_audio_policy(
+        self,
+        obstacles: List[Dict[str, Any]],
+        tracked_items: list,
+        any_emg: bool,
+        us_dist: Optional[float],
+        emg_thresh: float,
+    ) -> None:
+        """
+        Chính sách phản hồi thích ứng 3 tầng đúng chuẩn `2_edge_device/main.py` & `audio_manager.py`:
+        - Tầng 1 (< emergency_distance_m): KHẨN CẤP -> ngắt câu nói, CHỈ phát tiếng BÍP theo cự ly (không nói loạn).
+        - Tầng 2 (1.0m - 3.0m): DẪN HƯỚNG -> chọn đúng 1 vật cản ưu tiên cao nhất, đọc 1-2 từ khoá
+          ("[Vật] [hướng]") ĐÚNG 1 LẦN cho mỗi Track ID, sau đó im lặng theo dõi ngầm (Silent Tracking).
+        - Tầng 3 (> 3.0m hoặc không có vật cản): AN TOÀN -> hoàn toàn im lặng.
+        """
+        if not bool(self.config_store.get("tts_enabled", True)):
+            self._audio_mode = "safe"
+            self._beep_interval_s = 0.0
+            return
+
+        now = time.time()
+        sonar_emergency_distance = (
+            float(us_dist) if us_dist is not None and 0 < float(us_dist) < emg_thresh else None
+        )
+        if any_emg and sonar_emergency_distance is not None:
+            d = sonar_emergency_distance
+            interval = _soft_beep_interval(d)
+            self._audio_mode = "emergency"
+            self._beep_interval_s = interval
+            if self._motion_gate.should_beep(True, d) and (now - self._last_beep_ts >= interval):
+                self._last_beep_ts = now
+                self._play_local_beep()
+            return
+
+        self._beep_interval_s = 0.0
+        # Global guidance cooldown (>= 2.5s) & never overlap ongoing speech
+        guidance_cd = max(2.5, float(self.config_store.get("tts_cooldown_s", 2.8)))
+        if now - self._last_auto_tts_ts < guidance_cd:
+            self._audio_mode = "guidance" if (now - self._last_auto_tts_ts < 3.5) else "safe"
+            return
+        with self._tts_proc_lock:
+            if self._tts_proc is not None and self._tts_proc.poll() is None:
+                return
+
+        # Filter to real obstacles (ignore background classes & raw unlabelled when none)
+        track_by_id = {getattr(t, "track_id", -999): t for t in tracked_items}
+        actionable = []
+        for o in obstacles:
+            if o.get("class_name", "").lower() in NON_OBSTACLE_CLASSES:
+                continue
+            if int(o.get("track_id", -1)) < 0:
+                continue
+            dm = o.get("distance_m")
+            if dm is not None and not (emg_thresh <= float(dm) <= 3.0):
+                continue
+            actionable.append(o)
+        if not actionable:
+            self._audio_mode = "safe"
+            return
+
+        # Touch non-top tracks in TrackStateManager
+        if self._track_state_mgr is not None:
+            self._frame_counter += 1
+            if self._frame_counter % 100 == 0:
+                self._track_state_mgr.evict_stale()
+            for o in actionable[1:]:
+                self._track_state_mgr.touch(int(o["track_id"]), float(o.get("risk_score", 0.0)))
+
+        # Track-independent MotionChangeGate (Δd/Δt) — applies to ALL trackers & ultrasonic box (-1)
+        seen_keys: set[Tuple[str, str]] = set()
+        for obs in actionable:
+            cls_vi = _vi_label_whitelist(obs["class_name"])
+            if cls_vi is None:
+                continue
+            lane_key = str(obs.get("lane", "center")).lower()
+            lane_vi = _lane_vi(lane_key)
+            key = (cls_vi, lane_key)
+            if key in seen_keys:
+                continue
+            seen_keys.add(key)
+
+            dist_val = obs.get("distance_m")
+            dist_for_mem = float(dist_val) if dist_val is not None else 2.0
+            if not self._motion_gate.should_speak(cls_vi, lane_key, dist_for_mem):
+                continue
+
+            us_measured = str(obs.get("source", "")).lower() in {
+                "ultrasonic_only", "ultrasonic_recalled", "fused_us+cam", "us_hold"
+            }
+            if us_measured and dist_val is not None and math.isfinite(dist_for_mem) and dist_for_mem > 0:
+                distance_text = f"cách {dist_for_mem:.1f}".replace(".", ",") + " mét"
+            else:
+                distance_text = ""
+            phrase = f"Có {cls_vi.lower()} {lane_vi}"
+            if distance_text:
+                phrase += f", {distance_text}"
+            phrase += "."
+            self._last_auto_tts_ts = now
+            self._audio_mode = "guidance"
+            self.speak_tts(phrase, priority="guidance", auto=True)
+            break
 
     def update_settings(self, patch: Dict[str, Any]) -> Dict[str, Any]:
         clean = {k: v for k, v in patch.items() if v is not None}
@@ -450,8 +1676,72 @@ class EdgePipelineEngine:
                 self._detector.conf_thresh = max(0.05, min(0.95, float(clean["conf_threshold"])))
             if "nms_threshold" in clean:
                 self._detector.nms_thresh = max(0.10, min(0.95, float(clean["nms_threshold"])))
+            if any(k in clean for k in ("per_class_conf", "per_class_conf_enabled")):
+                pcc = updated.get("per_class_conf") if bool(updated.get("per_class_conf_enabled", True)) else None
+                self._detector.per_class_conf = (
+                    {str(k).strip().lower(): float(v) for k, v in pcc.items()} if isinstance(pcc, dict) and pcc else None
+                )
+        if self._cam_dist_est is not None and any(k in clean for k in ("camera_fx", "camera_fy", "camera_height_m", "camera_tilt_deg")):
+            self._cam_dist_est.f_x = float(updated.get("camera_fx", self._cam_dist_est.f_x))
+            self._cam_dist_est.f_y = float(updated.get("camera_fy", self._cam_dist_est.f_y))
+            self._cam_dist_est.camera_height_m = float(updated.get("camera_height_m", self._cam_dist_est.camera_height_m))
+            self._cam_dist_est.tilt_angle_rad = math.radians(float(updated.get("camera_tilt_deg", 5.0)))
+        if any(k in clean for k in ("tts_backend", "tts_voice", "tts_pitch", "tts_edge_voice", "tts_edge_pitch", "tts_edge_rate", "tts_lazy_cache_enabled")):
+            self._lazy_tts.backend_pref = str(updated.get("tts_backend", "auto")).lower()
+            self._lazy_tts.espeak_voice = str(updated.get("tts_voice", "vi+f3"))
+            self._lazy_tts.espeak_pitch = max(0, min(99, int(updated.get("tts_pitch", 55))))
+            self._lazy_tts.edge_voice = str(updated.get("tts_edge_voice", "vi-VN-HoaiMyNeural"))
+            self._lazy_tts.edge_pitch = str(updated.get("tts_edge_pitch", "+0Hz"))
+            self._lazy_tts.edge_rate = str(updated.get("tts_edge_rate", "+5%"))
+            self._lazy_tts.enabled = bool(updated.get("tts_lazy_cache_enabled", True))
         if "emergency_distance_m" in clean:
             self.ultrasonic.set_emergency_distance(float(clean["emergency_distance_m"]))
+            if self._fusion_engine is not None:
+                self._fusion_engine.emergency_distance_m = float(clean["emergency_distance_m"])
+        if "distance_mode" in clean:
+            self.set_distance_mode(str(clean["distance_mode"]))
+        if any(k in clean for k in ("ultrasonic_trig_pin", "ultrasonic_echo_pin", "ultrasonic_poll_rate_hz")):
+            self.ultrasonic.set_pins(
+                trig_pin=int(updated.get("ultrasonic_trig_pin", 27)),
+                echo_pin=int(updated.get("ultrasonic_echo_pin", 17)),
+                poll_rate_hz=int(updated.get("ultrasonic_poll_rate_hz", 15)),
+            )
+        if any(k in clean for k in ("gps_port", "gps_baudrate")):
+            self.gps.set_config(
+                port=updated.get("gps_port", "auto"),
+                baudrate=int(updated.get("gps_baudrate", 9600)),
+            )
+        if "vlm_button_pin" in clean:
+            self.vlm_button.set_pin(int(clean["vlm_button_pin"]))
+        if "tts_cooldown_s" in clean and self._track_state_mgr is not None:
+            self._track_state_mgr.cooldown_seconds = max(2.5, float(clean["tts_cooldown_s"]))
+        if self._fall_detector is not None and any(k.startswith("fall_") for k in clean):
+            fd = self._fall_detector
+            if "fall_free_fall_g" in clean:
+                fd.free_fall_g = float(clean["fall_free_fall_g"])
+            if "fall_free_fall_ms" in clean:
+                fd.free_fall_s = float(clean["fall_free_fall_ms"]) / 1000.0
+            if "fall_impact_g" in clean:
+                fd.impact_g = float(clean["fall_impact_g"])
+            if "fall_strong_impact_g" in clean:
+                fd.strong_impact_g = float(clean["fall_strong_impact_g"])
+            if "fall_tilt_change_deg" in clean:
+                fd.tilt_change_deg = float(clean["fall_tilt_change_deg"])
+            if "fall_still_acc_tol_g" in clean:
+                fd.still_acc_tol_g = float(clean["fall_still_acc_tol_g"])
+            if "fall_still_gyro_dps" in clean:
+                fd.still_gyro_dps = float(clean["fall_still_gyro_dps"])
+            if "fall_still_confirm_s" in clean:
+                fd.still_confirm_s = float(clean["fall_still_confirm_s"])
+            if "fall_sos_countdown_s" in clean:
+                fd.sos_countdown_s = float(clean["fall_sos_countdown_s"])
+            if "fall_cancel_gyro_dps" in clean:
+                fd.cancel_gyro_dps = float(clean["fall_cancel_gyro_dps"])
+            self.events.log(
+                "IMU",
+                "INFO",
+                f"Đã cập nhật ngưỡng té ngã: ff<{fd.free_fall_g:.2f}g ({fd.free_fall_s*1000:.0f}ms), impact>{fd.impact_g:.2f}g/{fd.strong_impact_g:.2f}g, tilt>{fd.tilt_change_deg:.0f}°, still>={fd.still_confirm_s:.1f}s, SOS={fd.sos_countdown_s:.0f}s",
+            )
         if "geofence_radius_m" in clean or "home_lat" in clean or "home_lng" in clean:
             self.gps.set_home(
                 lat=clean.get("home_lat"),
@@ -546,10 +1836,100 @@ class EdgePipelineEngine:
                 with self._tracker_lock:
                     tracked_items = self.tracker.update(detections, frame=frame)
 
-                # 3. Ultrasonic reading & fusion
+                # 3. Distance estimation according to selected 3-way mode:
+                #    - ultrasonic_only: NO camera distance mixing, NO false camera emergency alerts
+                #    - camera_only:     EMA-smoothed camera distance + 2-frame emergency debounce
+                #    - auto_fusion:     prefer HC-SR04 (with 0.8s brief-dropout hold) + debounced camera fallback
+                dmode = self._distance_mode
                 us_data = self.ultrasonic.get_reading()
-                us_dist = us_data.get("distance_m")
+                raw_us_dist = us_data.get("distance_m")
                 emg_thresh = float(us_data.get("emergency_distance_m", 1.0))
+                now_s = time.time()
+
+                # Hold last valid ultrasonic reading briefly (0.8s) to ride over isolated echo timeouts
+                if raw_us_dist is not None:
+                    self._last_valid_us_dist = float(raw_us_dist)
+                    self._last_valid_us_ts = now_s
+                held_us_dist: Optional[float] = (
+                    self._last_valid_us_dist
+                    if (self._last_valid_us_dist is not None and (now_s - self._last_valid_us_ts) <= 0.8)
+                    else None
+                )
+
+                # Prune stale EMA / Kalman caches
+                if len(self._track_dist_ema) > 80:
+                    active_ids = {int(t.track_id) for t in tracked_items}
+                    self._track_dist_ema = {k: v for k, v in self._track_dist_ema.items() if k in active_ids}
+                    self._track_kalman = {k: v for k, v in self._track_kalman.items() if k in active_ids}
+                    self._track_kalman_ts = {k: v for k, v in self._track_kalman_ts.items() if k in active_ids}
+
+                live_pitch_deg = float(self._mpu.get_status().get("pitch_deg", 0.0)) if self._mpu is not None else 0.0
+                if self._cam_dist_est is not None:
+                    self._cam_dist_est.frame_width = img_w
+                    self._cam_dist_est.frame_height = img_h
+                    self._cam_dist_est.c_x = img_w / 2.0
+                    self._cam_dist_est.c_y = img_h / 2.0
+
+                def smooth_cam_dist(
+                    tid: int,
+                    bbox: Tuple[int, int, int, int],
+                    class_name: str = "",
+                    us_dist_m: Optional[float] = None,
+                    track_hits: int = 1,
+                ) -> float:
+                    if self._cam_dist_est is not None:
+                        scale = self._scale_calib.get_scale(class_name) if self._scale_calib is not None else 1.0
+                        raw, _method = self._cam_dist_est.estimate_distance(
+                            bbox,
+                            class_name or "default",
+                            scale_factor=scale,
+                            pitch_deg=live_pitch_deg,
+                        )
+                    else:
+                        raw = _estimate_distance_pinhole(bbox, img_w, img_h)
+
+                    # Online per-class scale calibration strictly in reliable HC-SR04 zone (0.8..1.8m)
+                    if (
+                        self._scale_calib is not None
+                        and us_dist_m is not None
+                        and (0.8 <= us_dist_m <= 1.8)
+                        and class_name
+                    ):
+                        self._scale_calib.update_for_class(class_name, us_dist_m, raw, track_age=track_hits)
+
+                    # Smooth with 1D Kalman Filter [d, d_dot] (fallback to EMA if unavailable)
+                    if TrackDistanceKalmanFilter is not None and tid >= 0:
+                        t_now_k = time.monotonic()
+                        kf = self._track_kalman.get(tid)
+                        if kf is None:
+                            kf = TrackDistanceKalmanFilter(initial_distance=raw)
+                            self._track_kalman[tid] = kf
+                            self._track_kalman_ts[tid] = t_now_k
+                        else:
+                            dt_k = max(0.01, min(1.0, t_now_k - self._track_kalman_ts.get(tid, t_now_k)))
+                            kf.predict(dt_k)
+                            kf.update_camera(raw)
+                            self._track_kalman_ts[tid] = t_now_k
+                        if us_dist_m is not None and us_dist_m < 1.8:
+                            kf.update_ultrasonic(us_dist_m)
+                        val = kf.distance
+                    else:
+                        prev = self._track_dist_ema.get(tid)
+                        val = raw if prev is None else (0.72 * prev + 0.28 * raw)
+                    self._track_dist_ema[tid] = val
+                    return round(val, 2)
+
+                def classify_track_lane(tid: int, bbox: Tuple[int, int, int, int]) -> str:
+                    cx_norm = ((bbox[0] + bbox[2]) / 2.0) / max(1.0, float(img_w))
+                    prev_l = self._track_lane_mem.get(tid) if tid >= 0 else None
+                    new_l = _classify_lane_hysteresis(cx_norm, prev_l)
+                    if tid >= 0:
+                        self._track_lane_mem[tid] = new_l
+                    return new_l
+
+                if len(self._track_lane_mem) > 100:
+                    alive = {int(t.track_id) for t in tracked_items}
+                    self._track_lane_mem = {k: v for k, v in self._track_lane_mem.items() if k in alive}
 
                 obstacles: List[Dict[str, Any]] = []
                 any_emg = False
@@ -601,21 +1981,191 @@ class EdgePipelineEngine:
                     is_emg = (dist < emg_thresh and lane == "center")
                     if is_emg:
                         any_emg = True
-                        if not emg_reason:
-                            emg_reason = f"{trk.class_name} ở làn giữa ({dist:.2f} m)"
-                    obstacles.append({
-                        "track_id": int(trk.track_id),
-                        "class_name": str(trk.class_name),
-                        "confidence": round(float(trk.confidence), 2),
-                        "bbox": list(bbox),
-                        "lane": lane,
-                        "distance_m": dist,
-                        "risk_score": risk,
-                        "is_emergency": is_emg,
-                        "source": src,
-                    })
+                        emg_reason = f"Vật cản siêu âm ở {eff_us:.2f} m"
 
-                obstacles.sort(key=lambda o: o["risk_score"], reverse=True)
+                    center_candidates = []
+                    for trk in tracked_items:
+                        bbox = tuple(int(v) for v in trk.bbox)
+                        lane = classify_track_lane(int(trk.track_id), bbox)
+                        area = max(1, (bbox[2] - bbox[0]) * (bbox[3] - bbox[1]))
+                        if lane == "center":
+                            center_candidates.append((area, int(trk.track_id)))
+                    center_candidates.sort(key=lambda x: x[0], reverse=True)
+                    us_target_tid = center_candidates[0][1] if (center_candidates and eff_us is not None) else None
+
+                    self._last_center_mem.observe_ultrasonic(eff_us)
+                    if eff_us is not None and eff_us < 1.5 and not center_candidates:
+                        recalled = self._last_center_mem.recall()
+                        us_lbl = recalled["label_vi"] if recalled else "vật cản"
+                        us_cls = recalled["class_name"] if recalled else "vật cản"
+                        obstacles.append({
+                            "track_id": -1,
+                            "class_name": us_cls,
+                            "label_vi": us_lbl,
+                            "confidence": 1.0,
+                            "bbox": [int(img_w * 0.30), int(img_h * 0.25), int(img_w * 0.70), int(img_h * 0.85)],
+                            "lane": "center",
+                            "distance_m": round(eff_us, 2),
+                            "risk_score": 0.95 if eff_us < emg_thresh else 0.75,
+                            "is_emergency": eff_us < emg_thresh,
+                            "source": "ultrasonic_recalled" if recalled else "ultrasonic_only",
+                        })
+
+                    for trk in tracked_items:
+                        bbox = tuple(int(v) for v in trk.bbox)
+                        tid = int(trk.track_id)
+                        lane = classify_track_lane(tid, bbox)
+                        if lane == "center":
+                            d_for_mem = round(eff_us, 2) if (tid == us_target_tid and eff_us is not None) else None
+                            self._last_center_mem.update_from_center(trk.class_name, d_for_mem)
+                        if tid == us_target_tid and eff_us is not None:
+                            dist: Optional[float] = round(eff_us, 2)
+                            src = "ultrasonic_only"
+                            is_emg = (eff_us < emg_thresh)
+                            risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
+                        else:
+                            dist = None
+                            src = "no_distance"
+                            is_emg = False
+                            # Rank purely by class danger + center heading (never noisy camera distance!)
+                            risk = _compute_risk_score(2.2, trk.class_name, bbox, img_w)
+                        obstacles.append({
+                            "track_id": tid,
+                            "class_name": str(trk.class_name),
+                            "confidence": round(float(trk.confidence), 2),
+                            "bbox": list(bbox),
+                            "lane": lane,
+                            "distance_m": dist,
+                            "risk_score": risk,
+                            "is_emergency": is_emg,
+                            "source": src,
+                        })
+                    obstacles.sort(key=lambda o: o["risk_score"], reverse=True)
+
+                elif dmode == "camera_only":
+                    frame_cam_emg = False
+                    cam_emg_msg = ""
+                    for trk in tracked_items:
+                        bbox = tuple(int(v) for v in trk.bbox)
+                        tid = int(trk.track_id)
+                        lane = classify_track_lane(tid, bbox)
+                        dist = smooth_cam_dist(tid, bbox, class_name=str(trk.class_name), track_hits=int(getattr(trk, "hits", 1)))
+                        risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
+                        is_emg = (dist < emg_thresh and lane == "center")
+                        if is_emg and not frame_cam_emg:
+                            frame_cam_emg = True
+                            cam_emg_msg = f"{_vi_label(trk.class_name)} {_lane_vi(lane)} (~{dist:.2f} m, camera)"
+                        obstacles.append({
+                            "track_id": tid,
+                            "class_name": str(trk.class_name),
+                            "confidence": round(float(trk.confidence), 2),
+                            "bbox": list(bbox),
+                            "lane": lane,
+                            "distance_m": dist,
+                            "risk_score": risk,
+                            "is_emergency": is_emg,
+                            "source": "camera_only",
+                        })
+                    obstacles.sort(key=lambda o: o["risk_score"], reverse=True)
+                    # Require 2 consecutive frames to suppress single-frame false alarms from camera
+                    self._cam_emg_streak = (self._cam_emg_streak + 1) if frame_cam_emg else 0
+                    if self._cam_emg_streak >= 2:
+                        any_emg = True
+                        emg_reason = cam_emg_msg
+                    else:
+                        for o in obstacles:
+                            o["is_emergency"] = False
+
+                else:  # auto_fusion (HC-SR04 < 1.8m zone + pitch-compensated Camera & Kalman 1D for 1.8..5.0m)
+                    raw_eff_us = held_us_dist if raw_us_dist is None else float(raw_us_dist)
+                    # Task 3 Section 4.2: HC-SR04 is trusted primarily in near zone (< 1.8m)
+                    eff_us = raw_eff_us if (raw_eff_us is not None and raw_eff_us < 1.8) else None
+                    if eff_us is not None and eff_us < emg_thresh:
+                        any_emg = True
+                        emg_reason = f"Vật cản siêu âm ở {eff_us:.2f} m"
+                        self._cam_emg_streak = 0
+
+                    self._last_center_mem.observe_ultrasonic(raw_eff_us)
+                    center_candidates = []
+                    for trk in tracked_items:
+                        bbox = tuple(int(v) for v in trk.bbox)
+                        lane = classify_track_lane(int(trk.track_id), bbox)
+                        est_d = smooth_cam_dist(
+                            int(trk.track_id),
+                            bbox,
+                            class_name=str(trk.class_name),
+                            us_dist_m=eff_us if lane == "center" else None,
+                            track_hits=int(getattr(trk, "hits", 1)),
+                        )
+                        if lane == "center":
+                            center_candidates.append((est_d, int(trk.track_id)))
+                            self._last_center_mem.update_from_center(trk.class_name, est_d)
+                    center_candidates.sort(key=lambda x: x[0])
+                    us_target_tid = center_candidates[0][1] if (center_candidates and eff_us is not None) else None
+
+                    if eff_us is not None and eff_us < 1.5 and not center_candidates:
+                        recalled = self._last_center_mem.recall()
+                        us_lbl = recalled["label_vi"] if recalled else "vật cản"
+                        us_cls = recalled["class_name"] if recalled else "vật cản"
+                        obstacles.append({
+                            "track_id": -1,
+                            "class_name": us_cls,
+                            "label_vi": us_lbl,
+                            "confidence": 1.0,
+                            "bbox": [int(img_w * 0.30), int(img_h * 0.25), int(img_w * 0.70), int(img_h * 0.85)],
+                            "lane": "center",
+                            "distance_m": round(eff_us, 2),
+                            "risk_score": 0.94 if eff_us < emg_thresh else 0.74,
+                            "is_emergency": eff_us < emg_thresh,
+                            "source": "ultrasonic_recalled" if recalled else "ultrasonic_only",
+                        })
+
+                    cam_emg_cand = False
+                    cam_emg_msg = ""
+                    for trk in tracked_items:
+                        bbox = tuple(int(v) for v in trk.bbox)
+                        tid = int(trk.track_id)
+                        lane = classify_track_lane(tid, bbox)
+                        est_d = self._track_dist_ema.get(tid) or smooth_cam_dist(
+                            tid,
+                            bbox,
+                            class_name=str(trk.class_name),
+                            track_hits=int(getattr(trk, "hits", 1)),
+                        )
+                        if tid == us_target_tid and eff_us is not None:
+                            dist = round(eff_us, 2)
+                            src = "fused_us+cam" if raw_us_dist is not None else "us_hold"
+                            is_emg = (eff_us < emg_thresh)
+                        else:
+                            dist = est_d
+                            src = "camera_kalman"
+                            # Only allow camera to warn emergency when ultrasonic has NO valid reading at all
+                            is_emg = (eff_us is None and dist < emg_thresh and lane == "center")
+                            if is_emg and not cam_emg_cand:
+                                cam_emg_cand = True
+                                cam_emg_msg = f"{_vi_label(trk.class_name)} {_lane_vi(lane)} (~{dist:.2f} m, dự phòng camera)"
+                        risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
+                        obstacles.append({
+                            "track_id": tid,
+                            "class_name": str(trk.class_name),
+                            "confidence": round(float(trk.confidence), 2),
+                            "bbox": list(bbox),
+                            "lane": lane,
+                            "distance_m": dist,
+                            "risk_score": risk,
+                            "is_emergency": is_emg,
+                            "source": src,
+                        })
+                    obstacles.sort(key=lambda o: o["risk_score"], reverse=True)
+                    if not any_emg:
+                        self._cam_emg_streak = (self._cam_emg_streak + 1) if cam_emg_cand else 0
+                        if self._cam_emg_streak >= 2:
+                            any_emg = True
+                            emg_reason = cam_emg_msg
+                        else:
+                            for o in obstacles:
+                                if o["source"] == "camera_only":
+                                    o["is_emergency"] = False
 
                 # 4. Update FPS
                 now = time.perf_counter()
@@ -631,7 +2181,7 @@ class EdgePipelineEngine:
                     spec=spec,
                     fps=self._fps_ema,
                     inf_ms=det.last_inference_ms,
-                    us_dist=us_dist,
+                    us_dist=raw_us_dist,
                     is_emergency=any_emg,
                 )
 
@@ -653,6 +2203,102 @@ class EdgePipelineEngine:
                     self._emergency = any_emg
                     self._emergency_reason = emg_reason
                 self.events.clear_warning("engine.loop")
+
+                # Update cached last known GPS fix for indoor SOS fallback and geofence alerts
+                g_now = self.gps.get_data()
+                if g_now.get("has_fix"):
+                    self._last_known_gps = {"lat": float(g_now["lat"]), "lon": float(g_now["lng"]), "fix": True}
+                self._check_geofence_alert(g_now)
+
+                # Advance FallDetector countdown even without new IMU hardware samples
+                if self._fall_detector is not None:
+                    f_state = self._fall_detector.tick()
+                    now_sos_ts = time.time()
+                    if f_state == STATE_SOS_TRIGGERED:
+                        if now_sos_ts - self._last_sos_alarm_ts >= 3.0:
+                            self._last_sos_alarm_ts = now_sos_ts
+                            self._play_local_beep()
+                        if bool(self.config_store.get("tts_enabled", True)) and (now_sos_ts - self._last_sos_repeat_tts_ts >= 15.0):
+                            self._last_sos_repeat_tts_ts = now_sos_ts
+                            self.speak_tts("Đã phát hiện té ngã! Cần trợ giúp khẩn cấp!", priority="emergency", auto=True)
+
+                # Compute per-track closing speed & TTC + 3-zone FreePathAdvisor cue
+                now_mono = time.monotonic()
+                if len(self._track_dist_hist) > 100:
+                    self._track_dist_hist = {k: v for k, v in self._track_dist_hist.items() if now_mono - v[0] < 10.0}
+                for o in obstacles:
+                    tid = int(o.get("track_id", -1))
+                    dm = o.get("distance_m")
+                    o["zone"] = (
+                        map_corridor_zone(o["bbox"], img_w)
+                        if (map_corridor_zone is not None and o.get("bbox"))
+                        else {"left": "LEFT", "right": "RIGHT"}.get(o.get("lane", "center"), "CENTER")
+                    )
+                    closing_spd = 0.0
+                    if tid >= 0 and dm is not None:
+                        prev = self._track_dist_hist.get(tid)
+                        if prev is not None:
+                            dt_d = now_mono - prev[0]
+                            if dt_d >= 0.05:
+                                closing_spd = (prev[1] - float(dm)) / dt_d
+                                self._track_dist_hist[tid] = (now_mono, float(dm))
+                        else:
+                            self._track_dist_hist[tid] = (now_mono, float(dm))
+                    o["closing_speed_mps"] = round(closing_spd, 2)
+                    ttc_val = compute_ttc(dm, closing_spd) if compute_ttc is not None else math.inf
+                    o["ttc_sec"] = ttc_val if math.isfinite(ttc_val) else None
+
+                us_for_fp = None if dmode == "camera_only" else raw_us_dist
+                if self._free_path_advisor is not None:
+                    cue = self._free_path_advisor.advise(obstacles, frame_width=img_w, us_distance_m=us_for_fp)
+                    with self._state_lock:
+                        self._last_cue = cue.to_dict()
+                    # Prioritize Fall SOS speech over obstacle guidance while in countdown/SOS
+                    fall_state_now = self._fall_detector.state if self._fall_detector is not None else "NORMAL"
+                    if fall_state_now not in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
+                        if bool(self.config_store.get("tts_enabled", True)):
+                            if cue.priority == "P0":
+                                sonar_emergency = us_for_fp is not None and 0 < us_for_fp < emg_thresh
+                                if sonar_emergency:
+                                    d_emg = float(us_for_fp)
+                                    allow_beep = self._motion_gate.should_beep(True, d_emg)
+                                    self._audio_mode = "emergency" if allow_beep else "safe"
+                                    self._beep_interval_s = _soft_beep_interval(d_emg) if allow_beep else 0.0
+                                    if allow_beep and time.time() - self._last_beep_ts >= self._beep_interval_s:
+                                        self._last_beep_ts = time.time()
+                                        self._play_local_beep()
+                                else:
+                                    self._motion_gate.should_beep(False, None)
+                                    self._audio_mode = "guidance"
+                                    self._beep_interval_s = 0.0
+                                    d_emg = cue.top_distance_m if cue.top_distance_m is not None else 2.0
+                                lbl_vi = _vi_label(cue.top_class) if cue.top_class else "Vật cản"
+                                l_key = (cue.top_zone or "CENTER").lower()
+                                if self._motion_gate.should_speak(lbl_vi, l_key, d_emg) and cue.text:
+                                    self.speak_tts(cue.text, priority="emergency", auto=True)
+                            elif cue.priority in ("P1", "P2"):
+                                self._motion_gate.should_beep(False, None)
+                                self._audio_mode = "guidance"
+                                self._beep_interval_s = 0.0
+                                lbl_vi = _vi_label_whitelist(cue.top_class) if cue.top_class else None
+                                if lbl_vi is not None:
+                                    l_key = (cue.top_zone or "CENTER").lower()
+                                    l_vi = _lane_vi(l_key)
+                                    # Far zone (> 5.0m): never announce exact meters (treated as safe/far)
+                                    if cue.top_distance_m is not None and cue.top_distance_m > 5.0:
+                                        self._audio_mode = "safe"
+                                    else:
+                                        d_mem = cue.top_distance_m if cue.top_distance_m is not None else 2.0
+                                        # MotionChangeGate (Δd/Δt) — stationary objects stay completely silent!
+                                        if self._motion_gate.should_speak(lbl_vi, l_key, d_mem):
+                                            self.speak_tts(cue.text, priority="guidance", auto=True)
+                            else:
+                                self._motion_gate.should_beep(False, None)
+                                self._motion_gate.prune_absent(time.monotonic())
+                                self._audio_mode = "safe"
+                                self._beep_interval_s = 0.0
+                else:
+                    self._run_edge_audio_policy(obstacles, tracked_items, any_emg, us_for_fp, emg_thresh)
 
             except Exception as exc:
                 self.events.set_warning(
@@ -680,17 +2326,18 @@ class EdgePipelineEngine:
                 thumb_b64 = "data:image/jpeg;base64," + base64.b64encode(buf.tobytes()).decode("ascii")
         except Exception:
             pass
+        dist_str = f"{top_obs['distance_m']:.2f} m" if top_obs.get("distance_m") is not None else "--"
         entry = {
             "id": self._alert_seq,
             "ts": time.strftime("%H:%M:%S"),
             "class_name": top_obs["class_name"],
             "confidence": top_obs["confidence"],
-            "distance_m": top_obs["distance_m"],
+            "distance_m": top_obs.get("distance_m"),
             "lane": top_obs["lane"],
             "risk_score": top_obs["risk_score"],
             "source": top_obs["source"],
             "level": "dng" if top_obs["is_emergency"] else "wrn",
-            "message": f"Phát hiện {top_obs['class_name']} ở cự ly {top_obs['distance_m']:.2f} m (làn {top_obs['lane']})",
+            "message": f"Phát hiện {top_obs['class_name']} ở cự ly {dist_str} (làn {top_obs['lane']})",
             "snapshot": thumb_b64,
             "acked": False,
         }
@@ -722,7 +2369,10 @@ class EdgePipelineEngine:
             color = _color_for_track(obs["track_id"], obs["is_emergency"])
             cv2.rectangle(out, (x1, y1), (x2, y2), color, 2)
             tid_lbl = f"#{obs['track_id']} " if obs["track_id"] >= 0 else ""
-            label = f"{tid_lbl}{obs['class_name']} {obs['distance_m']:.2f}m"
+            dm = obs.get("distance_m")
+            dist_lbl = (" >5m" if dm > 5.0 else f" {dm:.2f}m") if dm is not None else ""
+            disp_name = _ascii_display_label(obs["class_name"])
+            label = f"{tid_lbl}{disp_name}{dist_lbl}"
             (tw, th), _ = cv2.getTextSize(label, cv2.FONT_HERSHEY_SIMPLEX, 0.48, 1)
             ty = max(th + 6, y1)
             cv2.rectangle(out, (x1, ty - th - 6), (x1 + tw + 8, ty), color, -1)
@@ -734,8 +2384,9 @@ class EdgePipelineEngine:
         cv2.addWeighted(overlay, 0.72, out, 0.28, 0, out)
         mdl_lbl = f"{spec.family} {spec.runtime.upper()} {spec.imgsz}" if spec else "NO MODEL"
         trk_lbl = self.tracker.tracker_id
+        dm_tag = {"ultrasonic_only": "US", "camera_only": "CAM", "auto_fusion": "AUTO"}.get(self._distance_mode, "US")
         us_lbl = f"{us_dist:.2f}m" if us_dist is not None else "--"
-        hud = f"{mdl_lbl} | {trk_lbl} | {fps:.1f} FPS ({inf_ms:.0f}ms) | US {us_lbl}"
+        hud = f"{mdl_lbl} | {trk_lbl} | {fps:.1f} FPS ({inf_ms:.0f}ms) | [{dm_tag}] US {us_lbl}"
         cv2.putText(out, hud, (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (220, 240, 255), 1, cv2.LINE_AA)
 
         # Warning badge if any hardware is degraded
@@ -772,18 +2423,40 @@ class EdgePipelineEngine:
         cam_status = self.camera.get_status()
         us_status = self.ultrasonic.get_status()
         gps_status = self.gps.get_status()
+        mpu_status = (
+            self._mpu.get_status()
+            if self._mpu is not None
+            else {"name": "IMU MPU-6050 (GY-521)", "status": "warning", "available": False, "simulated": True, "message": "Chưa có driver"}
+        )
+        sos_info = self.get_sos_status()
         sys_metrics = self.sys_mon.get_metrics()
         warnings = self.events.get_warnings()
+        with self._state_lock:
+            fp_cue = dict(self._last_cue)
 
         return {
             "timestamp": time.time(),
             "device_name": self.config_store.get("device_name", "BlindNav-Pi4-01"),
             "scenario": self._active_scenario,
-            "emergency": emergency,
+            "emergency": emergency or bool(sos_info.get("sos_active")),
             "emergency_reason": emg_reason,
             "geofence_breach": gps_data["geofence_breach"],
             "unacked_alerts": unacked,
             "fps": round(self._fps_ema, 1),
+            "distance_mode": self._distance_mode,
+            "free_path": fp_cue,
+            "top_ttc": fp_cue.get("top_ttc_sec"),
+            "imu": {
+                "pitch_deg": mpu_status.get("pitch_deg", 0.0),
+                "roll_deg": mpu_status.get("roll_deg", 0.0),
+                "svm_g": mpu_status.get("svm_g", 1.0),
+                "gyro_mag_dps": mpu_status.get("gyro_mag_dps", 0.0),
+                "available": mpu_status.get("available", False),
+                "simulated": mpu_status.get("simulated", True),
+            },
+            "fall": sos_info,
+            "sos_active": bool(sos_info.get("sos_active")),
+            "sos_event": sos_info.get("sos_event"),
             "model": self.get_active_model_info(),
             "tracker": self.tracker.get_active_info(),
             "ultrasonic": us_data,
@@ -793,12 +2466,24 @@ class EdgePipelineEngine:
                 "camera": cam_status,
                 "ultrasonic": us_status,
                 "gps": gps_status,
+                "mpu6050": mpu_status,
+                "vlm_button": self.vlm_button.get_status(),
             },
             "system": sys_metrics,
             "warnings": warnings,
             "degraded": len(warnings) > 0,
             "tts": {
+                "mode": self._audio_mode,
+                "beep_interval_s": self._beep_interval_s,
+                "last_id": self._last_tts_id,
                 "last_text": self._last_tts_text,
                 "last_ts": self._last_tts_ts,
+                "last_priority": self._last_tts_priority,
+                "hardware_played": self._last_tts_hw_played,
+                "beep_hardware_played": bool(self._aplay_bin and os.path.exists(BEEP_WAV_PATH)),
+                "backend": self._lazy_tts.active_backend_name(),
+                "last_backend": self._last_tts_backend,
+                "enabled": bool(self.config_store.get("tts_enabled", True)),
             },
+            "vlm": self.get_vlm_status(),
         }

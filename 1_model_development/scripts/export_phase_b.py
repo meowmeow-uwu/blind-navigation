@@ -68,18 +68,12 @@ def main() -> None:
     artifacts["onnx_fp32"] = record_artifact(onnx_fp32_path, "onnx_fp32")
 
     if model_name == "yolov26n":
+        int8_export = Path(YOLO(str(checkpoint)).export(
+            format="onnx", imgsz=IMAGE_SIZE, int8=True,
+            data=str((DATASET_DIR / "data.yaml").resolve()), device="cpu",
+        ))
         int8_path = output_dir / f"{model_name}_{variant}_320_int8.onnx"
-        try:
-            int8_export = Path(YOLO(str(checkpoint)).export(
-                format="onnx", imgsz=IMAGE_SIZE, int8=True,
-                data=str((DATASET_DIR / "data.yaml").resolve()), device="cpu",
-            ))
-            shutil.copy2(int8_export, int8_path)
-        except Exception as error:
-            print(f"Ultralytics INT8 export fallback to ORT dynamic quantization: {error}", flush=True)
-            from onnxruntime.quantization import QuantType, quantize_dynamic
-
-            quantize_dynamic(str(onnx_fp32_path), str(int8_path), weight_type=QuantType.QInt8)
+        shutil.copy2(int8_export, int8_path)
         artifacts["onnx_int8"] = record_artifact(int8_path, "onnx_int8_ptq")
 
         ncnn_export = Path(YOLO(str(checkpoint)).export(format="ncnn", imgsz=IMAGE_SIZE, half=False, device="cpu"))

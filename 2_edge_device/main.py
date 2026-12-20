@@ -22,6 +22,7 @@ import numpy as np
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, CURRENT_DIR)
+from modules.vision_local.face_recognizer import AsyncFaceRecognizer
 
 try:
     import cv2
@@ -34,6 +35,8 @@ from modules.sensors.mode_button import ModeToggleButton
 from modules.tracking.byte_tracker import LightweightTracker
 from core.fusion_engine import SensorFusionEngine
 from modules.audio.audio_manager import AudioManager, format_obstacle_distance_phrase
+from modules.audio.dashboard_audio_client import DashboardAudioClient
+from modules.audio.edge_push_client import EdgePushClient
 from modules.audio.dashboard_audio_client import DashboardAudioClient
 from modules.audio.edge_push_client import EdgePushClient
 from modules.vision_local.synthetic_camera import SyntheticCamera
@@ -194,7 +197,7 @@ def main():
     parser.add_argument("--port", type=int, default=8080, help="Cổng Web Dashboard & Audio (mặc định: 8080)")
     parser.add_argument("--headless", action="store_true", help="Chạy không cửa sổ GUI màn hình")
     parser.add_argument("--mute-local", action="store_true",
-                        help="Tắt loa cục bộ trên Pi, chỉ phát âm thanh qua Web Dashboard trên máy tính Mac")
+                        help="Tắt loa cục bộ trên Pi, chỉ phát âm thanh qua Web Dashboard")
     parser.add_argument("--dashboard-url", type=str, default="",
                         help="URL backend pbl6-web-app (mặc định đọc từ configs/config.yaml)")
     parser.add_argument("--device-id", type=str, default="",
@@ -202,8 +205,18 @@ def main():
     parser.add_argument("--device-token", type=str, default="",
                         help="Token xác thực thiết bị tùy chọn")
     parser.add_argument("--disable-push", action="store_true",
-                        help="Tắt chủ động đẩy telemetry/frame ra backend")
+                        help="Tắt đẩy telemetry/frame và dùng loa cục bộ trên Pi")
     args = parser.parse_args()
+
+    config = load_config()
+    dash_cfg = config.get("dashboard", {}) if isinstance(config.get("dashboard"), dict) else {}
+    dash_url = args.dashboard_url or dash_cfg.get("url", "https://pbl6-web-app.onrender.com")
+    push_on = (
+        not args.disable_push
+        and bool(dash_cfg.get("push_enabled", True))
+        and bool(dash_url)
+    )
+    enable_local_audio = not args.mute_local and not push_on
 
     print("=" * 68)
     print("   HỆ THỐNG ĐIỀU HƯỚNG KHIẾM THỊ THÔNG MINH (PBL6 EDGE-AI)")
@@ -211,10 +224,8 @@ def main():
     if args.mute_local:
         print("   📢 Chế độ âm thanh: Phát qua Web Dashboard (Loa máy Mac/Điện thoại)")
     else:
-        print("   📢 Chế độ âm thanh: Phát đồng thời Loa ngoài thiết bị & Web Dashboard")
+        print("   📢 Chế độ âm thanh: Đã tắt loa cục bộ và Web Dashboard")
     print("=" * 68)
-
-    config = load_config()
 
     # 1. Khởi tạo Mô hình AI & Tracker
     detector = init_detector()
@@ -287,9 +298,9 @@ def main():
     dash_url = args.dashboard_url or dash_cfg.get("url", "https://pbl6-web-app.onrender.com")
     dev_id = args.device_id or dash_cfg.get("device_id", config.get("system", {}).get("device_name", "BlindNav-Pi4-01"))
     dev_tok = args.device_token or dash_cfg.get("device_token", "")
-    push_on = (not args.disable_push) and bool(dash_cfg.get("push_enabled", True))
     audio_bridge = DashboardAudioClient(dash_url, audio, device_id=dev_id, device_token=dev_tok)
-    audio_bridge.start()
+    if push_on:
+        audio_bridge.start()
     push_client = EdgePushClient(
         dash_url,
         audio,
@@ -311,13 +322,18 @@ def main():
         poll_rate_hz=us_cfg.get("poll_rate_hz", 15),
         emergency_distance_m=us_cfg.get("emergency_distance_m", 1.0),
         allow_simulation=is_demo
+        emergency_distance_m=us_cfg.get("emergency_distance_m", 1.0),
+        allow_simulation=is_demo
     )
     # Callback khẩn cấp trực tiếp từ luồng siêu âm, không chờ AI
     sensor.set_emergency_callback(lambda d: audio.trigger_emergency(d))
     sensor.start()
     if is_demo:
         audio.set_distance_callback(sensor.set_simulated_distance)
+    if is_demo:
+        audio.set_distance_callback(sensor.set_simulated_distance)
 
+    # 4. Khởi tạo Nguồn Video (Chỉ dùng mô phỏng 3D khi truyền --source demo/synthetic)
     # 4. Khởi tạo Nguồn Video (Chỉ dùng mô phỏng 3D khi truyền --source demo/synthetic)
     cap = None
     fresh_cap = None
@@ -339,11 +355,33 @@ def main():
         else:
             camera_error = "Thiếu thư viện OpenCV (cv2)"
             print("[CAMERA] ❌ Thiếu thư viện OpenCV (cv2).")
+    use_synthetic = is_demo
+    camera_connected = False
+    camera_error = ""
+    last_cam_retry = 0.0
+    cam_read_failures = 0
+
+    if not use_synthetic:
+        if HAS_CV2:
+            cap, fresh_cap = open_physical_camera(args.source)
+            if fresh_cap is not None:
+                camera_connected = True
+            else:
+                camera_error = "Camera chưa kết nối"
+                print("[CAMERA] ❌ Camera chưa kết nối! Hiển thị trạng thái lỗi (không chuyển sang mô phỏng).")
+        else:
+            camera_error = "Thiếu thư viện OpenCV (cv2)"
+            print("[CAMERA] ❌ Thiếu thư viện OpenCV (cv2).")
     else:
         synth_cam = SyntheticCamera()
         camera_connected = True
+        camera_connected = True
 
     print(f"\n👉 Mở trình duyệt xem trực tiếp: http://localhost:{audio.port}")
+    if is_demo:
+        print("👉 Phím test cự ly: [1] 3.0m (An toàn)  [2] 2.0m (Dẫn hướng)  [3] 0.5m (Khẩn cấp)  [Q] Thoát\n")
+    else:
+        print("👉 Chế độ phần cứng thật: tự động báo lỗi rõ ràng nếu thiếu camera / siêu âm / GPS. Nhấn [Q] để thoát.\n")
     if is_demo:
         print("👉 Phím test cự ly: [1] 3.0m (An toàn)  [2] 2.0m (Dẫn hướng)  [3] 0.5m (Khẩn cấp)  [Q] Thoát\n")
     else:
@@ -364,12 +402,50 @@ def main():
             # Lấy khung hình tươi mới nhất (Zero Latency)
             sim_dets = []
             frame = None
+            frame = None
             if use_synthetic and synth_cam:
                 _, frame, sim_dets, sim_d = synth_cam.read()
                 camera_connected = True
                 camera_error = ""
+                camera_connected = True
+                camera_error = ""
                 if sensor.is_simulated and not sensor.is_manually_overridden:
                     sensor.set_simulated_distance(sim_d, manual=False)
+            else:
+                if fresh_cap and fresh_cap.isOpened():
+                    ret, frame = fresh_cap.read()
+                    if ret and frame is not None:
+                        camera_connected = True
+                        camera_error = ""
+                        cam_read_failures = 0
+                    else:
+                        cam_read_failures += 1
+                        if (not fresh_cap.isOpened()) or cam_read_failures >= 2:
+                            print("[CAMERA] ❌ Mất tín hiệu / đơ camera vật lý, đang giải phóng để kết nối lại...")
+                            fresh_cap.release()
+                            fresh_cap = None
+                            cap = None
+                            camera_connected = False
+                            camera_error = "Camera chưa kết nối"
+                            last_cam_retry = time.time() - 1.5
+                        else:
+                            time.sleep(0.01)
+                            continue
+                else:
+                    camera_connected = False
+                    camera_error = "Camera chưa kết nối" if HAS_CV2 else "Thiếu thư viện OpenCV (cv2)"
+                    now_retry = time.time()
+                    if HAS_CV2 and (now_retry - last_cam_retry >= 2.5):
+                        last_cam_retry = now_retry
+                        cap, fresh_cap = open_physical_camera(args.source)
+                        if fresh_cap is not None:
+                            camera_connected = True
+                            camera_error = ""
+                            cam_read_failures = 0
+                            ret, frame = fresh_cap.read()
+                            if not ret or frame is None:
+                                camera_connected = False
+                                camera_error = "Camera chưa đọc được khung hình"
             else:
                 if fresh_cap and fresh_cap.isOpened():
                     ret, frame = fresh_cap.read()
@@ -410,6 +486,8 @@ def main():
             raw_d, _, _ = sensor.get_latest_reading()
             us_connected = (raw_d is not None)
             us_error = "" if us_connected else getattr(sensor, "_error_message", "") or "Chưa kết nối cảm biến siêu âm"
+            us_connected = (raw_d is not None)
+            us_error = "" if us_connected else getattr(sensor, "_error_message", "") or "Chưa kết nối cảm biến siêu âm"
 
             # Nhận diện vật thể & Bám vết (Yêu cầu 3: ByteTrack)
             if use_synthetic:
@@ -448,6 +526,7 @@ def main():
                     last_scan_prefetch_at = now_m
 
             # Tính FPS và vẽ HUD hoặc màn hình báo lỗi camera
+            # Tính FPS và vẽ HUD hoặc màn hình báo lỗi camera
             t_elapsed = time.perf_counter() - t_start
             fps = 0.9 * fps + 0.1 * (1.0 / max(1e-4, t_elapsed))
 
@@ -459,6 +538,20 @@ def main():
                     is_emergency=is_us_emergency,
                     fps=fps,
                     recognition_enabled=mode_btn.enabled
+                )
+            else:
+                vis_frame = make_error_frame(
+                    "CAMERA CHUA KET NOI",
+                    "Kiem tra cam USB Webcam / cap CSI tren Raspberry Pi",
+                    us_dist=raw_d
+                )
+            if camera_connected and frame is not None:
+                vis_frame = draw_hud(
+                    frame=frame,
+                    fused_results=fused_results,
+                    us_dist=raw_d,
+                    is_emergency=is_any_emergency,
+                    fps=fps
                 )
             else:
                 vis_frame = make_error_frame(
@@ -521,6 +614,58 @@ def main():
             })
 
             # Hiển thị cửa sổ Desktop và nhận phím bấm mô phỏng (chỉ bật phím giả lập khi --source demo)
+            # Cập nhật telemetry thực tế cho Web Dashboard (/telemetry)
+            us_status = "disconnected" if not us_connected else ("emergency" if raw_d < emg_thresh else ("caution" if raw_d < 2.2 else "safe"))
+            obs_payload = [
+                {
+                    "track_id": o.track_id,
+                    "class_name": o.class_name,
+                    "confidence": round(float(o.confidence), 2),
+                    "bbox": list(o.bbox),
+                    "distance_m": round(float(o.distance_m), 2),
+                    "lane": o.lane,
+                    "risk_score": round(float(o.risk_score), 2),
+                    "ttc_seconds": round(float(o.ttc_seconds), 1),
+                    "is_ultrasonic_target": bool(getattr(o, "is_ultrasonic_target", False)),
+                    "is_emergency": bool(o.is_emergency),
+                }
+                for o in fused_results[:12]
+            ]
+            audio.update_telemetry({
+                "device_name": dev_name,
+                "emergency": bool(is_any_emergency),
+                "camera": {
+                    "connected": bool(camera_connected),
+                    "error": camera_error,
+                },
+                "ultrasonic": {
+                    "connected": bool(us_connected),
+                    "distance_m": round(float(raw_d), 2) if raw_d is not None else None,
+                    "beam_angle_deg": float(us_cfg.get("beam_angle_deg", 30.0)),
+                    "emergency_distance_m": emg_thresh,
+                    "status": us_status,
+                    "error": us_error,
+                },
+                "gps": {
+                    "connected": False,
+                    "lat": None,
+                    "lng": None,
+                    "heading_deg": None,
+                    "speed_mps": None,
+                    "satellites": 0,
+                    "hdop": None,
+                    "home_distance_m": None,
+                    "trail": [],
+                    "error": "Chưa có GPS",
+                },
+                "system": {
+                    "cpu_temp_c": read_cpu_temp(),
+                    "fps": round(fps, 1) if camera_connected else 0.0,
+                },
+                "obstacles": obs_payload,
+            })
+
+            # Hiển thị cửa sổ Desktop và nhận phím bấm mô phỏng (chỉ bật phím giả lập khi --source demo)
             if debug_view:
                 cv2.imshow("PBL6 - Smart Blind Navigation", vis_frame)
                 key = cv2.waitKey(1) & 0xFF
@@ -529,11 +674,15 @@ def main():
                 elif key == ord('r'):
                     mode_btn.press(force=True)
                 elif is_demo and key == ord('1'):
+                elif is_demo and key == ord('1'):
                     sensor.set_simulated_distance(3.0, manual=True)
+                elif is_demo and key == ord('2'):
                 elif is_demo and key == ord('2'):
                     sensor.set_simulated_distance(2.0, manual=True)
                 elif is_demo and key == ord('3'):
+                elif is_demo and key == ord('3'):
                     sensor.set_simulated_distance(0.5, manual=True)
+                elif is_demo and key == ord('4'):
                 elif is_demo and key == ord('4'):
                     sensor.set_simulated_distance(0.7, manual=True)
             else:
@@ -549,12 +698,20 @@ def main():
         if push_client:
             push_client.stop()
         audio_bridge.stop()
+        if push_client:
+            push_client.stop()
+        audio_bridge.stop()
         audio.stop()
         sensor.stop()
         if fresh_cap:
             fresh_cap.release()
         elif cap and cap.isOpened():
             cap.release()
+        if debug_view and HAS_CV2:
+            try:
+                cv2.destroyAllWindows()
+            except Exception:
+                pass
         if debug_view and HAS_CV2:
             try:
                 cv2.destroyAllWindows()

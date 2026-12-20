@@ -51,7 +51,7 @@ def evaluate_onnx(path: Path, int8: bool, profile: Any) -> dict:
     eval_yaml = profile._eval_yaml(DATASET_DIR)
     device = "cpu" if int8 or not torch.cuda.is_available() else "0"
     metrics = profile._run_ultralytics_val(model, eval_yaml, IMAGE_SIZE, 16, device)
-    metrics.update({"runtime": "onnx", "dtype": "int8" if int8 else "fp32", "artifact": str(path)})
+    metrics.update({"runtime": "onnx", "precision": "int8" if int8 else "fp32", "artifact": str(path)})
     return metrics
 
 

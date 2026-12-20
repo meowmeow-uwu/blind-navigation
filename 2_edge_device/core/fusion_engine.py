@@ -23,6 +23,7 @@ from typing import List, Tuple, Optional, Dict, Any
 from dataclasses import dataclass
 
 from .kalman_fusion import CameraDistanceEstimator, TrackDistanceKalmanFilter, OnlineScaleCalibrator
+from .free_path_advisor import FreePathAdvisor, NavigationCue, map_corridor_zone
 from modules.tracking.byte_tracker import TrackedItem
 
 logger = logging.getLogger(__name__)
@@ -41,11 +42,13 @@ class FusedObstacleResult:
     ttc_seconds: float          # Time-To-Collision (s)
     lane: str                   # "left", "center", "right"
     risk_score: float           # [0.0 - 1.0]
-    is_emergency: bool          # Nguy hiểm cận kề (< 1.0m hoặc TTC < 1.5s)
+    is_emergency: bool          # Nguy hiểm cận kề (< 0.8m hoặc TTC < 1.8s)
     source_status: str          # "two_sources_matched", "us_penalized", "camera_only", "unlabeled_obstacle", "camera_scaled"
     estimation_method: str      # "ground_plane", "pinhole_heuristic", "ultrasonic_direct"
     is_ultrasonic_target: bool = False  # True nếu là vật nhận phản xạ sóng siêu âm
     is_laser_target: bool = False       # Alias giữ tương thích
+    zone: str = "CENTER"        # "LEFT" | "CENTER" | "RIGHT" (Task 1)
+    ttc_sec: float = 999.0      # Alias chuẩn Task 1 cho TTC (giây)
 
 
 class SensorFusionEngine:
@@ -103,6 +106,8 @@ class SensorFusionEngine:
 
         self.last_process_time = time.time()
         self.unlabeled_trigger_count = 0
+        self.free_path_advisor = FreePathAdvisor(config.get("free_path", {}))
+        self.last_cue: Optional[NavigationCue] = None
 
     def is_in_ultrasonic_beam(self, bbox: Tuple[int, int, int, int]) -> bool:
         """
@@ -234,7 +239,9 @@ class SensorFusionEngine:
                     source_status="unlabeled_obstacle",
                     estimation_method="ultrasonic_direct",
                     is_ultrasonic_target=True,
-                    is_laser_target=True
+                    is_laser_target=True,
+                    zone="CENTER",
+                    ttc_sec=max(0.1, round(raw_us_distance / 0.5, 1)),
                 )
                 fused_results.append(unlabeled_obs)
         else:
@@ -289,7 +296,9 @@ class SensorFusionEngine:
                     source_status=source_status,
                     estimation_method=closest_method,
                     is_ultrasonic_target=True,
-                    is_laser_target=True
+                    is_laser_target=True,
+                    zone=map_corridor_zone(closest_track.bbox, self.cam_estimator.frame_width),
+                    ttc_sec=round(ttc, 2),
                 ))
 
                 remaining_tracks = tracks_in_beam[1:]
@@ -322,7 +331,9 @@ class SensorFusionEngine:
                     source_status="camera_scaled",
                     estimation_method=other_method,
                     is_ultrasonic_target=False,
-                    is_laser_target=False
+                    is_laser_target=False,
+                    zone=map_corridor_zone(other_track.bbox, self.cam_estimator.frame_width),
+                    ttc_sec=round(ttc, 2),
                 ))
 
         # 4. Các vật ngoài chùm siêu âm
@@ -350,10 +361,29 @@ class SensorFusionEngine:
                 source_status="camera_scaled",
                 estimation_method=out_method,
                 is_ultrasonic_target=False,
-                is_laser_target=False
+                is_laser_target=False,
+                zone=map_corridor_zone(out_track.bbox, self.cam_estimator.frame_width),
+                ttc_sec=round(ttc, 2),
             ))
 
         # YÊU CẦU 4: XẾP HẠNG ƯU TIÊN THEO RISK SCORE GIẢM DẦN
         fused_results.sort(key=lambda x: x.risk_score, reverse=True)
 
+        # Task 1: Đánh giá 3 hành lang trống & ưu tiên TTC
+        self.last_cue = self.free_path_advisor.advise(
+            fused_results,
+            frame_width=int(self.cam_estimator.frame_width),
+            us_distance_m=raw_us_distance,
+        )
+
         return fused_results, global_emergency
+
+    def advise(self, fused_results: List[FusedObstacleResult], raw_us_distance: Optional[float] = None) -> NavigationCue:
+        """Return latest FreePathAdvisor cue for the given fused results."""
+        cue = self.free_path_advisor.advise(
+            fused_results,
+            frame_width=int(self.cam_estimator.frame_width),
+            us_distance_m=raw_us_distance,
+        )
+        self.last_cue = cue
+        return cue

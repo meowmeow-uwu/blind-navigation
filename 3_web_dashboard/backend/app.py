@@ -10,18 +10,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 import time
+import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .config import FRONTEND_DIR
+from .config import FRONTEND_DIR, MODEL_DEV_DIR
 from .engine import EdgePipelineEngine
 from .exceptions import EdgeAppError
 from .finetuning import FineTuningError, FineTuningService
@@ -66,14 +69,50 @@ class TtsRequest(BaseModel):
     text: str = Field(..., min_length=1, max_length=300)
 
 
+class DistanceModeRequest(BaseModel):
+    mode: str = Field(..., pattern="^(ultrasonic_only|camera_only|auto_fusion)$")
+
+
+class SosSimulateRequest(BaseModel):
+    action: str = Field("fall", pattern="^(fall|trigger|head_shake)$")
+
+
+class VlmDescribeRequest(BaseModel):
+    action: str = Field("describe", pattern="^(describe|toggle|start|stop)$")
+
+
 class SettingsUpdateRequest(BaseModel):
     device_name: Optional[str] = None
     conf_threshold: Optional[float] = Field(None, ge=0.05, le=0.95)
     nms_threshold: Optional[float] = Field(None, ge=0.10, le=0.95)
     emergency_distance_m: Optional[float] = Field(None, ge=0.2, le=3.5)
+    distance_mode: Optional[str] = Field(None, pattern="^(ultrasonic_only|camera_only|auto_fusion)$")
+    ultrasonic_trig_pin: Optional[int] = Field(None, ge=2, le=27)
+    ultrasonic_echo_pin: Optional[int] = Field(None, ge=2, le=27)
+    ultrasonic_poll_rate_hz: Optional[int] = Field(None, ge=2, le=20)
+    gps_port: Optional[str] = None
+    gps_baudrate: Optional[int] = Field(None, ge=1200, le=230400)
+    tts_enabled: Optional[bool] = None
+    tts_cooldown_s: Optional[float] = Field(None, ge=1.0, le=30.0)
     home_lat: Optional[float] = None
     home_lng: Optional[float] = None
     geofence_radius_m: Optional[float] = Field(None, ge=10.0, le=10000.0)
+    geofence_repeat_s: Optional[float] = Field(None, ge=10.0, le=300.0)
+    fall_free_fall_g: Optional[float] = Field(None, ge=0.05, le=0.95)
+    fall_free_fall_ms: Optional[int] = Field(None, ge=20, le=500)
+    fall_impact_g: Optional[float] = Field(None, ge=1.2, le=8.0)
+    fall_strong_impact_g: Optional[float] = Field(None, ge=1.5, le=8.0)
+    fall_tilt_change_deg: Optional[float] = Field(None, ge=15.0, le=120.0)
+    fall_still_acc_tol_g: Optional[float] = Field(None, ge=0.05, le=1.0)
+    fall_still_gyro_dps: Optional[float] = Field(None, ge=5.0, le=120.0)
+    fall_still_confirm_s: Optional[float] = Field(None, ge=0.2, le=10.0)
+    fall_sos_countdown_s: Optional[float] = Field(None, ge=2.0, le=60.0)
+    fall_cancel_gyro_dps: Optional[float] = Field(None, ge=40.0, le=300.0)
+    vlm_url: Optional[str] = None
+    vlm_model: Optional[str] = None
+    vlm_max_size: Optional[int] = Field(None, ge=384, le=448)
+    vlm_timeout_s: Optional[float] = Field(None, ge=2.0, le=30.0)
+    vlm_button_pin: Optional[int] = Field(None, ge=2, le=27)
     language: Optional[str] = None
     speaker_volume: Optional[int] = Field(None, ge=0, le=100)
     target_stream_fps: Optional[int] = Field(None, ge=2, le=25)
@@ -130,6 +169,16 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+
+
+@app.middleware("http")
+async def disable_static_cache(request: Request, call_next):
+    response = await call_next(request)
+    path = request.url.path
+    if path == "/" or path.startswith("/static/"):
+        response.headers["Cache-Control"] = "no-store, no-cache, must-revalidate, max-age=0"
+        response.headers["Pragma"] = "no-cache"
+    return response
 
 
 # ------------------------------------------------------------------
@@ -357,6 +406,101 @@ async def select_model(req: SelectModelRequest):
     return {"ok": True, "active": info, "message": f"Đã chuyển sang model: {info['name']}"}
 
 
+@app.get("/api/training/models")
+async def training_models():
+    models = await asyncio.to_thread(training_manager.list_models)
+    return {
+        "ok": True,
+        "training_available": check_runtime_available("pytorch"),
+        "models": models,
+    }
+
+
+@app.post("/api/training/jobs", status_code=202)
+async def create_training_job(
+    images: List[UploadFile] = File(...),
+    model_id: str = Form(..., min_length=1),
+    epochs: int = Form(50, ge=1, le=300),
+    imgsz: int = Form(320),
+):
+    if not check_runtime_available("pytorch"):
+        raise HTTPException(
+            status_code=503,
+            detail="Máy chủ chưa cài Ultralytics/PyTorch nên chưa thể fine-tuning.",
+        )
+    if imgsz not in {320, 640}:
+        raise HTTPException(status_code=422, detail="imgsz chỉ hỗ trợ 320 hoặc 640.")
+    if not images:
+        raise HTTPException(status_code=422, detail="Tải lên ít nhất một ảnh.")
+    if len(images) > MAX_UPLOAD_IMAGES:
+        raise HTTPException(status_code=413, detail=f"Mỗi lần tải tối đa {MAX_UPLOAD_IMAGES} ảnh.")
+
+    await asyncio.to_thread(engine.registry.refresh)
+    spec = engine.registry.get(model_id)
+    if spec is None or spec.runtime != "pytorch":
+        raise HTTPException(status_code=400, detail="Chọn một model PyTorch (.pt) để fine-tuning.")
+    if not spec.available or not Path(spec.path).is_file():
+        raise HTTPException(status_code=503, detail=f"Model {spec.name} không sẵn sàng trên máy chủ.")
+    if not spec.classes:
+        raise HTTPException(status_code=503, detail=f"Model {spec.name} thiếu thông tin class để tự gán nhãn.")
+
+    upload_dir = MODEL_DEV_DIR / "datasets" / "dashboard_uploads" / "incoming" / uuid.uuid4().hex
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    image_paths: List[Path] = []
+    total_size = 0
+    submitted = False
+    try:
+        for index, image in enumerate(images):
+            suffix = Path(image.filename or "").suffix.lower()
+            if suffix not in SUPPORTED_IMAGE_SUFFIXES:
+                raise HTTPException(status_code=415, detail="Chỉ nhận ảnh JPG, PNG, BMP hoặc WebP.")
+            image_path = upload_dir / f"image_{index:04d}{suffix}"
+            image_size = 0
+            with image_path.open("wb") as target:
+                while chunk := await image.read(1024 * 1024):
+                    image_size += len(chunk)
+                    total_size += len(chunk)
+                    if total_size > MAX_UPLOAD_BYTES:
+                        raise HTTPException(status_code=413, detail="Tổng dung lượng ảnh vượt quá 2 GiB.")
+                    target.write(chunk)
+            if image_size == 0:
+                raise HTTPException(status_code=400, detail=f"Ảnh {image.filename or index + 1} bị rỗng.")
+            image_paths.append(image_path)
+        try:
+            job = training_manager.start(
+                image_paths=image_paths,
+                model_id=spec.id,
+                model_path=Path(spec.path),
+                model_name=spec.name,
+                model_family=spec.family,
+                class_names=list(spec.classes),
+                epochs=epochs,
+                imgsz=imgsz,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        submitted = True
+        return {"ok": True, "job": job}
+    finally:
+        for image in images:
+            await image.close()
+        if not submitted:
+            shutil.rmtree(upload_dir, ignore_errors=True)
+
+
+@app.get("/api/training/jobs")
+async def list_training_jobs():
+    return {"ok": True, "jobs": training_manager.list_jobs()}
+
+
+@app.get("/api/training/jobs/{job_id}")
+async def get_training_job(job_id: str):
+    job = training_manager.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ fine-tuning.")
+    return {"ok": True, "job": job}
+
+
 @app.get("/api/trackers")
 async def list_trackers():
     active = engine.tracker.get_active_info()
@@ -381,9 +525,56 @@ async def hardware_status():
         "camera": engine.camera.get_status(),
         "ultrasonic": engine.ultrasonic.get_status(),
         "gps": engine.gps.get_status(),
+        "mpu6050": (
+            engine._mpu.get_status()
+            if engine._mpu is not None
+            else {"name": "IMU MPU-6050 (GY-521)", "status": "warning", "available": False, "simulated": True}
+        ),
+        "vlm_button": engine.vlm_button.get_status(),
         "system": engine.sys_mon.get_metrics(),
         "warnings": engine.events.get_warnings(),
     }
+
+
+@app.get("/api/sos/status")
+async def sos_status():
+    return {"ok": True, **engine.get_sos_status()}
+
+
+@app.post("/api/sos/cancel")
+async def sos_cancel():
+    return engine.cancel_sos(reason="manual_dashboard")
+
+
+@app.post("/api/sos/simulate")
+async def sos_simulate(req: SosSimulateRequest):
+    try:
+        return engine.simulate_sos(req.action)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/vlm/status")
+async def vlm_status():
+    return {"ok": True, "vlm": engine.get_vlm_status()}
+
+
+@app.post("/api/vlm/describe")
+async def vlm_describe(req: Optional[VlmDescribeRequest] = None):
+    act = req.action if req is not None else "describe"
+    return engine.trigger_vlm_describe(action=act)
+
+
+@app.get("/api/sos/latest_image")
+async def sos_latest_image():
+    p = engine.get_sos_latest_image_path()
+    if p is not None and p.exists():
+        return FileResponse(str(p), media_type="image/jpeg")
+    # Fallback to latest live snapshot if no SOS image saved yet
+    jpg, _fid = engine.get_latest_jpeg()
+    if jpg:
+        return Response(content=jpg, media_type="image/jpeg")
+    return JSONResponse(status_code=404, content={"ok": False, "code": "NO_SOS_IMAGE", "error": "Chưa có ảnh SOS."})
 
 
 @app.post("/api/hardware/reconnect")
@@ -405,6 +596,15 @@ async def camera_source(req: CameraSourceRequest):
 async def hardware_simulate(req: SimulateRequest):
     try:
         res = engine.set_scenario(req.scenario, distance_m=req.distance_m)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    return {"ok": True, **res}
+
+
+@app.post("/api/distance/mode")
+async def set_distance_mode(req: DistanceModeRequest):
+    try:
+        res = engine.set_distance_mode(req.mode)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     return {"ok": True, **res}
@@ -472,7 +672,7 @@ async def reset_settings():
 
 @app.post("/api/tts")
 async def tts_speak(req: TtsRequest):
-    res = engine.speak_tts(req.text)
+    res = engine.speak_tts(req.text, priority="priority", auto=False)
     return res
 
 

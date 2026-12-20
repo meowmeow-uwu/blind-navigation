@@ -349,20 +349,6 @@ class SafetyMetricsTracker:
         self.best_fallback_score = -1.0
         self.best_epoch = None
         self.best_safety_score = None
-        if self.metrics_csv.is_file():
-            with self.metrics_csv.open(newline="") as handle:
-                for row in csv.DictReader(handle):
-                    score = float(row.get("valid/safety_score") or 0.0)
-                    prec = float(row.get("valid/precision") or 0.0)
-                    ep = int(float(row.get("epoch") or 0))
-                    if prec >= self.precision_floor and score > self.best_qualified_score:
-                        self.best_qualified_score = score
-                        self.best_safety_score = round(score, 6)
-                        self.best_epoch = ep
-                    elif self.best_qualified_score < 0 and score > self.best_fallback_score:
-                        self.best_fallback_score = score
-                        self.best_safety_score = round(score, 6)
-                        self.best_epoch = ep
 
     def on_fit_epoch_end(self, trainer) -> None:
         validator = getattr(trainer, "validator", None)
@@ -439,10 +425,9 @@ def main():
     parser.add_argument("--batch", type=int)
     parser.add_argument("--pilot", action="store_true")
     parser.add_argument("--winner-lock", type=Path)
-    parser.add_argument("--resume-run", type=Path, help="Existing run directory to resume from weights/last.pt")
     args = parser.parse_args()
     config = load_config(args.config)
-    if args.config == "yolov12n_confirm" and not args.winner_lock and not args.pilot and not args.resume_run:
+    if args.config == "yolov12n_confirm" and not args.winner_lock and not args.pilot:
         parser.error("--winner-lock is required for a full YOLO12n confirmation run")
     if args.winner_lock:
         config = resolve_winner_lock(args.winner_lock, config)
@@ -467,28 +452,14 @@ def main():
     if teacher_path and not teacher_path.is_file():
         raise FileNotFoundError(teacher_path)
 
-    if args.resume_run:
-        run_dir = args.resume_run.resolve()
-        resume_ckpt = run_dir / "weights" / "last.pt"
-        if not resume_ckpt.is_file():
-            raise FileNotFoundError(f"Resume checkpoint not found: {resume_ckpt}")
-        saved_cfg_path = run_dir / "config.yaml"
-        if saved_cfg_path.is_file():
-            config = yaml.safe_load(saved_cfg_path.read_text())
-            teacher_path = (MODEL_DEV_ROOT / config["teacher"]).resolve() if config.get("teacher") else None
-        run_name = run_dir.name
-        experiment_id = run_name
-        dataset_manifest = json.loads((run_dir / "dataset_manifest_hash.json").read_text()) if (run_dir / "dataset_manifest_hash.json").is_file() else freeze_dataset_manifest(REPORT_DIR / f"{experiment_id}_dataset_manifest.json")
-        model = YOLO(str(resume_ckpt))
-    else:
-        run_suffix = "pilot" if args.pilot else "full"
-        run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
-        run_name = f"{config['model_name']}_{config['variant']}_{run_suffix}_{run_id}"
-        experiment_id = f"{args.config}_{run_suffix}_{run_id}"
-        dataset_manifest = freeze_dataset_manifest(REPORT_DIR / f"{experiment_id}_dataset_manifest.json")
-        model = YOLO(str(model_path))
-        run_dir = RUN_DIR / run_name
-        run_dir.mkdir(parents=True, exist_ok=True)
+    run_suffix = "pilot" if args.pilot else "full"
+    run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+    run_name = f"{config['model_name']}_{config['variant']}_{run_suffix}_{run_id}"
+    experiment_id = f"{args.config}_{run_suffix}_{run_id}"
+    dataset_manifest = freeze_dataset_manifest(REPORT_DIR / f"{experiment_id}_dataset_manifest.json")
+    model = YOLO(str(model_path))
+    run_dir = RUN_DIR / run_name
+    run_dir.mkdir(parents=True, exist_ok=True)
     class_names, critical_ids = load_danger_class_metadata()
     safety_tracker = SafetyMetricsTracker(
         run_dir,
@@ -551,8 +522,6 @@ def main():
         train_kwargs.update({"distill_model": str(teacher_path), "dis": config["dis"]})
     if not args.pilot:
         train_kwargs["save_period"] = 5
-    if args.resume_run:
-        train_kwargs["resume"] = str((run_dir / "weights" / "last.pt").resolve())
 
     record = {
         "experiment": experiment_id,

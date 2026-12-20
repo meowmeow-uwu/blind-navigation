@@ -7,10 +7,11 @@ và `2_edge_device/modules/tracking/byte_tracker.py` với cơ chế fallback an
 
 from __future__ import annotations
 
+from collections import Counter, deque
 import logging
 import sys
 import time
-from typing import Any, Dict, List, Optional
+from typing import Any, Deque, Dict, List, Optional
 
 import numpy as np
 
@@ -120,6 +121,12 @@ class TrackerManager:
         self.iou_threshold = iou_threshold
         self.last_tracking_ms: float = 0.0
         self.backend_note: str = ""
+        # Temporal Class Voting (Task 3 - Section 2.2): deque(maxlen=5) per track_id, lock/switch at >= 3/5
+        self._vote_window: int = 5
+        self._vote_min_count: int = 3
+        self._class_votes: Dict[int, Deque[str]] = {}
+        self._locked_class: Dict[int, str] = {}
+        self._last_seen_ts: Dict[int, float] = {}
         self._tracker = self._create(tracker_id)
 
     def _create(self, tracker_id: str):
@@ -179,13 +186,61 @@ class TrackerManager:
             new_tracker = self._create(tracker_id)
             self._tracker = new_tracker
             self.tracker_id = tracker_id
+            self._clear_voting_state()
             return self.get_active_info()
         except Exception:
             self._tracker = old_tracker
             self.tracker_id = old_id
             raise
 
+    def _clear_voting_state(self) -> None:
+        self._class_votes.clear()
+        self._locked_class.clear()
+        self._last_seen_ts.clear()
+
+    def apply_temporal_voting(self, tracks: list, now: Optional[float] = None) -> list:
+        """
+        Bỏ phiếu nhãn theo thời gian (5 khung hình gần nhất) cho từng Track ID:
+        - Chỉ chốt hoặc đổi nhãn khi nhãn mới chiếm >= 3/5 khung hình.
+        - Tránh hoàn toàn nhấp nháy nhãn 1-frame (Bike <-> Motorcycle, Chair <-> Bench).
+        """
+        if self.tracker_id == "raw_yolo" or not tracks:
+            return tracks
+        t = time.monotonic() if now is None else float(now)
+        for trk in tracks:
+            tid = int(getattr(trk, "track_id", -1))
+            if tid < 0:
+                continue
+            raw_cls = str(getattr(trk, "class_name", "") or "")
+            if not raw_cls:
+                continue
+            buf = self._class_votes.get(tid)
+            if buf is None:
+                buf = deque(maxlen=self._vote_window)
+                self._class_votes[tid] = buf
+            buf.append(raw_cls)
+            self._last_seen_ts[tid] = t
+            top_cls, top_cnt = Counter(buf).most_common(1)[0]
+            if tid not in self._locked_class:
+                # Initially hold first observed label; once >= 3 votes arrive, lock majority
+                self._locked_class[tid] = top_cls if top_cnt >= self._vote_min_count else buf[0]
+            elif top_cnt >= self._vote_min_count and top_cls != self._locked_class[tid]:
+                self._locked_class[tid] = top_cls
+            try:
+                trk.class_name = self._locked_class[tid]
+            except Exception:
+                pass
+        # Prune stale track buffers
+        if len(self._last_seen_ts) > 200:
+            stale = [k for k, ts in self._last_seen_ts.items() if (t - ts) > 15.0]
+            for k in stale:
+                self._last_seen_ts.pop(k, None)
+                self._class_votes.pop(k, None)
+                self._locked_class.pop(k, None)
+        return tracks
+
     def reset(self) -> None:
+        self._clear_voting_state()
         try:
             self._tracker.reset()
         except Exception:
@@ -195,6 +250,7 @@ class TrackerManager:
         t0 = time.perf_counter()
         try:
             tracks = self._tracker.update(detections, frame=frame)
+            tracks = self.apply_temporal_voting(tracks)
             self.last_tracking_ms = round((time.perf_counter() - t0) * 1000.0, 2)
             return tracks
         except Exception as exc:
@@ -220,4 +276,7 @@ class TrackerManager:
             "min_hits": self.min_hits,
             "iou_threshold": self.iou_threshold,
             "last_tracking_ms": self.last_tracking_ms,
+            "temporal_voting": self.tracker_id != "raw_yolo",
+            "vote_window": self._vote_window,
+            "vote_min_count": self._vote_min_count,
         }

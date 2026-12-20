@@ -31,8 +31,12 @@ Hệ thống tài liệu dự án được cấu trúc thành **2 phân hệ ho�
 
 ---
 
-## 🚀 MÃ NGUỒN TƯƠNG ỨNG
+## 🚀 MÃ NGUỒN & KẾT QUẢ THỰC NGHIỆM TƯƠNG ỨNG
 
 - **Hệ thống thời gian thực:** Nằm tại `2_edge_device/main.py`, `core/`, `modules/`, `configs/`.
-- **Bộ công cụ thực nghiệm:** Nằm độc lập tại `2_edge_device/experiments/tracking_benchmark/` (xem [`README`](../2_edge_device/experiments/tracking_benchmark/README.md)).
+- **Web Dashboard trên thiết bị biên:** Nằm tại `3_web_dashboard/` (xem [`README`](../3_web_dashboard/README.md)).
+- **Bộ công cụ thực nghiệm Tracking:** Nằm độc lập tại `2_edge_device/experiments/tracking_benchmark/` (xem [`README`](../2_edge_device/experiments/tracking_benchmark/README.md)) và báo cáo kết quả tại [`tracking_benchmark_report.md`](../2_edge_device/experiments/tracking_benchmark/results/tracking_benchmark_report.md).
+- **Báo cáo Model Development & Pi 4B Benchmark:**
+  - Phase A 320×320 (12 screening + 6 main): [`1_model_development/reports/final_benchmark_summary.md`](../1_model_development/reports/final_benchmark_summary.md)
+  - Phase B KD vs SAT & Pi 4B Section 15: [`1_model_development/reports/improvement/final_improvement_report.md`](../1_model_development/reports/improvement/final_improvement_report.md), [`pi_benchmark_comparison.json`](../1_model_development/reports/improvement/pi_benchmark_comparison.json), [`final_test_yolov12n.json`](../1_model_development/reports/improvement/final_test_yolov12n.json).
 

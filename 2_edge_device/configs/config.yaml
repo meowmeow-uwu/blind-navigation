@@ -24,7 +24,7 @@ ultrasonic:
   trig_pin: 27                       # BCM GPIO27 (chân vật lý 13), trigger trên Raspberry Pi 4
   echo_pin: 17                       # BCM GPIO17 (chân vật lý 11), echo qua cầu phân áp 1k/2k xuống 3.3V
   beam_angle_deg: 30.0               # Góc chùm sóng nón của HC-SR04 (~30°, nửa góc 15°)
-  min_range_m: 0.03                  # Cự ly đo nhỏ nhất (3 cm)
+  min_range_m: 0.02                  # Cự ly đo nhỏ nhất (2 cm)
   max_range_m: 4.0                   # Cự ly đo lớn nhất (4 m)
   poll_rate_hz: 15                   # Chu kỳ >= 60ms theo datasheet HC-SR04
   emergency_distance_m: 1.0          # Ngưỡng khoảng cách kích hoạt an toàn khẩn cấp (ISO 15623)

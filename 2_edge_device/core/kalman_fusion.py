@@ -34,7 +34,8 @@ class CameraDistanceEstimator:
                  tilt_angle_deg: float = 5.0,
                  frame_height: int = 480,
                  frame_width: int = 640,
-                 reference_widths: Optional[Dict[str, float]] = None):
+                 reference_widths: Optional[Dict[str, float]] = None,
+                 reference_heights: Optional[Dict[str, float]] = None):
         self.f_x = f_x
         self.f_y = f_y
         self.c_x = c_x
@@ -44,7 +45,7 @@ class CameraDistanceEstimator:
         self.frame_height = frame_height
         self.frame_width = frame_width
 
-        # Chiều rộng vật lý chuẩn (mét) cho các lớp COCO
+        # Chiều rộng vật lý chuẩn (mét) - fallback khi vật bị cắt theo chiều dọc
         self.reference_widths = reference_widths or {
             "person": 0.45,
             "chair": 0.50,
@@ -52,74 +53,133 @@ class CameraDistanceEstimator:
             "couch": 1.60,
             "bed": 1.80,
             "bicycle": 0.60,
+            "bike": 0.60,
             "motorcycle": 0.80,
             "car": 1.80,
             "bus": 2.50,
             "truck": 2.50,
             "pole": 0.25,
+            "electrical pole": 0.25,
             "stairs": 1.00,
             "fire hydrant": 0.35,
             "potted plant": 0.40,
+            "plant pot": 0.40,
+            "dustbin": 0.45,
             "door": 0.85,
             "default": 0.50
+        }
+
+        # Chiều cao vật lý chuẩn (mét) theo từng lớp (Task 3 - ưu tiên vì ít biến dạng khi xoay)
+        self.reference_heights = reference_heights or {
+            "person": 1.68,
+            "car": 1.50,
+            "motorcycle": 1.15,
+            "chair": 0.85,
+            "dustbin": 0.75,
+            "fire hydrant": 0.70,
+            "bicycle": 1.05,
+            "bike": 1.05,
+            "bus": 3.00,
+            "truck": 2.80,
+            "bench": 0.80,
+            "plant pot": 0.60,
+            "potted plant": 0.60,
+            "dog": 0.55,
+            "electrical pole": 4.50,
+            "pole": 4.50,
+            "electrical box": 1.20,
+            "traffic cone": 0.70,
+            "teraffic barrel": 0.90,
+            "bicycle rack": 0.85,
+            "guard rail": 0.95,
+            "dining table": 0.78,
+            "couch": 0.85,
+            "bed": 0.60,
+            "door": 2.00,
+            "default": 1.20,
         }
 
         # Danh sách các lớp mặc định thường tiếp xúc trực tiếp với mặt sàn
         self.ground_classes = {
             "person", "chair", "dining table", "couch", "bed",
-            "bicycle", "motorcycle", "car", "bus", "truck",
-            "pole", "stairs", "fire hydrant", "potted plant", "bench"
+            "bicycle", "bike", "motorcycle", "car", "bus", "truck",
+            "pole", "electrical pole", "electrical box", "stairs",
+            "fire hydrant", "potted plant", "plant pot", "bench",
+            "dustbin", "dog", "traffic cone", "teraffic barrel",
+            "bicycle rack", "guard rail", "tree"
         }
 
     def estimate_distance(self,
                           bbox: Tuple[int, int, int, int],
                           class_name: str,
-                          scale_factor: float = 1.0) -> Tuple[float, str]:
+                          scale_factor: float = 1.0,
+                          pitch_deg: Optional[float] = None) -> Tuple[float, str]:
         """
-        Tính toán khoảng cách từ camera đến vật thể.
-
-        Args:
-            bbox: (x1, y1, x2, y2)
-            class_name: tên lớp đối tượng
-            scale_factor: hệ số thang đo học online từ siêu âm s = d_us / d_cam
-
-        Returns:
-            (distance_m, estimation_method)
+        Ước lượng khoảng cách dung hợp (Task 3 - Section 4.2):
+        1. Pinhole theo chiều cao thực từng lớp (d_pinhole = f_y * H_class * s / bbox_h).
+        2. Ground-Plane có bù góc Pitch từ MPU-6050 (d_gp = h / tan(alpha + theta_y)).
+        3. Dung hợp có trọng số: ở xa (> 2.5m) hoặc góc nhìn nhỏ (< 8°) ưu tiên d_pinhole.
         """
         x1, y1, x2, y2 = bbox
         bbox_width = max(1, x2 - x1)
+        bbox_height = max(1, y2 - y1)
         v_bottom = y2
+        cls_key = str(class_name or "").strip().lower()
 
-        # Kiểm tra điều kiện áp dụng Ground-Plane Geometry:
-        # 1. Đáy bbox phải nằm dưới trục quang học (v_bottom > c_y)
-        # 2. Không bị chạm sát mép đáy ảnh (v_bottom < frame_height - 12)
-        # 3. Thuộc nhóm vật thể đứng trên mặt sàn
-        is_touching_bottom_edge = (v_bottom >= self.frame_height - 12)
-        is_above_horizon = (v_bottom <= self.c_y + 5)
-        is_ground_object = class_name in self.ground_classes
-
-        if is_ground_object and not is_touching_bottom_edge and not is_above_horizon:
-            # 1. Áp dụng mô hình hình học mặt sàn (Ground-plane distance)
-            # Có bù góc nghiêng camera alpha:
-            # theta_y = arctan((v_bottom - c_y) / f_y)
-            # d_cam = h / tan(alpha + theta_y)
-            delta_v = v_bottom - self.c_y
-            theta_y = math.atan2(delta_v, self.f_y)
-            total_angle = self.tilt_angle_rad + theta_y
-
-            if total_angle > 0.05:  # Tránh chia cho 0 hoặc góc âm
-                d_ground = self.camera_height_m / math.tan(total_angle)
-                if 0.2 <= d_ground <= 12.0:
-                    return round(d_ground, 3), "ground_plane"
-
-        # 2. Heuristic fallback: Pinhole Model theo kích thước chiều rộng lớp
-        # d_pinhole = (W_real * scale_factor * f_x) / bbox_width
-        w_real = self.reference_widths.get(class_name, self.reference_widths.get("default", 0.50))
-        effective_w = w_real * scale_factor
-        d_pinhole = (effective_w * self.f_x) / bbox_width
+        # 1. Pinhole theo chiều cao (ít nhạy với xoay ngang/dọc)
+        is_vert_clipped = (y1 <= 4 and y2 >= self.frame_height - 4)
+        if not is_vert_clipped and cls_key in self.reference_heights:
+            h_real = self.reference_heights[cls_key]
+            d_pinhole = (self.f_y * h_real * scale_factor) / float(bbox_height)
+            pin_method = "pinhole_height"
+        elif cls_key in self.reference_heights and bbox_height > bbox_width:
+            h_real = self.reference_heights[cls_key]
+            d_pinhole = (self.f_y * h_real * scale_factor) / float(bbox_height)
+            pin_method = "pinhole_height"
+        else:
+            w_real = self.reference_widths.get(cls_key, self.reference_widths.get("default", 0.50))
+            d_pinhole = (self.f_x * w_real * scale_factor) / float(bbox_width)
+            pin_method = "pinhole_heuristic"
         d_pinhole = max(0.15, min(d_pinhole, 10.0))
 
-        return round(d_pinhole, 3), "pinhole_heuristic"
+        # 2. Ground-Plane có bù góc nghiêng Pitch từ MPU-6050
+        is_touching_bottom_edge = (v_bottom >= self.frame_height - 12)
+        is_above_horizon = (v_bottom <= self.c_y + 5)
+        is_ground_object = cls_key in self.ground_classes
+
+        d_ground: Optional[float] = None
+        total_angle = 0.0
+        if is_ground_object and not is_touching_bottom_edge and not is_above_horizon:
+            delta_v = v_bottom - self.c_y
+            theta_y = math.atan2(delta_v, self.f_y)
+            if pitch_deg is not None and math.isfinite(float(pitch_deg)):
+                pitch_clamped = max(-35.0, min(45.0, float(pitch_deg)))
+                alpha_rad = self.tilt_angle_rad + math.radians(pitch_clamped)
+            else:
+                alpha_rad = self.tilt_angle_rad
+            total_angle = alpha_rad + theta_y
+            if total_angle > 0.05:
+                cand = self.camera_height_m / math.tan(total_angle)
+                if 0.2 <= cand <= 12.0:
+                    d_ground = cand
+
+        # 3. Dung hợp có trọng số
+        if d_ground is None:
+            return round(d_pinhole, 3), pin_method
+
+        # Tránh vọt sai số ground-plane khi nhìn gần đường chân trời (< 8°) hoặc vật ở xa (> 2.5m)
+        if total_angle < math.radians(8.0):
+            w_gp = 0.15
+        elif d_ground > 2.5:
+            # Giảm dần trọng số GP từ 0.45 @ 2.5m xuống 0.12 @ 5.0m+
+            frac = min(1.0, (d_ground - 2.5) / 2.5)
+            w_gp = 0.45 * (1.0 - frac) + 0.12 * frac
+        else:
+            w_gp = 0.55
+
+        d_fused = w_gp * d_ground + (1.0 - w_gp) * d_pinhole
+        d_fused = max(0.15, min(d_fused, 10.0))
+        return round(d_fused, 3), "gp_pinhole_fused"
 
 
 class TrackDistanceKalmanFilter:
@@ -296,6 +356,27 @@ class OnlineScaleCalibrator:
         self.max_scale = max_scale
         self.min_stable_frames = min_stable_frames
         self.total_calibrations = 0
+        self.class_scales: Dict[str, float] = {}
+
+    def get_scale(self, class_name: Optional[str] = None) -> float:
+        if class_name:
+            key = str(class_name).strip().lower()
+            if key in self.class_scales:
+                return self.class_scales[key]
+        return self.scale
+
+    def update_for_class(self, class_name: str, d_us: float, d_cam: float, track_age: int) -> float:
+        """Cập nhật hệ số hiệu chuẩn riêng theo từng lớp (Task 3 - dùng vùng tin cậy HC-SR04 0.8..1.8m)."""
+        key = str(class_name or "").strip().lower()
+        if not key or track_age < self.min_stable_frames or d_cam <= 0.1 or not (0.8 <= d_us <= 1.8):
+            return self.get_scale(key)
+        ratio = d_us / d_cam
+        if 0.4 <= ratio <= 2.5:
+            prev = self.class_scales.get(key, self.scale)
+            updated = (1.0 - self.learning_rate) * prev + self.learning_rate * ratio
+            self.class_scales[key] = max(self.min_scale, min(updated, self.max_scale))
+            self.total_calibrations += 1
+        return self.class_scales.get(key, self.scale)
 
     def update(self, d_us: float, d_cam: float, track_age: int) -> float:
         """

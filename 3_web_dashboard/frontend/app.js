@@ -35,6 +35,85 @@ const St = {
 };
 
 const MapRef = { osm: null, tile: null, usr: null, trl: null, hom: null };
+const MAP_LAYERS = {
+	g_road: { url: "https://mt{s}.google.com/vt/lyrs=m&hl=vi&x={x}&y={y}&z={z}", subdomains: ["0", "1", "2", "3"], maxZoom: 21, attribution: "© Google Maps" },
+	g_sat: { url: "https://mt{s}.google.com/vt/lyrs=s&hl=vi&x={x}&y={y}&z={z}", subdomains: ["0", "1", "2", "3"], maxZoom: 21, attribution: "© Google Satellite" },
+	g_hybrid: { url: "https://mt{s}.google.com/vt/lyrs=y&hl=vi&x={x}&y={y}&z={z}", subdomains: ["0", "1", "2", "3"], maxZoom: 21, attribution: "© Google Hybrid" },
+	carto_dark: { url: "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", subdomains: "abcd", maxZoom: 20, attribution: "© CartoDB" },
+};
+
+function ensureAudioCtx() {
+	if (!St.audioCtx) {
+		const Ctx = window.AudioContext || window.webkitAudioContext;
+		if (Ctx) St.audioCtx = new Ctx();
+	}
+	if (St.audioCtx && St.audioCtx.state === "suspended") {
+		St.audioCtx.resume().catch(() => {});
+	}
+}
+
+function pickAndCacheViVoice() {
+	if (!("speechSynthesis" in window)) return null;
+	if (St.selectedViVoice) return St.selectedViVoice;
+	const voices = window.speechSynthesis.getVoices() || [];
+	const viVoices = voices.filter((v) => (v.lang || "").toLowerCase().startsWith("vi"));
+	if (!viVoices.length) return null;
+	// Prefer Google's Vietnamese voice when the browser exposes it.
+	const preferred =
+		viVoices.find((v) => /google/i.test(v.name || "")) ||
+		viVoices.find((v) => /hoaimy|hoài my/i.test(v.name || "")) ||
+		viVoices[0];
+	St.selectedViVoice = preferred;
+	return preferred;
+}
+
+if (typeof window !== "undefined" && "speechSynthesis" in window) {
+	window.speechSynthesis.onvoiceschanged = () => {
+		if (!St.selectedViVoice) pickAndCacheViVoice();
+	};
+}
+
+function playEmergencyBeep(freq = 700, duration = 0.13) {
+	if (!St.browserVoice) return;
+	try {
+		ensureAudioCtx();
+		if (!St.audioCtx) return;
+		const ctx = St.audioCtx;
+		const now = ctx.currentTime;
+		const osc = ctx.createOscillator();
+		const gain = ctx.createGain();
+		osc.type = "sine";
+		osc.frequency.setValueAtTime(freq, now);
+		gain.gain.setValueAtTime(0.0001, now);
+		gain.gain.linearRampToValueAtTime(0.04, now + 0.015);
+		gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+		osc.connect(gain);
+		gain.connect(ctx.destination);
+		osc.start(now);
+		osc.stop(now + duration + 0.01);
+	} catch (_) {}
+}
+
+function speakBrowser(text, priority = "normal") {
+	if (!text) return;
+	if (priority === "emergency") playEmergencyBeep(700, 0.13);
+	if (!St.browserVoice || !("speechSynthesis" in window)) return;
+	try {
+		const viVoice = pickAndCacheViVoice();
+		// Strictly skip speaking if browser has no Vietnamese voice (never fallback to English!)
+		if (!viVoice) return;
+		if (priority === "emergency" || window.speechSynthesis.speaking) {
+			window.speechSynthesis.cancel();
+		}
+		const utt = new SpeechSynthesisUtterance(text);
+		utt.lang = viVoice.lang || "vi-VN";
+		utt.rate = priority === "emergency" ? 1.16 : 1.10;
+		utt.pitch = 1.0;
+		utt.volume = 1.0;
+		utt.voice = viVoice;
+		window.speechSynthesis.speak(utt);
+	} catch (_) {}
+}
 const el = (id) => document.getElementById(id);
 const fmt = (v, d = 2) => (v !== null && v !== undefined && Number.isFinite(Number(v))) ? Number(v).toFixed(d) : "--";
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -136,13 +215,25 @@ async function loadModelsAndTrackers(showToast = false) {
 	try {
 		const mRes = await apiFetch("/api/models");
 		St.models = mRes.models || [];
+		const availCnt = St.models.filter((m) => m.available).length;
+		el("ai_cnt_tag").textContent = `${availCnt}/${St.models.length} models`;
 		if (!St.models.length) {
 			sm.innerHTML = `<option value="">Không tìm thấy file model trong weights/</option>`;
 		} else {
-			sm.innerHTML = St.models.map((m) => {
-				const dis = m.available ? "" : "disabled";
-				const badge = m.recommended ? " ⭐" : (m.available ? "" : " (thiếu runtime)");
-				return `<option value="${esc(m.id)}" ${m.id === mRes.active_model_id ? "selected" : ""} ${dis}>${esc(m.name)} · ${m.size_mb}MB${badge}</option>`;
+			// Group models cleanly into <optgroup>
+			const groups = new Map();
+			for (const m of St.models) {
+				const g = m.group || "Khác";
+				if (!groups.has(g)) groups.set(g, []);
+				groups.get(g).push(m);
+			}
+			sm.innerHTML = Array.from(groups.entries()).map(([gName, list]) => {
+				const opts = list.map((m) => {
+					const dis = m.available ? "" : "disabled";
+					const badge = m.recommended ? " ⭐" : (m.available ? "" : ` (thiếu ${m.runtime})`);
+					return `<option value="${esc(m.id)}" ${m.id === mRes.active_model_id ? "selected" : ""} ${dis}>${esc(m.name)} · ${m.size_mb}MB${badge}</option>`;
+				}).join("");
+				return `<optgroup label="${esc(gName)} (${list.length})">${opts}</optgroup>`;
 			}).join("");
 			if (mRes.active_model_id) sm.value = mRes.active_model_id;
 		}
@@ -247,6 +338,22 @@ async function loadSettings() {
 		el("cfg_nms").value = s.nms_threshold ?? 0.45;
 		el("cfg_emg").value = s.emergency_distance_m ?? 1.0;
 		el("cfg_rad").value = s.geofence_radius_m ?? 250;
+		el("cfg_trig").value = s.ultrasonic_trig_pin ?? 27;
+		el("cfg_echo").value = s.ultrasonic_echo_pin ?? 17;
+		el("cfg_us_hz").value = s.ultrasonic_poll_rate_hz ?? 15;
+		el("cfg_tts_cd").value = s.tts_cooldown_s ?? 2.8;
+		el("cfg_gps_port").value = s.gps_port ?? "auto";
+		el("cfg_gps_baud").value = String(s.gps_baudrate ?? 9600);
+		el("cfg_fall_ff_g").value = s.fall_free_fall_g ?? 0.45;
+		el("cfg_fall_ff_ms").value = s.fall_free_fall_ms ?? 60;
+		el("cfg_fall_imp_g").value = s.fall_impact_g ?? 2.5;
+		el("cfg_fall_strong_g").value = s.fall_strong_impact_g ?? 3.2;
+		el("cfg_fall_tilt").value = s.fall_tilt_change_deg ?? 55;
+		el("cfg_fall_still_s").value = s.fall_still_confirm_s ?? 2.5;
+		el("cfg_fall_still_g").value = s.fall_still_acc_tol_g ?? 0.25;
+		el("cfg_fall_still_gyro").value = s.fall_still_gyro_dps ?? 25;
+		el("cfg_fall_countdown").value = s.fall_sos_countdown_s ?? 10;
+		el("cfg_fall_cancel_gyro").value = s.fall_cancel_gyro_dps ?? 110;
 	} catch (_) {}
 }
 
@@ -260,6 +367,22 @@ async function saveSettings() {
 		nms_threshold: parseFloat(el("cfg_nms").value),
 		emergency_distance_m: parseFloat(el("cfg_emg").value),
 		geofence_radius_m: parseFloat(el("cfg_rad").value),
+		ultrasonic_trig_pin: parseInt(el("cfg_trig").value, 10),
+		ultrasonic_echo_pin: parseInt(el("cfg_echo").value, 10),
+		ultrasonic_poll_rate_hz: parseInt(el("cfg_us_hz").value, 10),
+		tts_cooldown_s: parseFloat(el("cfg_tts_cd").value),
+		gps_port: el("cfg_gps_port").value.trim() || "auto",
+		gps_baudrate: parseInt(el("cfg_gps_baud").value, 10),
+		fall_free_fall_g: parseFloat(el("cfg_fall_ff_g").value),
+		fall_free_fall_ms: parseInt(el("cfg_fall_ff_ms").value, 10),
+		fall_impact_g: parseFloat(el("cfg_fall_imp_g").value),
+		fall_strong_impact_g: parseFloat(el("cfg_fall_strong_g").value),
+		fall_tilt_change_deg: parseFloat(el("cfg_fall_tilt").value),
+		fall_still_confirm_s: parseFloat(el("cfg_fall_still_s").value),
+		fall_still_acc_tol_g: parseFloat(el("cfg_fall_still_g").value),
+		fall_still_gyro_dps: parseFloat(el("cfg_fall_still_gyro").value),
+		fall_sos_countdown_s: parseFloat(el("cfg_fall_countdown").value),
+		fall_cancel_gyro_dps: parseFloat(el("cfg_fall_cancel_gyro").value),
 	};
 	try {
 		await apiFetch("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
@@ -357,15 +480,38 @@ function updateUI(d) {
 	el("u_tag").textContent = dist == null ? "Mất tín hiệu" : (dist < (us.emergency_distance_m ?? 1.0) ? "Khẩn cấp" : (dist < 2.2 ? "Chú ý" : "An toàn"));
 	el("u_tag").className = "tag " + (dist == null ? "wrn" : (dist < (us.emergency_distance_m ?? 1.0) ? "dng" : (dist < 2.2 ? "wrn" : "ok")));
 
-	// Obstacles
+	// Obstacles + active distance mode
+	const DMODE_NOTES = {
+		ultrasonic_only: "Chỉ dùng HC-SR04 cho cảnh báo khẩn cấp — bỏ qua ước lượng camera, hạn chế tối đa cảnh báo giả.",
+		camera_only: "Chỉ dùng Camera AI ước lượng (lọc EMA + xác nhận 2 frame liên tiếp), bỏ qua siêu âm.",
+		auto_fusion: "Ưu tiên HC-SR04 (giữ mẫu 0.8s khi mất echo ngắn); chỉ fallback camera khi mất tín hiệu siêu âm hẳn.",
+	};
+	const activeDmode = d.distance_mode || "ultrasonic_only";
+	document.querySelectorAll("[data-dmode]").forEach((b) => {
+		b.classList.toggle("act", b.dataset.dmode === activeDmode);
+	});
+	el("dmode_note").textContent = DMODE_NOTES[activeDmode] || "";
+
 	const obs = d.obstacles || [];
 	const lanVi = { left: "Trái", center: "Giữa", right: "Phải" };
+	const srcTag = {
+		ultrasonic_only: "US",
+		camera_only: "CAM",
+		fused_us_cam: "US+CAM",
+		"fused_us+cam": "US+CAM",
+		us_hold: "US*",
+		no_distance: "--",
+	};
 	const obsHtml = obs.length
-		? obs.map((o) => `
+		? obs.map((o) => {
+			const dmTxt = (o.distance_m !== null && o.distance_m !== undefined) ? `${fmt(o.distance_m, 2)}m` : "--";
+			const sLbl = srcTag[o.source] || o.source || "";
+			return `
 			<div class="obs_i ${o.is_emergency ? "emg" : ""}">
-				<div><strong>${o.track_id >= 0 ? "#" + o.track_id + " " : ""}${esc(o.class_name)}</strong> · ${lanVi[o.lane] || o.lane} <span class="mut">(${Math.round((o.confidence || 0) * 100)}%)</span></div>
-				<strong>${fmt(o.distance_m, 2)}m</strong>
-			</div>`).join("")
+				<div><strong>${o.track_id >= 0 ? "#" + o.track_id + " " : ""}${esc(o.class_name)}</strong> · ${lanVi[o.lane] || o.lane} <span class="mut">(${Math.round((o.confidence || 0) * 100)}% · ${esc(sLbl)})</span></div>
+				<strong>${dmTxt}</strong>
+			</div>`;
+		}).join("")
 		: `<div class="mut">Chưa có vật cản trong khung hình.</div>`;
 	el("l_obs").innerHTML = obsHtml;
 	el("l_obs2").innerHTML = obsHtml;
@@ -380,6 +526,149 @@ function updateUI(d) {
 	// Radar & Map
 	drawRadar(obs);
 	updateGpsUI(g, d.geofence_breach);
+
+	// Auto voice guidance sync (Task 2: single audio output — never double-speak if Pi speaker already played!)
+	const tts = d.tts || {};
+	const hasNewTtsId = Boolean(tts.last_id && tts.last_id !== St.lastSpokenTtsId);
+	const isUrgentVoice = (tts.last_priority === "emergency" || tts.last_priority === "priority");
+	if (tts.mode === "emergency") {
+		el("p_st").textContent = "KHẨN CẤP (BÍP)";
+		el("p_st").className = "tag dng";
+		el("tts_last").textContent = `Chế độ khẩn cấp (<0.8m): bíp trầm 700Hz (${fmt(tts.beep_interval_s, 2)}s/lần) — tự tắt sau 3s nếu đứng yên`;
+		if (hasNewTtsId && St.lastSpokenTtsId !== 0 && isUrgentVoice && tts.last_text && !tts.hardware_played) {
+			// Ensure Fall SOS / GPS Geofence voice alerts still speak on browser fallback even during obstacle emergency
+			speakBrowser(tts.last_text, tts.last_priority);
+		}
+		if (hasNewTtsId) St.lastSpokenTtsId = tts.last_id;
+		if (!tts.hardware_played && !tts.beep_hardware_played) {
+			if (!isUrgentVoice) {
+				try { window.speechSynthesis?.cancel(); } catch (_) {}
+			}
+			const nowMs = Date.now();
+			const ivMs = Math.max(600, (tts.beep_interval_s || 0.85) * 1000);
+			if (St.browserVoice && nowMs - St.lastBeepMs >= ivMs) {
+				St.lastBeepMs = nowMs;
+				playEmergencyBeep(700, 0.13);
+			}
+		}
+	} else {
+		if (tts.last_text) {
+			el("tts_last").textContent = `Dẫn hướng gần nhất (${tts.hardware_played ? "Loa Pi" : "Trình duyệt"}): "${tts.last_text}"`;
+		}
+		if (tts.last_id && tts.last_id !== St.lastSpokenTtsId) {
+			if (St.lastSpokenTtsId !== 0 && tts.last_text && !tts.hardware_played) {
+				el("p_st").textContent = "Đang đọc";
+				el("p_st").className = "tag inf";
+				speakBrowser(tts.last_text, tts.last_priority || "normal");
+				setTimeout(() => {
+					el("p_st").textContent = St.browserVoice ? "Loa web: BẬT" : "Sẵn sàng";
+					el("p_st").className = "tag ok";
+				}, 1400);
+			}
+			St.lastSpokenTtsId = tts.last_id;
+		} else {
+			el("p_st").textContent = tts.hardware_played ? "Loa Pi: Đang dùng" : (St.browserVoice ? "Loa web: BẬT" : "Sẵn sàng");
+			el("p_st").className = "tag ok";
+		}
+	}
+
+	// Task 1: 3-Zone Free Path & TTC Bar
+	const fp = d.free_path || {};
+	const zd = fp.zone_distances || {};
+	const zc = fp.zone_clear || {};
+	[["LEFT", "fp_left", "fp_left_d"], ["CENTER", "fp_center", "fp_center_d"], ["RIGHT", "fp_right", "fp_right_d"]].forEach(([z, boxId, valId]) => {
+		const isClr = zc[z] !== false;
+		const distZ = zd[z];
+		el(boxId).className = `fp-z ${isClr ? "clear" : "blocked"}`;
+		el(valId).textContent = distZ != null ? `${fmt(distZ, 1)}m` : "5.0m";
+	});
+	const dirMap = {
+		CENTER: ["Hướng trống: ĐI THẲNG", "ok"],
+		RIGHT: ["Gợi ý: RẼ PHẢI", "wrn"],
+		LEFT: ["Gợi ý: RẼ TRÁI", "wrn"],
+		STOP_OR_SLOW: ["Cả 3 hướng hẹp: ĐI CHẬM / DỪNG", "dng"],
+	};
+	const [dirTxt, dirCls] = dirMap[fp.free_direction] || dirMap.CENTER;
+	el("fp_dir").textContent = dirTxt;
+	el("fp_dir").className = `tag ${dirCls}`;
+	const prio = fp.priority || "NONE";
+
+	// On-demand VLM Scene Description (qwen2.5vl:3b toggle button & status line)
+	const vlm = d.vlm || {};
+	const vlmBtn = el("b_vlm_toggle");
+	const vlmSt = el("vlm_state");
+	const vlmTxt = el("vlm_txt");
+	if (vlmBtn && vlmSt && vlmTxt) {
+		if (vlm.running || vlm.active) {
+			vlmBtn.textContent = "Tắt VLM";
+			vlmBtn.className = "btn sm dng";
+			vlmSt.textContent = "VLM: ĐANG MÔ TẢ...";
+			vlmSt.className = "tag inf";
+		} else {
+			vlmBtn.textContent = "Mô tả VLM";
+			vlmBtn.className = "btn sm pri";
+			if (vlm.last_fallback) {
+				vlmSt.textContent = "VLM: FALLBACK";
+				vlmSt.className = "tag wrn";
+			} else if (vlm.last_text) {
+				vlmSt.textContent = `VLM: ${fmt(vlm.last_latency_s, 1)}s`;
+				vlmSt.className = "tag ok";
+			} else {
+				vlmSt.textContent = "VLM: TẮT";
+				vlmSt.className = "tag";
+			}
+		}
+		if (vlm.last_text) {
+			vlmTxt.textContent = vlm.last_text;
+		} else if (vlm.last_error) {
+			vlmTxt.textContent = `Lỗi VLM: ${vlm.last_error}`;
+		}
+	}
+	el("fp_prio").textContent = `Mức: ${prio}`;
+	el("fp_prio").className = `tag ${prio === "P0" ? "dng" : (prio === "P1" ? "wrn" : (prio === "P2" ? "inf" : ""))}`;
+	el("fp_ttc").textContent = (fp.top_ttc_sec != null && Number.isFinite(fp.top_ttc_sec)) ? `TTC: ${fmt(fp.top_ttc_sec, 1)}s` : "TTC: ∞";
+
+	// Task 1: IMU MPU-6050 & Fall Detection FSM + Red SOS Popup
+	const imu = d.imu || {};
+	el("imu_p").textContent = `${fmt(imu.pitch_deg, 1)}°`;
+	el("imu_r").textContent = `${fmt(imu.roll_deg, 1)}°`;
+	el("imu_g").textContent = `${fmt(imu.svm_g, 2)}g`;
+	const fall = d.fall || {};
+	const fState = fall.state || "NORMAL";
+	el("fall_st").textContent = fState;
+	el("fall_st").className = "tag " + (fState === "NORMAL" ? "ok" : (fState === "FREE_FALL" || fState === "POST_FALL_CHECK" ? "wrn" : "dng"));
+
+	const sosModal = el("sos-modal");
+	const showSos = Boolean(fall.is_countdown || fall.sos_active);
+	sosModal.classList.toggle("hid", !showSos);
+	if (showSos) {
+		if (fall.is_countdown) {
+			el("sos_title").textContent = "PHÁT HIỆN TÉ NGÃ — ĐẾM NGƯỢC SOS";
+			el("sos_sub").textContent = "Lắc đầu nhanh 2 lần hoặc bấm nút Hủy bên dưới nếu không sao.";
+			el("sos_badge").textContent = `${Math.ceil(fall.countdown_remaining_s || 0)}s`;
+			el("sos_body").classList.add("hid");
+			el("sos_maps_link").classList.add("hid");
+		} else {
+			const ev = fall.sos_event || {};
+			const gp = ev.gps || {};
+			const im = ev.imu || {};
+			el("sos_title").textContent = "ĐÃ KÍCH HOẠT CẢNH BÁO SOS KHẨN CẤP!";
+			el("sos_sub").textContent = `Ghi nhận lúc ${ev.timestamp || "--"} · ${gp.fix ? "GPS FIX" : "Tọa độ gần nhất (chưa fix)"}`;
+			el("sos_badge").textContent = "SOS";
+			el("sos_body").classList.remove("hid");
+			const imgEl = el("sos_img");
+			const snapUrl = apiUrl(`${ev.snapshot_path || "/api/sos/latest_image"}?t=${encodeURIComponent(ev.timestamp || Date.now())}`);
+			if (imgEl.dataset.ts !== (ev.timestamp || "1")) {
+				imgEl.dataset.ts = ev.timestamp || "1";
+				imgEl.src = snapUrl;
+			}
+			el("sos_meta").textContent = `GPS: ${fmt(gp.lat, 6)}, ${fmt(gp.lon, 6)} | Va đập: ${fmt(im.impact_g, 2)}g | Nghiêng: ${fmt(im.tilt_change_deg, 1)}°`;
+			if (gp.maps_url) {
+				el("sos_maps_link").href = gp.maps_url;
+				el("sos_maps_link").classList.remove("hid");
+			}
+		}
+	}
 
 	// Hardware tab
 	if (St.tab === "hw") renderHardwareTab(d.hardware, warnings);
@@ -423,11 +712,34 @@ function drawRadar(obs) {
 	ctx.fillStyle = "#22d3ee"; ctx.beginPath(); ctx.arc(cx, cy, 6, 0, Math.PI * 2); ctx.fill();
 }
 
+function setMapLayer(key) {
+	if (!MapRef.osm) return;
+	const cfg = MAP_LAYERS[key] || MAP_LAYERS.g_road;
+	St.mapLayer = key;
+	if (MapRef.tile) {
+		try { MapRef.osm.removeLayer(MapRef.tile); } catch (_) {}
+	}
+	MapRef.tile = L.tileLayer(cfg.url, {
+		subdomains: cfg.subdomains,
+		maxZoom: cfg.maxZoom,
+		attribution: cfg.attribution,
+	}).addTo(MapRef.osm);
+}
+
 function initMap() {
-	if (typeof L === "undefined") return;
+	if (typeof L === "undefined") {
+		const mbox = el("m_osm");
+		if (mbox) mbox.innerHTML = `<div style="display:grid;place-items:center;height:100%;color:#f59e0b;padding:20px;text-align:center">Không tải được thư viện bản đồ Leaflet (cần kết nối Internet để hiển thị Google Maps).</div>`;
+		return;
+	}
 	try {
 		const m = L.map("m_osm").setView([16.0738, 108.1499], 18);
-		MapRef.tile = L.tileLayer("https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png", { maxZoom: 20 }).addTo(m);
+		const cfg = MAP_LAYERS.g_road;
+		MapRef.tile = L.tileLayer(cfg.url, {
+			subdomains: cfg.subdomains,
+			maxZoom: cfg.maxZoom,
+			attribution: cfg.attribution,
+		}).addTo(m);
 		MapRef.hom = L.circle([16.0738, 108.1499], { radius: 250, color: "#10b981", fillColor: "#10b981", fillOpacity: 0.09, weight: 2 }).addTo(m);
 		MapRef.trl = L.polyline([], { color: "#22d3ee", weight: 3 }).addTo(m);
 		MapRef.usr = L.circleMarker([16.0738, 108.1499], { radius: 9, color: "#fff", weight: 3, fillColor: "#0891b2", fillOpacity: 1 }).addTo(m);
@@ -437,6 +749,10 @@ function initMap() {
 
 function updateGpsUI(g, breach) {
 	el("m_crd").textContent = `GPS ${fmt(g.lat, 6)}, ${fmt(g.lng, 6)}${g.simulated ? " (mô phỏng)" : ""}`;
+	const ext = el("a_gmap_ext");
+	if (ext && g.lat != null && g.lng != null) {
+		ext.href = `https://www.google.com/maps?q=${g.lat},${g.lng}`;
+	}
 	el("g_lat").textContent = fmt(g.lat, 6);
 	el("g_lng").textContent = fmt(g.lng, 6);
 	el("g_hdg").textContent = `${fmt(g.heading_deg, 0)}°`;
@@ -458,7 +774,7 @@ function updateGpsUI(g, breach) {
 }
 
 function renderHardwareTab(hw = {}, warnings = []) {
-	const items = [hw.camera, hw.ultrasonic, hw.gps].filter(Boolean);
+	const items = [hw.camera, hw.ultrasonic, hw.gps, hw.mpu6050].filter(Boolean);
 	el("hw_cards").innerHTML = items.map((c) => {
 		const cls = c.status === "ok" ? "ok" : (c.status === "error" ? "error" : "warning");
 		const badge = c.available && !c.simulated ? `<span class="tag ok">PHẦN CỨNG THẬT</span>` : `<span class="tag wrn">WARNING / DỰ PHÒNG</span>`;
@@ -524,6 +840,116 @@ async function fetchAlerts() {
 				</div>`).join("")
 			: `<div class="mut">Chưa có cảnh báo khẩn cấp nào được ghi nhận.</div>`;
 	} catch (_) {}
+}
+
+async function loadTrainingModels() {
+	const select = el("train_model");
+	try {
+		const res = await apiFetch("/api/training/models");
+		const firstAvailable = res.models.find((model) => model.available);
+		select.innerHTML = res.models.length
+			? res.models.map((model) => `<option value="${esc(model.id)}" ${model.available ? "" : "disabled"} ${model.id === firstAvailable?.id ? "selected" : ""}>${esc(model.name)}${model.available ? "" : " (runtime chưa sẵn sàng)"}</option>`).join("")
+			: `<option value="">Không tìm thấy checkpoint PyTorch (.pt)</option>`;
+		el("train_runtime_note").textContent = res.training_available
+			? "Ultralytics/PyTorch sẵn sàng. Tác vụ chạy nền; model live hiện tại chỉ đổi sau khi train thành công."
+			: "Máy chủ chưa có Ultralytics/PyTorch. Hãy cài dependencies huấn luyện trên backend trước khi bắt đầu.";
+		St.trainingCanTrain = res.training_available && res.models.some((model) => model.available);
+		el("b_start_training").disabled = !St.trainingCanTrain || St.trainingActive;
+	} catch (err) {
+		select.innerHTML = `<option value="">Lỗi tải model: ${esc(err.message)}</option>`;
+		el("train_runtime_note").textContent = "Không tải được danh sách model: " + err.message;
+		St.trainingCanTrain = false;
+		St.trainingActive = false;
+		el("b_start_training").disabled = true;
+	}
+}
+
+function renderTrainingJob(job) {
+	if (!job) return;
+	St.trainingJobId = job.id;
+	const labels = {
+		queued: "Đang chờ",
+		extracting: "Tự gán nhãn ảnh",
+		training: "Đang huấn luyện",
+		completed: "Hoàn tất",
+		failed: "Thất bại",
+	};
+	const state = el("train_state");
+	state.textContent = labels[job.status] || job.status;
+	state.className = "tag " + (job.status === "completed" ? "ok" : (job.status === "failed" ? "dng" : "inf"));
+	St.trainingActive = ["queued", "extracting", "training"].includes(job.status);
+	el("b_start_training").disabled = !St.trainingCanTrain || St.trainingActive;
+	el("train_job_message").textContent = job.error
+		? `${job.message} ${job.error}`
+		: job.message;
+	el("train_progress_bar").style.width = `${Math.max(0, Math.min(100, job.progress || 0))}%`;
+	const metrics = Object.entries(job.metrics || {}).map(([key, value]) => `${key}: ${fmt(value, 4)}`);
+	const stats = [
+		`Tiến độ: ${job.progress || 0}%`,
+		`Epoch: ${job.epoch || 0}/${job.epochs}`,
+		`Model gốc: ${job.model_name}`,
+		...metrics,
+	];
+	if (job.trained_model_id) stats.push(`Model mới: ${job.trained_model_id}`);
+	el("train_job_stats").innerHTML = stats.map((item) => `<span class="train-stat">${esc(item)}</span>`).join("");
+	el("train_activation").textContent = job.activation === "activated"
+		? "Model mới đã được nạp vào pipeline live."
+		: job.activation === "failed"
+			? `Đã lưu model mới nhưng không thể chuyển model live: ${job.activation_error}`
+			: "";
+	el("train_job_logs").textContent = (job.logs || []).join("\n") || "Chưa có log.";
+	if (job.status === "completed") {
+		loadModelsAndTrackers();
+	}
+}
+
+async function pollTrainingJob() {
+	try {
+		const job = St.trainingJobId
+			? await apiFetch(`/api/training/jobs/${encodeURIComponent(St.trainingJobId)}`).then((item) => item.job)
+			: (await apiFetch("/api/training/jobs")).jobs?.[0];
+		if (!job) return;
+		renderTrainingJob(job);
+		if (["queued", "extracting", "training"].includes(job.status)) {
+			if (!St.trainingPollTimer) St.trainingPollTimer = setInterval(pollTrainingJob, 2000);
+		} else if (St.trainingPollTimer) {
+			clearInterval(St.trainingPollTimer);
+			St.trainingPollTimer = null;
+		}
+	} catch (err) {
+		el("train_job_message").textContent = `Không đọc được tiến trình: ${err.message}`;
+	}
+}
+
+async function startTraining() {
+	const files = Array.from(el("train_images").files || []);
+	if (!files.length) return toast("Hãy chọn ít nhất một ảnh.", "wrn");
+	const button = el("b_start_training");
+	button.disabled = true;
+	button.textContent = "Đang tải ảnh...";
+	const form = new FormData();
+	files.forEach((file) => form.append("images", file, file.name));
+	form.append("model_id", el("train_model").value);
+	form.append("epochs", el("train_epochs").value);
+	form.append("imgsz", el("train_imgsz").value);
+	try {
+		const response = await fetch(apiUrl("/api/training/jobs"), { method: "POST", body: form });
+		const data = await response.json();
+		if (!response.ok || data.ok === false) {
+			throw new Error(data.error || data.detail || `HTTP ${response.status}`);
+		}
+		St.trainingJobId = data.job.id;
+		renderTrainingJob(data.job);
+		toast(`Đã nhận ${files.length} ảnh. Fine-tuning chạy nền.`, "ok");
+		if (St.trainingPollTimer) clearInterval(St.trainingPollTimer);
+		St.trainingPollTimer = setInterval(pollTrainingJob, 2000);
+	} catch (err) {
+		el("train_job_message").textContent = `Không thể bắt đầu fine-tuning: ${err.message}`;
+		toast(err.message, "err");
+	} finally {
+		button.disabled = !St.trainingCanTrain || St.trainingActive;
+		button.textContent = "Bắt đầu fine-tuning";
+	}
 }
 
 /* ===== WEBSOCKET + FALLBACK POLLING ===== */
@@ -820,12 +1246,8 @@ function init() {
 		St.theme = St.theme === "dark" ? "light" : "dark";
 		document.documentElement.setAttribute("data-theme", St.theme);
 		el("t_thm").textContent = St.theme === "dark" ? "Chế độ Sáng" : "Chế độ Tối";
-		if (MapRef.tile) {
-			MapRef.tile.setUrl(St.theme === "dark"
-				? "https://{s}.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}{r}.png"
-				: "https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png");
-		}
 	});
+	el("sel_map_layer").addEventListener("change", (e) => setMapLayer(e.target.value));
 
 	// AI controls
 	el("b_apply_ai").addEventListener("click", applyModelAndTracker);
@@ -844,6 +1266,19 @@ function init() {
 			toast("Đã cập nhật ngưỡng Confidence / NMS!", "ok");
 		} catch (err) { toast(err.message, "err"); }
 	});
+
+	// Fine-tuning controls must be wired during startup, not after saving AI thresholds.
+	el("train_images").addEventListener("change", (event) => {
+		const files = Array.from(event.target.files || []);
+		if (!files.length) {
+			el("train_image_summary").textContent = "Có thể chọn tối đa 200 ảnh JPG, PNG, BMP hoặc WebP. Nhãn được tạo tự động từ model đã chọn.";
+			return;
+		}
+		const preview = files.slice(0, 4).map((file) => file.name).join(", ");
+		const suffix = files.length > 4 ? ` và ${files.length - 4} ảnh khác` : "";
+		el("train_image_summary").textContent = `Đã chọn ${files.length} ảnh: ${preview}${suffix}`;
+	});
+	el("b_start_training").addEventListener("click", startTraining);
 
 	// Camera actions
 	el("sel_cam_mode").addEventListener("change", async (e) => {
@@ -867,6 +1302,18 @@ function init() {
 		else box.requestFullscreen?.();
 	});
 
+	// Distance mode 3-way selector
+	document.querySelectorAll("[data-dmode]").forEach((b) => b.addEventListener("click", async () => {
+		try {
+			const res = await apiFetch("/api/distance/mode", {
+				method: "POST",
+				body: JSON.stringify({ mode: b.dataset.dmode }),
+			});
+			document.querySelectorAll("[data-dmode]").forEach((x) => x.classList.toggle("act", x === b));
+			toast(res.label || "Đã đổi chế độ đo khoảng cách.", "ok");
+		} catch (err) { toast(err.message, "err"); }
+	}));
+
 	// Quick scenarios
 	document.querySelectorAll("[data-scn]").forEach((b) => b.addEventListener("click", async () => {
 		try {
@@ -878,12 +1325,80 @@ function init() {
 		} catch (err) { toast(err.message, "err"); }
 	}));
 
-	// TTS
+	// Task 1: Fall Detection SOS actions
+	const simSos = async (action) => {
+		try {
+			await apiFetch("/api/sos/simulate", { method: "POST", body: JSON.stringify({ action }) });
+			toast(action === "head_shake" ? "Đã mô phỏng lắc đầu hủy SOS." : "Đã kích hoạt mô phỏng té ngã (đếm ngược 10s).", action === "head_shake" ? "ok" : "wrn");
+		} catch (err) { toast(err.message, "err"); }
+	};
+	el("b_sim_fall").addEventListener("click", () => simSos("fall"));
+	el("b_imu_fall").addEventListener("click", () => simSos("fall"));
+	el("b_imu_shake").addEventListener("click", () => simSos("head_shake"));
+	el("b_sos_cancel").addEventListener("click", async () => {
+		try {
+			await apiFetch("/api/sos/cancel", { method: "POST" });
+			el("sos-modal").classList.add("hid");
+			toast("Đã hủy cảnh báo SOS.", "ok");
+		} catch (err) { toast(err.message, "err"); }
+	});
+
+	// On-demand VLM Toggle Button (click once to run ultra-short description, click again to stop/cancel)
+	el("b_vlm_toggle").addEventListener("click", async () => {
+		try {
+			const res = await apiFetch("/api/vlm/describe", {
+				method: "POST",
+				body: JSON.stringify({ action: "toggle" }),
+			});
+			if (res.action === "stopped") {
+				try { window.speechSynthesis?.cancel(); } catch (_) {}
+				toast("Đã tắt VLM.", "wrn");
+			} else if (res.action === "started") {
+				toast("Đang mô tả cảnh bằng qwen2.5vl:3b...", "ok");
+			} else if (res.message) {
+				toast(res.message, res.ok ? "ok" : "wrn");
+			}
+		} catch (err) {
+			toast("Lỗi VLM: " + err.message, "err");
+		}
+	});
+
+	// TTS + Browser Audio
+	const updateVoiceBtn = () => {
+		const btn = el("b_voice_tog");
+		btn.textContent = St.browserVoice ? "🔊 Loa trình duyệt: BẬT" : "🔇 Bật loa trình duyệt";
+		btn.className = St.browserVoice ? "btn sm dng" : "btn sm ok";
+		el("p_st").textContent = St.browserVoice ? "Loa web: BẬT" : "Sẵn sàng";
+	};
+	el("b_voice_tog").addEventListener("click", () => {
+		St.browserVoice = !St.browserVoice;
+		if (St.browserVoice) {
+			ensureAudioCtx();
+			if ("speechSynthesis" in window) window.speechSynthesis.getVoices();
+			speakBrowser("Đã bật giọng nói cảnh báo tiếng Việt", "normal");
+			toast("Đã bật tự động đọc cảnh báo trên trình duyệt!", "ok");
+		} else {
+			try { window.speechSynthesis?.cancel(); } catch (_) {}
+			toast("Đã tắt loa trình duyệt.", "wrn");
+		}
+		updateVoiceBtn();
+	});
+	el("b_voice_test").addEventListener("click", () => {
+		if (!St.browserVoice) {
+			St.browserVoice = true;
+			ensureAudioCtx();
+			updateVoiceBtn();
+		}
+		speakBrowser("Hệ thống đang hoạt động bình thường. Phát hiện người phía trước hai mét", "normal");
+	});
 	const sendTts = async (txt) => {
 		if (!txt.trim()) return;
 		try {
 			const res = await apiFetch("/api/tts", { method: "POST", body: JSON.stringify({ text: txt }) });
-			toast(res.hardware_played ? `Đã phát loa: "${txt}"` : `Đã mô phỏng TTS: "${txt}"`, res.hardware_played ? "ok" : "wrn");
+			if (!res.hardware_played) {
+				speakBrowser(txt, "normal");
+			}
+			toast(res.hardware_played ? `Đã phát loa Pi: "${txt}"` : `Đã phát lên trình duyệt: "${txt}"`, "ok");
 		} catch (err) { toast(err.message, "err"); }
 	};
 	el("b_tts").addEventListener("click", () => { sendTts(el("i_tts").value); el("i_tts").value = ""; });

@@ -149,6 +149,13 @@ class UltrasonicManager:
         self.start()
         return self.get_status()
 
+    def set_pins(self, trig_pin: int, echo_pin: int, poll_rate_hz: Optional[int] = None) -> Dict[str, Any]:
+        self.trig_pin = int(trig_pin)
+        self.echo_pin = int(echo_pin)
+        if poll_rate_hz is not None:
+            self.poll_rate_hz = max(2, min(20, int(poll_rate_hz)))
+        return self.reconnect()
+
     def set_emergency_distance(self, threshold_m: float) -> None:
         self.emergency_distance_m = max(0.2, min(3.5, float(threshold_m)))
         if self._sensor is not None:
@@ -168,8 +175,13 @@ class UltrasonicManager:
             try:
                 dist, ts, is_emg = self._sensor.get_latest_reading()
                 if dist is None and not self.simulated:
+                    diag = self._sensor.get_diagnostics() if hasattr(self._sensor, "get_diagnostics") else {}
+                    reason = diag.get("last_reason") or ""
                     self.status = "warning"
-                    self.message = "HC-SR04 không nhận được phản hồi echo (>1s). Kiểm tra dây TRIG/ECHO."
+                    detail = f" ({reason})" if reason and reason != "ok" else ""
+                    self.message = (
+                        f"HC-SR04 (TRIG={self.trig_pin}, ECHO={self.echo_pin}) timeout >1s{detail}."
+                    )
                     self.events.set_warning(
                         "hw.ultrasonic",
                         "HC-SR04",
@@ -216,6 +228,12 @@ class UltrasonicManager:
 
     def get_status(self) -> Dict[str, Any]:
         reading = self.get_reading()
+        diag = {}
+        if self._sensor is not None and hasattr(self._sensor, "get_diagnostics"):
+            try:
+                diag = self._sensor.get_diagnostics()
+            except Exception:
+                diag = {}
         return {
             "name": "Ultrasonic HC-SR04",
             "status": self.status,
@@ -227,6 +245,7 @@ class UltrasonicManager:
             "poll_rate_hz": self.poll_rate_hz,
             "distance_m": reading["distance_m"],
             "emergency_distance_m": self.emergency_distance_m,
+            "diagnostics": diag.get("last_reason", "") if diag else "",
             "message": self.message,
             "last_error": self.last_error,
         }

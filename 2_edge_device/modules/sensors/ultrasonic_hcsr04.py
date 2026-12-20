@@ -44,7 +44,8 @@ class HCSR04Sensor:
         self.echo_pin = echo_pin
         self.min_range_m = min_range_m
         self.max_range_m = max_range_m
-        self.poll_interval = 1.0 / max(10, min(poll_rate_hz, 100))
+        # HC-SR04 datasheet requires >= 60ms between triggers (~15-16 Hz max)
+        self.poll_interval = 1.0 / max(2, min(poll_rate_hz, 20))
         self.emergency_distance_m = emergency_distance_m
         self.filter_window = filter_window
         self.allow_simulation = allow_simulation
@@ -77,6 +78,15 @@ class HCSR04Sensor:
         self._has_valid_once = False
         self._last_success_log_ts = 0.0
         self.is_manually_overridden = False
+        # Diagnostic counters to pinpoint real HC-SR04 timeout causes
+        self._diag = {
+            "ok_count": 0,
+            "echo_stuck_low": 0,
+            "echo_stuck_high": 0,
+            "out_of_range": 0,
+            "gpio_errors": 0,
+            "last_reason": "",
+        }
 
         if HAS_RPI_GPIO:
             self._setup_gpio()
@@ -91,8 +101,8 @@ class HCSR04Sensor:
         try:
             GPIO.setwarnings(False)
             GPIO.setmode(GPIO.BCM)
-            GPIO.setup(self.trig_pin, GPIO.OUT)
-            GPIO.setup(self.echo_pin, GPIO.IN)
+            GPIO.setup(self.trig_pin, GPIO.OUT, initial=GPIO.LOW)
+            GPIO.setup(self.echo_pin, GPIO.IN, pull_up_down=GPIO.PUD_DOWN)
             GPIO.output(self.trig_pin, GPIO.LOW)
             time.sleep(0.06)
             self._gpio_ok = True
@@ -143,6 +153,7 @@ class HCSR04Sensor:
                 if pulse_start > wait_high_end:
                     self._record_error(f"Chân ECHO GPIO{self.echo_pin} không lên mức HIGH (kiểm tra nguồn VCC 5V, dây TRIG GPIO{self.trig_pin}, ECHO hoặc lỏng dây)")
                     return None
+            pulse_start = time.perf_counter()
 
             pulse_end = pulse_start
             wait_low_end = pulse_start + 0.035
@@ -151,6 +162,7 @@ class HCSR04Sensor:
                 if pulse_end > wait_low_end:
                     self._record_error(f"Chân ECHO GPIO{self.echo_pin} không hạ về LOW (vật quá xa >4m hoặc lỗi cầu phân áp/GND)")
                     return None
+            pulse_end = time.perf_counter()
 
             duration = pulse_end - pulse_start
             distance_m = (duration * 343.0) / 2.0
@@ -169,6 +181,9 @@ class HCSR04Sensor:
         except Exception as e:
             self._record_error(f"Lỗi đọc GPIO: {e}")
             return None
+
+    def get_diagnostics(self) -> dict:
+        return dict(self._diag)
 
     def _poll_loop(self):
         """Vòng lặp đọc cảm biến theo chu kỳ đã cấu hình."""
