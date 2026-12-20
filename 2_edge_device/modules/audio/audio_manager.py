@@ -35,23 +35,24 @@ from socketserver import ThreadingMixIn
 
 IS_MAC = platform.system() == "Darwin"
 
-# Soft beep v2: 1000 Hz sine, amp=6500 (~1/4 of old 28000), 5ms fade-in/out
-BEEP_WAV_PATH = "/tmp/pbl6_beep_v2.wav"
-_OLD_BEEP_WAV_PATH = "/tmp/pbl6_short_beep.wav"
+# Soft gentle beep (Task 2): 700 Hz sine, 130 ms, 15 ms fade-in/out, amp=6500 (~20% full-scale)
+BEEP_WAV_PATH = "/tmp/blind_nav_beep_soft.wav"
+_OLD_BEEP_WAV_PATHS = ("/tmp/pbl6_short_beep.wav", "/tmp/pbl6_beep_v2.wav")
 
 
 def _create_local_beep_wav():
-    """Tạo file wav tiếng bíp êm 55ms (1000Hz sine, amp=6500, fade 5ms) chuẩn PCM 16-bit."""
-    try:
-        if os.path.exists(_OLD_BEEP_WAV_PATH):
-            os.remove(_OLD_BEEP_WAV_PATH)
-    except Exception:
-        pass
+    """Tạo file wav tiếng bíp trầm êm 130ms (700Hz sine, amp=6500, fade 15ms) chuẩn PCM 16-bit."""
+    for old in _OLD_BEEP_WAV_PATHS:
+        try:
+            if os.path.exists(old):
+                os.remove(old)
+        except Exception:
+            pass
     try:
         sample_rate = 16000
-        duration = 0.055
+        duration = 0.130
         n_samples = int(sample_rate * duration)
-        fade = max(1, int(sample_rate * 0.005))
+        fade = max(1, int(sample_rate * 0.015))
         with wave.open(BEEP_WAV_PATH, "wb") as f:
             f.setnchannels(1)
             f.setsampwidth(2)
@@ -62,7 +63,7 @@ def _create_local_beep_wav():
                     env = i / float(fade)
                 elif i >= n_samples - fade:
                     env = (n_samples - 1 - i) / float(fade)
-                val = int(6500.0 * env * math.sin(2.0 * math.pi * 1000.0 * (i / sample_rate)))
+                val = int(6500.0 * env * math.sin(2.0 * math.pi * 700.0 * (i / sample_rate)))
                 f.writeframes(struct.pack("<h", val))
     except Exception:
         pass
@@ -512,9 +513,8 @@ class AudioManager:
         if self._ptt_active or self._current_is_priority or (time.time() < self._priority_until):
             return
 
-        # 2. Tính toán chu kỳ bíp tỉ lệ với khoảng cách (gần = bíp dồn dập)
-        # 0.1m -> 0.15s; 0.9m -> 0.50s
-        interval = max(0.12, min(0.55, 0.12 + distance_m * 0.40))
+        # 2. Spaced-out gentle beep interval (Task 2): 0.2m->0.65s | 0.5m->0.95s | 0.9m->1.35s
+        interval = max(0.60, min(1.50, 0.45 + distance_m * 1.0))
         now = time.time()
 
         if now - self.last_beep_time >= interval:
@@ -793,13 +793,15 @@ class AudioManager:
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                     elif shutil.which("espeak-ng"):
+                        voice_arg = "vi+m3" if str(self.speech_language).lower().startswith("vi") else self.speech_language
                         self._current_proc = subprocess.Popen(
-                            ["espeak-ng", "-v", self.speech_language, "-a", "200", "-s", "165", "-p", "48", text],
+                            ["espeak-ng", "-v", voice_arg, "-a", "200", "-s", "165", "-p", "48", text],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                     elif shutil.which("espeak"):
+                        voice_arg = "vi+m3" if str(self.speech_language).lower().startswith("vi") else self.speech_language
                         self._current_proc = subprocess.Popen(
-                            ["espeak", "-v", self.speech_language, "-a", "200", "-s", "165", "-p", "48", text],
+                            ["espeak", "-v", voice_arg, "-a", "200", "-s", "165", "-p", "48", text],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                 except Exception:
@@ -821,7 +823,7 @@ class AudioManager:
     def get_alert_state(self) -> dict:
         """Đóng gói trạng thái gửi cho Web Dashboard."""
         if self.is_emergency:
-            interval = max(0.12, min(0.55, 0.12 + self.emergency_distance * 0.40))
+            interval = max(0.60, min(1.50, 0.45 + self.emergency_distance * 1.0))
             return {
                 "mode": "emergency",
                 "text": "DỪNG LẠI!",

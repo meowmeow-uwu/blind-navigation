@@ -22,10 +22,12 @@ from modules.audio.vi_labels import (
 from core.free_path_advisor import FreePathAdvisor
 from backend.engine import (
     BEEP_WAV_PATH,
+    LastKnownCenterMemory,
     MotionChangeGate,
     _ascii_display_label,
     _classify_lane_hysteresis,
     _ensure_beep_wav,
+    _soft_beep_interval,
     EdgePipelineEngine,
 )
 
@@ -82,10 +84,10 @@ def test_t3_lane_hysteresis():
     assert _classify_lane_hysteresis(0.60, "right") == "center"
 
 
-def test_t4_beep_v2_amplitude_and_fade():
+def test_t4_beep_soft_amplitude_duration_and_fade():
     _ensure_beep_wav()
     assert Path(BEEP_WAV_PATH).exists()
-    assert "v2" in BEEP_WAV_PATH
+    assert "soft" in BEEP_WAV_PATH
     with wave.open(BEEP_WAV_PATH, "rb") as f:
         sr = f.getframerate()
         n = f.getnframes()
@@ -93,9 +95,15 @@ def test_t4_beep_v2_amplitude_and_fade():
     samples = struct.unpack(f"<{n}h", raw)
     peak = max(abs(s) for s in samples)
     assert sr == 16000
-    assert 5000 <= peak <= 7000, f"Expected soft peak ~6500, got {peak}"
+    assert n == 2080, f"Expected 130 ms (2080 frames), got {n}"
+    assert 5500 <= peak <= 7000, f"Expected soft peak ~6500, got {peak}"
     # Fade-in/out starts and ends near 0
     assert abs(samples[0]) < 100 and abs(samples[-1]) < 100
+    # Verify ~700 Hz via zero-crossing count across middle 100 ms (1600 samples -> ~140 zero crossings)
+    mid = samples[240:1840]
+    zc = sum(1 for i in range(1, len(mid)) if (mid[i - 1] <= 0 < mid[i]) or (mid[i - 1] >= 0 > mid[i]))
+    est_freq = (zc / 2.0) / (len(mid) / sr)
+    assert 670 <= est_freq <= 730, f"Expected ~700 Hz, got {est_freq:.1f} Hz"
 
 
 def test_slugify_and_cache_key_mapping():
@@ -150,7 +158,61 @@ def test_motion_change_gate_static_emergency_beep_pause():
     assert gate.should_beep(True, 0.65, now=0.0) is True
     assert gate.should_beep(True, 0.67, now=2.5) is True
     assert gate.should_beep(True, 0.66, now=3.2) is False
-    # Moves closer (0.65 -> 0.45m, Δd = 0.20 >= 0.10) -> resumes beeping!
+    # Small closer shift (0.65 -> 0.53m, Δd = 0.12 < 0.15) -> STAYS paused!
+    assert gate.should_beep(True, 0.53, now=3.6) is False
+    # Moves closer >= 0.15m (0.65 -> 0.45m, Δd = 0.20 >= 0.15) -> resumes beeping!
     assert gate.should_beep(True, 0.45, now=4.0) is True
     # Leaves emergency -> resets
     assert gate.should_beep(False, 2.0, now=5.0) is False
+
+
+def test_task2_soft_beep_interval_spacing():
+    assert _soft_beep_interval(0.05) == 0.60
+    assert _soft_beep_interval(0.2) == 0.65
+    assert _soft_beep_interval(0.5) == 0.95
+    assert _soft_beep_interval(0.9) == 1.35
+    assert _soft_beep_interval(2.0) == 1.50
+    assert _soft_beep_interval(None) == 0.95
+
+
+def test_task2_last_known_center_memory():
+    # TC-02: person seen at 1.8m, then drops out of YOLO when close (<1.0m) -> recalled within 4.0s
+    mem = LastKnownCenterMemory(max_age_s=4.0, clear_dist_m=2.2, clear_hold_s=1.5)
+    mem.update_from_center("person", 1.8, now=10.0)
+    # Distance outside 0.8..2.5m should NOT overwrite existing label
+    mem.update_from_center("car", 0.5, now=10.5)
+    mem.update_from_center("chair", 3.5, now=10.6)
+    recalled = mem.recall(now=13.5)
+    assert recalled is not None
+    assert recalled["label_vi"] == "Người"
+
+    # Expired after > 4.0s -> returns None (fallback to "vật cản")
+    assert mem.recall(now=14.1) is None
+
+    # TC-03: ultrasonic > 2.2m continuously for > 1.5s clears memory
+    mem.update_from_center("motorcycle", 1.5, now=20.0)
+    mem.observe_ultrasonic(2.5, now=20.2)
+    mem.observe_ultrasonic(2.6, now=21.2)
+    assert mem.recall(now=21.2) is not None  # only 1.0s clear so far
+    mem.observe_ultrasonic(2.7, now=21.8)
+    assert mem.recall(now=21.8) is None      # cleared after > 1.5s clear
+
+    # Plain wall (no prior center YOLO object) -> None
+    mem2 = LastKnownCenterMemory()
+    assert mem2.recall(now=1.0) is None
+
+
+def test_task2_locked_single_voice_flags():
+    engine_src = (DASH_ROOT / "backend" / "engine.py").read_text(encoding="utf-8")
+    audio_src = (EDGE_ROOT / "modules" / "audio" / "audio_manager.py").read_text(encoding="utf-8")
+    app_js = (DASH_ROOT / "frontend" / "app.js").read_text(encoding="utf-8")
+
+    assert 'voice_arg = "vi+m3"' in engine_src
+    assert '"-a", "200", "-s", "165", "-p", "48"' in engine_src
+    assert 'voice_arg = "vi+m3"' in audio_src
+    assert '"-a", "200", "-s", "165", "-p", "48"' in audio_src
+    assert "tts.hardware_played" in app_js
+    assert "tts.beep_hardware_played" in app_js
+    assert "selectedViVoice" in app_js
+    assert 'osc.type = "sine"' in app_js
+    assert "0.04" in app_js

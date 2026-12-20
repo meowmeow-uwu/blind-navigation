@@ -90,26 +90,33 @@ except Exception as exc:
 
 SOS_EVENTS_DIR: Path = BLIND_NAV_ROOT / "logs" / "sos_events"
 
-# v2 soft beep: 1000 Hz sine, amp=6500 (~1/4 of old 26000), 5ms fade-in/out
-BEEP_WAV_PATH = "/tmp/blind_nav_beep_v2.wav"
-_OLD_BEEP_WAV_PATH = "/tmp/blindnav_short_beep.wav"
+# Soft gentle beep (Task 2): 700 Hz sine, 130 ms, 15 ms fade-in/out, amp=6500 (~20% full-scale)
+BEEP_WAV_PATH = "/tmp/blind_nav_beep_soft.wav"
+_OLD_BEEP_WAV_PATHS = ("/tmp/blindnav_short_beep.wav", "/tmp/blind_nav_beep_v2.wav")
+
+
+def _soft_beep_interval(dist_m: Optional[float]) -> float:
+    """Spaced-out interval: 0.2m->0.65s | 0.5m->0.95s | 0.9m->1.35s (clamped 0.60s..1.50s)."""
+    d = float(dist_m) if (dist_m is not None and math.isfinite(float(dist_m))) else 0.5
+    return round(max(0.60, min(1.50, 0.45 + d * 1.0)), 2)
 
 
 def _ensure_beep_wav() -> None:
-    try:
-        if os.path.exists(_OLD_BEEP_WAV_PATH):
-            os.remove(_OLD_BEEP_WAV_PATH)
-    except Exception:
-        pass
+    for old in _OLD_BEEP_WAV_PATHS:
+        try:
+            if os.path.exists(old):
+                os.remove(old)
+        except Exception:
+            pass
     if os.path.exists(BEEP_WAV_PATH):
         return
     try:
         sr = 16000
-        dur = 0.055
+        dur = 0.130
         n = int(sr * dur)
-        fade = max(1, int(sr * 0.005))
+        fade = max(1, int(sr * 0.015))
         amp = 6500.0
-        freq = 1000.0
+        freq = 700.0
         with wave.open(BEEP_WAV_PATH, "wb") as f:
             f.setnchannels(1)
             f.setsampwidth(2)
@@ -124,6 +131,62 @@ def _ensure_beep_wav() -> None:
                 f.writeframes(struct.pack("<h", val))
     except Exception:
         pass
+
+
+class LastKnownCenterMemory:
+    """
+    Nhớ nhãn đối tượng hợp lệ gần nhất ở làn CENTER (Task 2 - Mục 3.2):
+    - Lưu lại nhãn khi YOLO thấy vật ở làn CENTER trong vùng 0.8m..2.5m (hoặc không có khoảng cách).
+    - Khi vật tiến sát camera (<1.5m) làm YOLO mất bbox -> kế thừa nhãn nếu còn trong 4.0s.
+    - Tự xóa nếu siêu âm đo trống (> 2.2m) liên tục > 1.5s.
+    """
+
+    def __init__(self, max_age_s: float = 4.0, clear_dist_m: float = 2.2, clear_hold_s: float = 1.5) -> None:
+        self.max_age_s = float(max_age_s)
+        self.clear_dist_m = float(clear_dist_m)
+        self.clear_hold_s = float(clear_hold_s)
+        self._item: Optional[Dict[str, Any]] = None
+        self._clear_since: Optional[float] = None
+
+    def update_from_center(self, class_name: str, dist_m: Optional[float], now: Optional[float] = None) -> None:
+        t = time.monotonic() if now is None else float(now)
+        if dist_m is not None and not (0.8 <= float(dist_m) <= 2.5):
+            return
+        lbl_vi = _vi_label_whitelist(class_name)
+        if lbl_vi is None or lbl_vi.lower() == "vật cản":
+            return
+        self._item = {
+            "class_name": str(class_name),
+            "label_vi": lbl_vi,
+            "label_ascii": _ascii_display_label(class_name),
+            "timestamp": t,
+            "dist_m": dist_m,
+        }
+        self._clear_since = None
+
+    def observe_ultrasonic(self, us_dist_m: Optional[float], now: Optional[float] = None) -> None:
+        t = time.monotonic() if now is None else float(now)
+        if us_dist_m is not None and float(us_dist_m) > self.clear_dist_m:
+            if self._clear_since is None:
+                self._clear_since = t
+            elif (t - self._clear_since) > self.clear_hold_s:
+                self._item = None
+                self._clear_since = None
+        else:
+            self._clear_since = None
+
+    def recall(self, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        if self._item is None:
+            return None
+        t = time.monotonic() if now is None else float(now)
+        if (t - self._item["timestamp"]) <= self.max_age_s:
+            return self._item
+        self._item = None
+        return None
+
+    def reset(self) -> None:
+        self._item = None
+        self._clear_since = None
 
 
 import unicodedata
@@ -263,12 +326,15 @@ class MotionChangeGate:
             return True
 
         if abs(d_now - self._beep_ref_d) >= self.beep_static_tol_m:
-            # Significant change: resume beep if getting closer or re-reset reference
-            getting_closer = d_now < self._beep_ref_d
-            self._beep_ref_d = d_now
-            self._beep_static_since = t
-            if getting_closer:
+            # Resume beep only when distance decreases >= 0.15m from paused ref
+            delta_closer = self._beep_ref_d - d_now
+            if delta_closer >= 0.15:
+                self._beep_ref_d = d_now
+                self._beep_static_since = t
                 self._beep_paused = False
+            elif not self._beep_paused:
+                self._beep_ref_d = d_now
+                self._beep_static_since = t
             return not self._beep_paused
 
         # Distance static within ±0.10m
@@ -525,8 +591,9 @@ class EdgePipelineEngine:
         self._beep_interval_s: float = 0.0
         self._last_beep_ts: float = 0.0
         self._last_auto_tts_ts: float = 0.0
-        # 3-layer track-independent anti-spam state (fix_audio.md)
+        # 3-layer track-independent anti-spam state (fix_audio.md + task_2.md)
         self._motion_gate = MotionChangeGate()
+        self._last_center_mem = LastKnownCenterMemory(max_age_s=4.0, clear_dist_m=2.2, clear_hold_s=1.5)
         self._spoken_phrases: Dict[Tuple[str, str], Tuple[float, float]] = {}  # (label_vi, lane_vi) -> (ts, dist_m)
         self._last_phrase_time: Dict[str, float] = {}                          # phrase -> ts
         self._track_lane_mem: Dict[int, str] = {}                              # track_id -> prev_lane for hysteresis
@@ -537,6 +604,7 @@ class EdgePipelineEngine:
         self._speaker_bin: Optional[str] = shutil.which("espeak-ng") or shutil.which("espeak")
         self._aplay_bin: Optional[str] = shutil.which("aplay") or shutil.which("afplay")
         self._last_tts_backend: str = "browser"
+        self._last_tts_hw_played: bool = False
         _ensure_beep_wav()
 
         # Reuse real 2_edge_device decision & fusion engines
@@ -1087,9 +1155,10 @@ class EdgePipelineEngine:
                         if not self._speaker_bin:
                             self._speaker_bin = shutil.which("espeak-ng") or shutil.which("espeak")
                         if self._speaker_bin:
-                            # Force -a 200 -s 165 -p 48 so espeak-ng stands clearly above soft 1000Hz beep
+                            # Task 2: lock fixed voice "vi+m3" and max amplitude -a 200 (never switch male/female)
+                            voice_arg = "vi+m3" if (lang.lower().startswith("vi")) else lang
                             self._tts_proc = subprocess.Popen(
-                                [self._speaker_bin, "-v", lang, "-a", "200", "-s", "165", "-p", "48", text],
+                                [self._speaker_bin, "-v", voice_arg, "-a", "200", "-s", "165", "-p", "48", text],
                                 stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL,
                             )
@@ -1205,11 +1274,11 @@ class EdgePipelineEngine:
         now = time.time()
         if any_emg:
             d = us_dist if (us_dist is not None and us_dist > 0) else 0.7
-            interval = max(0.14, min(0.55, 0.12 + d * 0.40))
+            interval = _soft_beep_interval(d)
             self._audio_mode = "emergency"
-            self._beep_interval_s = round(interval, 2)
+            self._beep_interval_s = interval
             self._preempt_speech()
-            if now - self._last_beep_ts >= interval:
+            if self._motion_gate.should_beep(True, d) and (now - self._last_beep_ts >= interval):
                 self._last_beep_ts = now
                 self._play_local_beep()
             return
@@ -1433,23 +1502,31 @@ class EdgePipelineEngine:
                     center_candidates.sort(key=lambda x: x[0], reverse=True)
                     us_target_tid = center_candidates[0][1] if (center_candidates and eff_us is not None) else None
 
-                    if eff_us is not None and eff_us < 1.8 and not center_candidates:
+                    self._last_center_mem.observe_ultrasonic(eff_us)
+                    if eff_us is not None and eff_us < 1.5 and not center_candidates:
+                        recalled = self._last_center_mem.recall()
+                        us_lbl = recalled["label_vi"] if recalled else "vật cản"
+                        us_cls = recalled["class_name"] if recalled else "vật cản"
                         obstacles.append({
                             "track_id": -1,
-                            "class_name": "vật cản",
+                            "class_name": us_cls,
+                            "label_vi": us_lbl,
                             "confidence": 1.0,
                             "bbox": [int(img_w * 0.30), int(img_h * 0.25), int(img_w * 0.70), int(img_h * 0.85)],
                             "lane": "center",
                             "distance_m": round(eff_us, 2),
                             "risk_score": 0.95 if eff_us < emg_thresh else 0.75,
                             "is_emergency": eff_us < emg_thresh,
-                            "source": "ultrasonic_only",
+                            "source": "ultrasonic_recalled" if recalled else "ultrasonic_only",
                         })
 
                     for trk in tracked_items:
                         bbox = tuple(int(v) for v in trk.bbox)
                         tid = int(trk.track_id)
                         lane = classify_track_lane(tid, bbox)
+                        if lane == "center":
+                            d_for_mem = round(eff_us, 2) if (tid == us_target_tid and eff_us is not None) else None
+                            self._last_center_mem.update_from_center(trk.class_name, d_for_mem)
                         if tid == us_target_tid and eff_us is not None:
                             dist: Optional[float] = round(eff_us, 2)
                             src = "ultrasonic_only"
@@ -1515,27 +1592,33 @@ class EdgePipelineEngine:
                         emg_reason = f"Vật cản siêu âm ở {eff_us:.2f} m"
                         self._cam_emg_streak = 0
 
+                    self._last_center_mem.observe_ultrasonic(eff_us)
                     center_candidates = []
                     for trk in tracked_items:
                         bbox = tuple(int(v) for v in trk.bbox)
-                        lane = _classify_lane(bbox, img_w)
+                        lane = classify_track_lane(int(trk.track_id), bbox)
                         est_d = smooth_cam_dist(int(trk.track_id), bbox)
                         if lane == "center":
                             center_candidates.append((est_d, int(trk.track_id)))
+                            self._last_center_mem.update_from_center(trk.class_name, est_d)
                     center_candidates.sort(key=lambda x: x[0])
                     us_target_tid = center_candidates[0][1] if (center_candidates and eff_us is not None) else None
 
-                    if eff_us is not None and eff_us < 1.8 and not center_candidates:
+                    if eff_us is not None and eff_us < 1.5 and not center_candidates:
+                        recalled = self._last_center_mem.recall()
+                        us_lbl = recalled["label_vi"] if recalled else "vật cản"
+                        us_cls = recalled["class_name"] if recalled else "vật cản"
                         obstacles.append({
                             "track_id": -1,
-                            "class_name": "vật cản",
+                            "class_name": us_cls,
+                            "label_vi": us_lbl,
                             "confidence": 1.0,
                             "bbox": [int(img_w * 0.30), int(img_h * 0.25), int(img_w * 0.70), int(img_h * 0.85)],
                             "lane": "center",
                             "distance_m": round(eff_us, 2),
                             "risk_score": 0.94 if eff_us < emg_thresh else 0.74,
                             "is_emergency": eff_us < emg_thresh,
-                            "source": "ultrasonic_only",
+                            "source": "ultrasonic_recalled" if recalled else "ultrasonic_only",
                         })
 
                     cam_emg_cand = False
@@ -1665,16 +1748,16 @@ class EdgePipelineEngine:
                     if fall_state_now not in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
                         if bool(self.config_store.get("tts_enabled", True)):
                             if cue.priority == "P0":
-                                allow_beep = self._motion_gate.should_beep(True, cue.top_distance_m if cue.top_distance_m is not None else us_for_fp)
+                                d_emg = cue.top_distance_m if cue.top_distance_m is not None else (us_for_fp if us_for_fp is not None else 0.5)
+                                allow_beep = self._motion_gate.should_beep(True, d_emg)
                                 self._audio_mode = "emergency" if allow_beep else "safe"
-                                self._beep_interval_s = (cue.beep_interval_s or 0.25) if allow_beep else 0.0
+                                self._beep_interval_s = _soft_beep_interval(d_emg) if allow_beep else 0.0
                                 lbl_vi = _vi_label(cue.top_class) if cue.top_class else "Vật cản"
                                 l_key = (cue.top_zone or "CENTER").lower()
-                                d_emg = cue.top_distance_m if cue.top_distance_m is not None else (us_for_fp if us_for_fp is not None else 0.5)
                                 if allow_beep:
                                     if self._motion_gate.should_speak(lbl_vi, l_key, d_emg) and cue.text:
                                         self.speak_tts(cue.text, priority="emergency", auto=True)
-                                    elif time.time() - self._last_beep_ts >= (self._beep_interval_s or 0.25):
+                                    elif time.time() - self._last_beep_ts >= _soft_beep_interval(d_emg):
                                         self._last_beep_ts = time.time()
                                         self._play_local_beep()
                             elif cue.priority in ("P1", "P2"):
@@ -1877,6 +1960,7 @@ class EdgePipelineEngine:
                 "last_ts": self._last_tts_ts,
                 "last_priority": self._last_tts_priority,
                 "hardware_played": self._last_tts_hw_played,
+                "beep_hardware_played": bool(self._aplay_bin and os.path.exists(BEEP_WAV_PATH)),
                 "enabled": bool(self.config_store.get("tts_enabled", True)),
             },
         }

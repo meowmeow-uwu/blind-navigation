@@ -22,6 +22,7 @@ const St = {
 	lastLogFetch: 0,
 	lastAlertFetch: 0,
 	browserVoice: false,
+	selectedViVoice: null,
 	lastSpokenTtsId: 0,
 	lastBeepMs: 0,
 	audioCtx: null,
@@ -46,38 +47,63 @@ function ensureAudioCtx() {
 	}
 }
 
-function playEmergencyBeep(freq = 1000, duration = 0.06) {
+function pickAndCacheViVoice() {
+	if (!("speechSynthesis" in window)) return null;
+	if (St.selectedViVoice) return St.selectedViVoice;
+	const voices = window.speechSynthesis.getVoices() || [];
+	const viVoices = voices.filter((v) => (v.lang || "").toLowerCase().startsWith("vi"));
+	if (!viVoices.length) return null;
+	// Prefer Google Tiếng Việt or HoaiMy, lock to ONE voice for the whole session
+	const preferred =
+		viVoices.find((v) => /google/i.test(v.name || "")) ||
+		viVoices.find((v) => /hoaimy|hoài my/i.test(v.name || "")) ||
+		viVoices[0];
+	St.selectedViVoice = preferred;
+	return preferred;
+}
+
+if (typeof window !== "undefined" && "speechSynthesis" in window) {
+	window.speechSynthesis.onvoiceschanged = () => {
+		if (!St.selectedViVoice) pickAndCacheViVoice();
+	};
+}
+
+function playEmergencyBeep(freq = 700, duration = 0.13) {
 	if (!St.browserVoice) return;
 	try {
 		ensureAudioCtx();
 		if (!St.audioCtx) return;
-		const osc = St.audioCtx.createOscillator();
-		const gain = St.audioCtx.createGain();
+		const ctx = St.audioCtx;
+		const now = ctx.currentTime;
+		const osc = ctx.createOscillator();
+		const gain = ctx.createGain();
 		osc.type = "sine";
-		osc.frequency.value = freq;
-		gain.gain.value = 0.04;
+		osc.frequency.setValueAtTime(freq, now);
+		gain.gain.setValueAtTime(0.0001, now);
+		gain.gain.linearRampToValueAtTime(0.04, now + 0.015);
+		gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 		osc.connect(gain);
-		gain.connect(St.audioCtx.destination);
-		osc.start();
-		setTimeout(() => { osc.stop(); osc.disconnect(); }, duration * 1000);
+		gain.connect(ctx.destination);
+		osc.start(now);
+		osc.stop(now + duration + 0.01);
 	} catch (_) {}
 }
 
 function speakBrowser(text, priority = "normal") {
 	if (!text) return;
-	if (priority === "emergency") playEmergencyBeep();
+	if (priority === "emergency") playEmergencyBeep(700, 0.13);
 	if (!St.browserVoice || !("speechSynthesis" in window)) return;
 	try {
-		const voices = window.speechSynthesis.getVoices() || [];
-		const viVoice = voices.find((v) => (v.lang || "").toLowerCase().startsWith("vi"));
+		const viVoice = pickAndCacheViVoice();
 		// Strictly skip speaking if browser has no Vietnamese voice (never fallback to English!)
 		if (!viVoice) return;
 		if (priority === "emergency" || window.speechSynthesis.speaking) {
 			window.speechSynthesis.cancel();
 		}
 		const utt = new SpeechSynthesisUtterance(text);
-		utt.lang = "vi-VN";
-		utt.rate = priority === "emergency" ? 1.12 : 1.02;
+		utt.lang = viVoice.lang || "vi-VN";
+		utt.rate = priority === "emergency" ? 1.08 : 1.00;
+		utt.volume = 1.0;
 		utt.voice = viVoice;
 		window.speechSynthesis.speak(utt);
 	} catch (_) {}
@@ -475,25 +501,27 @@ function updateUI(d) {
 	drawRadar(obs);
 	updateGpsUI(g, d.geofence_breach);
 
-	// Auto voice guidance sync (3-tier edge_device policy: Emergency=BEEP only, Guidance=1-2 words once/track, Safe=silent)
+	// Auto voice guidance sync (Task 2: single audio output — never double-speak if Pi speaker already played!)
 	const tts = d.tts || {};
 	if (tts.mode === "emergency") {
 		el("p_st").textContent = "KHẨN CẤP (BÍP)";
 		el("p_st").className = "tag dng";
-		el("tts_last").textContent = `Chế độ khẩn cấp (<1m): phát tiếng BÍP dồn dập (${fmt(tts.beep_interval_s, 2)}s) — tắt câu nói dài`;
-		try { window.speechSynthesis?.cancel(); } catch (_) {}
-		const nowMs = Date.now();
-		const ivMs = Math.max(150, (tts.beep_interval_s || 0.3) * 1000);
-		if (St.browserVoice && nowMs - St.lastBeepMs >= ivMs) {
-			St.lastBeepMs = nowMs;
-			playEmergencyBeep(1000, 0.06);
+		el("tts_last").textContent = `Chế độ khẩn cấp (<0.8m): bíp trầm 700Hz (${fmt(tts.beep_interval_s, 2)}s/lần) — tự tắt sau 3s nếu đứng yên`;
+		if (!tts.hardware_played && !tts.beep_hardware_played) {
+			try { window.speechSynthesis?.cancel(); } catch (_) {}
+			const nowMs = Date.now();
+			const ivMs = Math.max(600, (tts.beep_interval_s || 0.85) * 1000);
+			if (St.browserVoice && nowMs - St.lastBeepMs >= ivMs) {
+				St.lastBeepMs = nowMs;
+				playEmergencyBeep(700, 0.13);
+			}
 		}
 	} else {
 		if (tts.last_text) {
-			el("tts_last").textContent = `Dẫn hướng gần nhất (Silent Tracking): "${tts.last_text}"`;
+			el("tts_last").textContent = `Dẫn hướng gần nhất (${tts.hardware_played ? "Loa Pi" : "Trình duyệt"}): "${tts.last_text}"`;
 		}
 		if (tts.last_id && tts.last_id !== St.lastSpokenTtsId) {
-			if (St.lastSpokenTtsId !== 0 && tts.last_text) {
+			if (St.lastSpokenTtsId !== 0 && tts.last_text && !tts.hardware_played) {
 				el("p_st").textContent = "Đang đọc";
 				el("p_st").className = "tag inf";
 				speakBrowser(tts.last_text, tts.last_priority || "normal");
@@ -504,7 +532,7 @@ function updateUI(d) {
 			}
 			St.lastSpokenTtsId = tts.last_id;
 		} else {
-			el("p_st").textContent = St.browserVoice ? "Loa web: BẬT" : "Sẵn sàng";
+			el("p_st").textContent = tts.hardware_played ? "Loa Pi: Đang dùng" : (St.browserVoice ? "Loa web: BẬT" : "Sẵn sàng");
 			el("p_st").className = "tag ok";
 		}
 	}
@@ -952,7 +980,9 @@ function init() {
 		if (!txt.trim()) return;
 		try {
 			const res = await apiFetch("/api/tts", { method: "POST", body: JSON.stringify({ text: txt }) });
-			speakBrowser(txt, "normal");
+			if (!res.hardware_played) {
+				speakBrowser(txt, "normal");
+			}
 			toast(res.hardware_played ? `Đã phát loa Pi: "${txt}"` : `Đã phát lên trình duyệt: "${txt}"`, "ok");
 		} catch (err) { toast(err.message, "err"); }
 	};
