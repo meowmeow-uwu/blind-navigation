@@ -1599,8 +1599,11 @@ class EdgePipelineEngine:
             return
 
         now = time.time()
-        if any_emg:
-            d = us_dist if (us_dist is not None and us_dist > 0) else 0.7
+        sonar_emergency_distance = (
+            float(us_dist) if us_dist is not None and 0 < float(us_dist) < emg_thresh else None
+        )
+        if any_emg and sonar_emergency_distance is not None:
+            d = sonar_emergency_distance
             interval = _soft_beep_interval(d)
             self._audio_mode = "emergency"
             self._beep_interval_s = interval
@@ -2201,18 +2204,24 @@ class EdgePipelineEngine:
                     if fall_state_now not in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
                         if bool(self.config_store.get("tts_enabled", True)):
                             if cue.priority == "P0":
-                                d_emg = cue.top_distance_m if cue.top_distance_m is not None else (us_for_fp if us_for_fp is not None else 0.5)
-                                allow_beep = self._motion_gate.should_beep(True, d_emg)
-                                self._audio_mode = "emergency" if allow_beep else "safe"
-                                self._beep_interval_s = _soft_beep_interval(d_emg) if allow_beep else 0.0
-                                lbl_vi = _vi_label(cue.top_class) if cue.top_class else "Vật cản"
-                                l_key = (cue.top_zone or "CENTER").lower()
-                                if allow_beep:
-                                    if self._motion_gate.should_speak(lbl_vi, l_key, d_emg) and cue.text:
-                                        self.speak_tts(cue.text, priority="emergency", auto=True)
-                                    elif time.time() - self._last_beep_ts >= _soft_beep_interval(d_emg):
+                                sonar_emergency = us_for_fp is not None and 0 < us_for_fp < emg_thresh
+                                if sonar_emergency:
+                                    d_emg = float(us_for_fp)
+                                    allow_beep = self._motion_gate.should_beep(True, d_emg)
+                                    self._audio_mode = "emergency" if allow_beep else "safe"
+                                    self._beep_interval_s = _soft_beep_interval(d_emg) if allow_beep else 0.0
+                                    if allow_beep and time.time() - self._last_beep_ts >= self._beep_interval_s:
                                         self._last_beep_ts = time.time()
                                         self._play_local_beep()
+                                else:
+                                    self._motion_gate.should_beep(False, None)
+                                    self._audio_mode = "guidance"
+                                    self._beep_interval_s = 0.0
+                                    d_emg = cue.top_distance_m if cue.top_distance_m is not None else 2.0
+                                lbl_vi = _vi_label(cue.top_class) if cue.top_class else "Vật cản"
+                                l_key = (cue.top_zone or "CENTER").lower()
+                                if self._motion_gate.should_speak(lbl_vi, l_key, d_emg) and cue.text:
+                                    self.speak_tts(cue.text, priority="emergency", auto=True)
                             elif cue.priority in ("P1", "P2"):
                                 self._motion_gate.should_beep(False, None)
                                 self._audio_mode = "guidance"
