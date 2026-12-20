@@ -97,9 +97,22 @@ class_danger_weights:
 
 audio:
   language: "vi"
-  rate: 200
+  rate: 155
+  speaker_volume: 85
+  tts_engine: "auto"
+  tts_voice: "vi-VN-HoaiMyNeural"
+  tts_gender: "female"
+  espeak_voice: "vi+f3"
+  espeak_pitch: 55
+  tts_target_rms: 0.22
+  piper_model: ""
   emergency_cooldown_s: 0.6          # Giãn cách giữa 2 lần cảnh báo khẩn cấp
   tts_cooldown_s: 2.0                # Giãn cách giữa 2 câu đọc thông tin
+
+button:
+  recognition_pin: 12
+  debounce_s: 0.25
+  initial_enabled: false
 
 dashboard:
   url: "https://pbl6-web-app.onrender.com"

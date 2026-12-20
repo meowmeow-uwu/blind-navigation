@@ -29,6 +29,7 @@ except ImportError:
     HAS_CV2 = False
 
 from modules.sensors.ultrasonic_hcsr04 import HCSR04Sensor
+from modules.sensors.mode_button import ModeToggleButton
 from modules.tracking.byte_tracker import LightweightTracker
 from core.fusion_engine import SensorFusionEngine
 from modules.audio.audio_manager import AudioManager
@@ -132,7 +133,7 @@ def open_physical_camera(source_arg: str):
     return None, None
 
 
-def draw_hud(frame: np.ndarray, fused_results: list, us_dist: float, is_emergency: bool, fps: float) -> np.ndarray:
+def draw_hud(frame: np.ndarray, fused_results: list, us_dist: float, is_emergency: bool, fps: float, recognition_enabled: bool = False) -> np.ndarray:
     """Vẽ giao diện giám sát HUD trực quan (3 làn đường, góc nón siêu âm 30 độ, BBox, trạng thái)."""
     if not HAS_CV2 or frame is None:
         return frame
@@ -178,7 +179,7 @@ def draw_hud(frame: np.ndarray, fused_results: list, us_dist: float, is_emergenc
     hdr_color = (0, 0, 160) if is_emergency else (30, 30, 30)
     cv2.rectangle(vis, (0, 0), (w, 30), hdr_color, -1)
     us_str = f"{us_dist:.2f}m" if us_dist is not None else "--"
-    status_msg = f"PBL6 NAV | FPS: {fps:.1f} | SIEU AM: {us_str}"
+    status_msg = f"PBL6 NAV | FPS: {fps:.1f} | SIEU AM: {us_str} | NHAN DIEN: {'BAT' if recognition_enabled else 'TAT'}"
     if is_emergency:
         status_msg += " | [!] KHAN CAP: DUNG LAI (BEEP)"
     cv2.putText(vis, status_msg, (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (255, 255, 255), 1)
@@ -234,6 +235,26 @@ def main():
 
     # 2. Khởi tạo Audio Manager (Chống đè tiếng & Phân tầng phản hồi - Yêu cầu 5)
     audio = AudioManager(port=args.port, guidance_cooldown_s=2.5, enable_local_audio=not args.mute_local)
+    audio.apply_audio_config(config.get("audio", {}))
+    btn_cfg = config.get("button", {}) if isinstance(config.get("button"), dict) else {}
+    def _on_toggle_recognition(enabled: bool):
+        audio.set_recognition_enabled(enabled)
+        if enabled:
+            audio.announced_track_ids.clear()
+            audio.speak_priority("Đã bật nhận diện")
+            print("[BUTTON GPIO 12] Nhận diện giọng nói: BẬT")
+        else:
+            audio.speak_priority("Đã tắt nhận diện")
+            print("[BUTTON GPIO 12] Nhận diện giọng nói: TẮT (chỉ giữ bíp báo động gần)")
+    mode_btn = ModeToggleButton(
+        pin=btn_cfg.get("recognition_pin", 12),
+        debounce_s=btn_cfg.get("debounce_s", 0.25),
+        initial_enabled=btn_cfg.get("initial_enabled", False),
+        on_toggle=_on_toggle_recognition,
+    )
+    audio.set_recognition_enabled(mode_btn.enabled)
+    mode_btn.start()
+    print(f"[TTS] Engine: {audio._active_engine} | Voice: {audio.tts_voice if audio._active_engine=='edge' else audio._resolved_espeak_voice} | Gender: {audio.tts_gender} | Volume: {audio.speaker_volume}%")
     dash_cfg = config.get("dashboard", {}) if isinstance(config.get("dashboard"), dict) else {}
     dash_url = args.dashboard_url or dash_cfg.get("url", "https://pbl6-web-app.onrender.com")
     dev_id = args.device_id or dash_cfg.get("device_id", config.get("system", {}).get("device_name", "BlindNav-Pi4-01"))
@@ -377,9 +398,7 @@ def main():
                 audio.trigger_emergency(raw_d if raw_d is not None else 0.8)
             else:
                 audio.clear_emergency()
-                # Nếu có vật cản và nằm trong khoảng dẫn hướng (1.0m - 3.0m)
-                if fused_results:
-                    # Duyệt theo mức độ nguy cơ giảm dần, tìm vật cản ưu tiên cao nhất cần xướng âm (Yêu cầu 3, 4 & 5)
+                if mode_btn.enabled and fused_results:
                     for obs in fused_results:
                         if 1.0 <= obs.distance_m <= 3.0 and obs.track_id != -1:
                             trk = next((t for t in tracker.tracks if t.track_id == obs.track_id), None)
@@ -387,7 +406,7 @@ def main():
                                 spoken = audio.announce_guidance(obs.track_id, obs.class_name, obs.lane, obs.distance_m, force=trk.announced)
                                 if spoken:
                                     trk.mark_announced(obs.distance_m)
-                                break  # Chỉ phát âm thanh cho 1 vật cản ưu tiên nhất
+                                break
 
             # Tính FPS và vẽ HUD hoặc màn hình báo lỗi camera
             t_elapsed = time.perf_counter() - t_start
@@ -399,7 +418,8 @@ def main():
                     fused_results=fused_results,
                     us_dist=raw_d,
                     is_emergency=is_any_emergency,
-                    fps=fps
+                    fps=fps,
+                    recognition_enabled=mode_btn.enabled
                 )
             else:
                 vis_frame = make_error_frame(
@@ -456,6 +476,7 @@ def main():
                 "system": {
                     "cpu_temp_c": read_cpu_temp(),
                     "fps": round(fps, 1) if camera_connected else 0.0,
+                    "recognition_enabled": bool(mode_btn.enabled),
                 },
                 "obstacles": obs_payload,
             })
@@ -466,6 +487,8 @@ def main():
                 key = cv2.waitKey(1) & 0xFF
                 if key in [ord('q'), 27]:
                     break
+                elif key == ord('r'):
+                    mode_btn.toggle(force=True)
                 elif is_demo and key == ord('1'):
                     sensor.set_simulated_distance(3.0, manual=True)
                 elif is_demo and key == ord('2'):
@@ -481,6 +504,7 @@ def main():
         pass
     finally:
         print("\n[INFO] Đang đóng hệ thống an toàn...")
+        mode_btn.stop()
         if face_rec:
             face_rec.stop()
         if push_client:

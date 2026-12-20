@@ -18,16 +18,20 @@ Hiện thực hoá toàn diện:
 
 import os
 import sys
+import io
 import time
 import math
 import queue
 import wave
 import struct
 import shutil
+import hashlib
+import tempfile
 import platform
 import threading
 import subprocess
 import json
+import numpy as np
 from typing import Optional, Dict, Set
 from urllib.parse import urlparse, parse_qs
 from http.server import HTTPServer, SimpleHTTPRequestHandler
@@ -67,8 +71,26 @@ LABEL_SHORT_VI = {
     "stairs": "Cầu thang",
     "door": "Cửa",
     "pole": "Cột",
+    "electrical pole": "Cột điện",
+    "traffic sign": "Biển báo",
+    "traffic cone": "Nón giao thông",
+    "teraffic barrel": "Rào chắn",
+    "guard rail": "Lan can",
+    "dustbin": "Thùng rác",
+    "manhole": "Nắp cống",
+    "tree": "Cây",
+    "bench": "Ghế đá",
+    "fire hydrant": "Trụ cứu hỏa",
+    "dog": "Chó",
+    "bus": "Xe buýt",
+    "truck": "Xe tải",
+    "building": "Tòa nhà",
+    "plant pot": "Chậu cây",
+    "electrical box": "Tủ điện",
+    "bicycle rack": "Giá xe đạp",
     "bottle": "Chai nước",
     "backpack": "Ba lô",
+    "bike": "Xe đạp",
     "bicycle": "Xe đạp",
     "motorcycle": "Xe máy",
     "car": "Ô tô",
@@ -79,6 +101,50 @@ LABEL_SHORT_VI = {
     "potted plant": "Chậu cây",
     "vật cản": "Vật cản"
 }
+
+TTS_CACHE_DIR = os.path.join(tempfile.gettempdir(), "pbl6_tts_cache")
+
+
+def normalize_pcm16(raw_pcm: bytes, target_rms: float = 0.22, volume_pct: int = 85) -> bytes:
+    """Chuẩn hóa độ lớn RMS đồng đều cho mọi câu giọng nói để âm lượng luôn thống nhất."""
+    if not raw_pcm or len(raw_pcm) < 2:
+        return raw_pcm
+    arr = np.frombuffer(raw_pcm, dtype=np.int16).astype(np.float32) / 32768.0
+    if arr.size == 0:
+        return raw_pcm
+    active = arr[np.abs(arr) > 0.015]
+    rms = float(np.sqrt(np.mean((active if active.size > 0 else arr) ** 2)))
+    if rms > 1e-4:
+        gain = min(6.0, float(target_rms) / rms)
+        arr = arr * gain
+    vol_scale = max(0.0, min(1.0, float(volume_pct) / 100.0))
+    arr = arr * vol_scale
+    peak = float(np.max(np.abs(arr)))
+    if peak > 0.92:
+        arr = arr * (0.92 / peak)
+    return (np.clip(arr, -1.0, 1.0) * 32767.0).astype(np.int16).tobytes()
+
+
+def normalize_wav_bytes(wav_bytes: bytes, target_rms: float = 0.22, volume_pct: int = 85) -> bytes:
+    """Chuẩn hóa biên độ RMS cho dữ liệu WAV PCM16."""
+    try:
+        with wave.open(io.BytesIO(wav_bytes), "rb") as rf:
+            ch = rf.getnchannels()
+            sw = rf.getsampwidth()
+            fr = rf.getframerate()
+            frames = rf.readframes(rf.getnframes())
+        if sw != 2 or not frames:
+            return wav_bytes
+        norm = normalize_pcm16(frames, target_rms=target_rms, volume_pct=volume_pct)
+        bio = io.BytesIO()
+        with wave.open(bio, "wb") as wf:
+            wf.setnchannels(ch)
+            wf.setsampwidth(sw)
+            wf.setframerate(fr)
+            wf.writeframes(norm)
+        return bio.getvalue()
+    except Exception:
+        return wav_bytes
 
 LANE_SHORT_VI = {
     "center": "trước mặt",
@@ -175,13 +241,15 @@ HTML_PAGE = """<!DOCTYPE html>
                 window.speechSynthesis.cancel();
                 const u = new SpeechSynthesisUtterance(text);
                 const voices = window.speechSynthesis.getVoices();
-                const viVoice = voices.find(v => (v.lang && (v.lang.startsWith('vi') || v.lang.includes('VIE'))));
-                if (viVoice) {
-                    u.voice = viVoice;
+                const viVoices = voices.filter(v => (v.lang && (v.lang.toLowerCase().startsWith('vi') || v.lang.toUpperCase().includes('VIE'))));
+                const viFemale = viVoices.find(v => /hoaimy|linh|female|nu|nữ/i.test(v.name || '')) || viVoices[0];
+                if (viFemale) {
+                    u.voice = viFemale;
                 }
                 u.lang = 'vi-VN';
-                u.rate = 1.05;
-                u.volume = 1.0; // Đặt âm lượng tối đa (100%) trên trình duyệt
+                u.rate = 0.98;
+                u.pitch = 1.0;
+                u.volume = 0.85;
                 // Giữ reference toàn cục tránh Garbage Collector giải phóng sớm trên Chrome
                 activeUtterance = u;
                 u.onend = () => { activeUtterance = null; };
@@ -358,24 +426,32 @@ class AudioManager:
     Quản lý phản hồi thích ứng đa giác quan & chống chồng chéo âm thanh (Zero Audio Overlap).
     """
 
-    def __init__(self, port: int = 8080, guidance_cooldown_s: float = 2.5, enable_local_audio: bool = True, volume: int = 200):
+    def __init__(self, port: int = 8080, guidance_cooldown_s: float = 2.5, enable_local_audio: bool = True, volume: int = 140):
         self.port = port
         self.guidance_cooldown_s = guidance_cooldown_s
         self.enable_local_audio = enable_local_audio
-        # Biên độ âm lượng giọng đọc (espeak-ng: 0 đến 200, mặc định 200 = cực đại)
         self.volume = max(0, min(200, volume))
 
-        # Tự động kích hoạt âm lượng ALSA hệ thống lên 100% nếu chạy trên Linux / Pi 4
-        self._boost_system_volume()
-
-        # Quản lý vòng đời âm thanh và trạng thái khẩn cấp
         self.is_emergency = False
         self.emergency_distance = 0.0
         self.last_beep_time = 0.0
+        self.recognition_enabled = False
         self.speech_language = "vi"
-        self.speech_rate = 185
-        self.speaker_volume = 100
+        self.speech_rate = 155
+        self.speaker_volume = 85
         self.beep_enabled = True
+        self.tts_engine = "auto"
+        self.tts_voice = "vi-VN-HoaiMyNeural"
+        self.tts_gender = "female"
+        self.espeak_voice = "vi+f3"
+        self.espeak_pitch = 55
+        self.tts_target_rms = 0.22
+        self.piper_model = ""
+        self._active_engine = "none"
+        self._resolved_espeak_voice = "vi"
+        os.makedirs(TTS_CACHE_DIR, exist_ok=True)
+        self._resolve_tts_engine()
+        self._boost_system_volume()
 
         # Quản lý giọng nói dẫn hướng (Yêu cầu 3 & 5: Đọc 1 lần theo Track ID)
         self.announced_track_ids: Set[int] = set()
@@ -505,15 +581,189 @@ class AudioManager:
         """Xoá trạng thái khẩn cấp khi cự ly đã an toàn."""
         self.is_emergency = False
 
+    def set_recognition_enabled(self, enabled: bool):
+        """Bật/tắt giọng nói nhận diện vật cản (không tắt tiếng bíp khẩn cấp hay thoại người thân)."""
+        self.recognition_enabled = bool(enabled)
+        if not self.recognition_enabled:
+            if not self._current_is_priority:
+                self._preempt_speech()
+            kept = []
+            while True:
+                try:
+                    it = self._speech_queue.get_nowait()
+                except queue.Empty:
+                    break
+                if isinstance(it, tuple) and it[1]:
+                    kept.append(it)
+            for it in kept:
+                try:
+                    self._speech_queue.put_nowait(it)
+                except queue.Full:
+                    break
+
+    def _resolve_tts_engine(self):
+        """Khóa cố định 1 engine và 1 giọng nói nữ tiếng Việt xuyên suốt phiên chạy."""
+        req = (self.tts_engine or "auto").strip().lower()
+        if IS_MAC and req in ("auto", "say"):
+            self._active_engine = "say"
+            return
+        if req in ("auto", "piper"):
+            p_bin = shutil.which("piper")
+            m_path = self.piper_model
+            if not m_path:
+                v_dir = os.path.join(os.path.dirname(os.path.abspath(__file__)), "voices")
+                if os.path.isdir(v_dir):
+                    for fn in sorted(os.listdir(v_dir)):
+                        if fn.endswith(".onnx"):
+                            m_path = os.path.join(v_dir, fn)
+                            break
+            if p_bin and m_path and os.path.isfile(m_path):
+                self.piper_model = m_path
+                self._active_engine = "piper"
+                return
+        if req in ("auto", "edge"):
+            has_edge = False
+            try:
+                import edge_tts  # noqa: F401
+                has_edge = True
+            except Exception:
+                has_edge = bool(shutil.which("edge-tts"))
+            if has_edge and shutil.which("ffmpeg"):
+                self._active_engine = "edge"
+                return
+        es_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+        if es_bin:
+            cand = self.espeak_voice or ("vi+f3" if self.tts_gender == "female" else "vi+m3")
+            self._resolved_espeak_voice = self._pick_espeak_voice(es_bin, cand)
+            self._active_engine = "espeak"
+            return
+        self._active_engine = "none"
+
+    def _pick_espeak_voice(self, es_bin: str, candidate: str) -> str:
+        try:
+            r = subprocess.run([es_bin, "-v", candidate, "-q", "--stdout", "a"],
+                               stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=2.0)
+            if r.returncode == 0 and r.stdout:
+                return candidate
+        except Exception:
+            pass
+        return self.speech_language or "vi"
+
+    def _cache_wav_path(self, text: str) -> str:
+        key = f"{self._active_engine}|{self.tts_voice}|{self.espeak_voice}|{self.speech_rate}|{text}"
+        h = hashlib.sha1(key.encode("utf-8")).hexdigest()[:20]
+        return os.path.join(TTS_CACHE_DIR, f"{h}.wav")
+
+    def _synthesize_wav(self, text: str) -> Optional[bytes]:
+        """Sinh WAV PCM16 thống nhất 1 giọng tiếng Việt và chuẩn hóa âm lượng RMS."""
+        raw_path = self._cache_wav_path(text)
+        raw_wav = None
+        if os.path.isfile(raw_path) and os.path.getsize(raw_path) > 44:
+            try:
+                with open(raw_path, "rb") as f:
+                    raw_wav = f.read()
+            except Exception:
+                raw_wav = None
+        if raw_wav is None:
+            if self._active_engine == "piper":
+                try:
+                    p = subprocess.run(
+                        ["piper", "--model", self.piper_model, "--output_file", raw_path],
+                        input=text.encode("utf-8"),
+                        stdout=subprocess.DEVNULL,
+                        stderr=subprocess.DEVNULL,
+                        timeout=6.0,
+                    )
+                    if p.returncode == 0 and os.path.isfile(raw_path):
+                        with open(raw_path, "rb") as f:
+                            raw_wav = f.read()
+                except Exception:
+                    raw_wav = None
+            elif self._active_engine == "edge":
+                mp3_path = raw_path + ".mp3"
+                try:
+                    if shutil.which("edge-tts"):
+                        r = subprocess.run(
+                            ["edge-tts", "--voice", self.tts_voice, "--text", text, "--write-media", mp3_path],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0
+                        )
+                        ok_mp3 = (r.returncode == 0 and os.path.isfile(mp3_path))
+                    else:
+                        import asyncio
+                        import edge_tts
+                        asyncio.run(edge_tts.Communicate(text, self.tts_voice).save(mp3_path))
+                        ok_mp3 = os.path.isfile(mp3_path)
+                    if ok_mp3 and shutil.which("ffmpeg"):
+                        rc = subprocess.run(
+                            ["ffmpeg", "-y", "-i", mp3_path, "-ar", "22050", "-ac", "1", "-c:a", "pcm_s16le", raw_path],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0
+                        )
+                        if rc.returncode == 0 and os.path.isfile(raw_path):
+                            with open(raw_path, "rb") as f:
+                                raw_wav = f.read()
+                except Exception:
+                    raw_wav = None
+                finally:
+                    if os.path.exists(mp3_path):
+                        try:
+                            os.remove(mp3_path)
+                        except Exception:
+                            pass
+            elif self._active_engine == "say":
+                try:
+                    r = subprocess.run(
+                        ["say", "-v", "Linh", "-r", "175", "-o", raw_path, "--data-format=LEI16@22050", text],
+                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5.0
+                    )
+                    if r.returncode == 0 and os.path.isfile(raw_path):
+                        with open(raw_path, "rb") as f:
+                            raw_wav = f.read()
+                except Exception:
+                    raw_wav = None
+            elif self._active_engine == "espeak":
+                es_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+                if es_bin:
+                    try:
+                        r = subprocess.run(
+                            [es_bin, "-v", self._resolved_espeak_voice, "-a", str(self.volume),
+                             "-s", str(self.speech_rate), "-p", str(self.espeak_pitch), "--stdout", text],
+                            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=4.0
+                        )
+                        if r.returncode == 0 and r.stdout[:4] == b"RIFF":
+                            raw_wav = r.stdout
+                            with open(raw_path, "wb") as f:
+                                f.write(raw_wav)
+                    except Exception:
+                        raw_wav = None
+        if not raw_wav:
+            return None
+        return normalize_wav_bytes(raw_wav, target_rms=self.tts_target_rms, volume_pct=self.speaker_volume)
+
+    def _play_wav_bytes(self, wav_bytes: bytes):
+        if not wav_bytes:
+            return None
+        tmp_wav = os.path.join(TTS_CACHE_DIR, f"_play_{threading.get_ident()}.wav")
+        with open(tmp_wav, "wb") as f:
+            f.write(wav_bytes)
+        if IS_MAC:
+            return subprocess.Popen(["afplay", "-q", "1", tmp_wav], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if shutil.which("aplay"):
+            return subprocess.Popen(["aplay", "-q", tmp_wav], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        if shutil.which("pw-play"):
+            return subprocess.Popen(["pw-play", tmp_wav], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        return None
+
     def announce_guidance(self, track_id: int, class_name: str, lane: str, distance_m: float, force: bool = False) -> bool:
         """
-        KÊNH DẪN HƯỚNG (1.5m - 3.0m) (Yêu cầu 3 & 5):
+        KÊNH DẪN HƯỚNG (1.0m - 3.0m) (Yêu cầu 3 & 5):
+        - Chỉ nói khi chế độ nhận diện (GPIO 12) đang BẬT.
         - Dùng 1-2 từ khoá ngắn gọn: [Vật] [Hướng] (ví dụ: "Bàn trước mặt", "Cột bên trái").
         - CHỈ NÓI ĐÚNG 1 LẦN cho mỗi Track ID, sau đó bám vết ngầm.
         - Cho phép phát lại nếu nguy cơ tăng cao đáng kể (force=True).
         - Giữ khoảng lặng tối thiểu giữa các lần nói (cooldown >= 2.5s).
         """
-        # Nếu đang ở cự ly khẩn cấp thì không nói giọng nói dài
+        if not self.recognition_enabled:
+            return False
         if self.is_emergency or distance_m < 1.0:
             return False
 
@@ -531,8 +781,8 @@ class AudioManager:
             if self._current_proc and self._current_proc.poll() is None:
                 return False
 
-        # Định dạng câu nói 1-2 từ khoá cực kỳ súc tích
-        obj_name = LABEL_SHORT_VI.get(class_name, class_name)
+        # Định dạng câu nói 1-2 từ khoá cực kỳ súc tích (chuẩn hóa chữ thường để khớp ROD-25)
+        obj_name = LABEL_SHORT_VI.get(str(class_name).strip().lower(), str(class_name))
         lane_name = LANE_SHORT_VI.get(lane, "trước mặt")
         speech_text = f"{obj_name} {lane_name}"
 
@@ -660,27 +910,10 @@ class AudioManager:
         threading.Thread(target=_worker, daemon=True).start()
 
     def _boost_system_volume(self):
-        """Tự động kích hoạt âm lượng ALSA lên 100% trên Raspberry Pi / Linux."""
-        if not (platform.system() == "Linux") or not shutil.which("amixer"):
+        """Đồng bộ âm lượng ALSA/PipeWire về đúng 1 mức thống nhất speaker_volume."""
+        if not self.enable_local_audio or not (platform.system() == "Linux"):
             return
-
-        def _worker():
-            controls = ["Master", "Headphone", "PCM", "Speaker"]
-            for ctrl in controls:
-                try:
-                    subprocess.run(["amixer", "sset", ctrl, "100%", "unmute"],
-                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-                except Exception:
-                    pass
-            # Quét card rời (ví dụ USB Audio tại card 1, 2)
-            for card_idx in [1, 2]:
-                for ctrl in controls:
-                    try:
-                        subprocess.run(["amixer", "-c", str(card_idx), "sset", ctrl, "100%", "unmute"],
-                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
-                    except Exception:
-                        pass
-        threading.Thread(target=_worker, daemon=True, name="AlsaBoostWorker").start()
+        self.set_system_volume(self.speaker_volume)
 
     def set_system_volume(self, volume_pct: int):
         """Áp dụng mức âm lượng loa thật trên Raspberry Pi qua PipeWire (wpctl) hoặc ALSA (amixer)."""
@@ -705,20 +938,47 @@ class AudioManager:
         """Cập nhật thông số âm thanh từ Web Dashboard hoặc config.yaml."""
         if not isinstance(audio_cfg, dict):
             return
+        re_resolve = False
         if "language" in audio_cfg:
             self.speech_language = str(audio_cfg["language"] or "vi")
         if "rate" in audio_cfg:
             try:
-                self.speech_rate = max(100, min(260, int(audio_cfg["rate"])))
+                self.speech_rate = max(100, min(220, int(audio_cfg["rate"])))
             except Exception:
                 pass
         if "beep_enabled" in audio_cfg:
             self.beep_enabled = bool(audio_cfg["beep_enabled"])
+        if "tts_engine" in audio_cfg:
+            self.tts_engine = str(audio_cfg["tts_engine"] or "auto")
+            re_resolve = True
+        if "tts_voice" in audio_cfg:
+            self.tts_voice = str(audio_cfg["tts_voice"] or "vi-VN-HoaiMyNeural")
+        if "tts_gender" in audio_cfg:
+            self.tts_gender = str(audio_cfg["tts_gender"] or "female").lower()
+            re_resolve = True
+        if "espeak_voice" in audio_cfg:
+            self.espeak_voice = str(audio_cfg["espeak_voice"] or "vi+f3")
+            re_resolve = True
+        if "espeak_pitch" in audio_cfg:
+            try:
+                self.espeak_pitch = max(20, min(90, int(audio_cfg["espeak_pitch"])))
+            except Exception:
+                pass
+        if "tts_target_rms" in audio_cfg:
+            try:
+                self.tts_target_rms = max(0.05, min(0.45, float(audio_cfg["tts_target_rms"])))
+            except Exception:
+                pass
+        if "piper_model" in audio_cfg:
+            self.piper_model = str(audio_cfg["piper_model"] or "")
+            re_resolve = True
         if "speaker_volume" in audio_cfg:
             try:
                 self.set_system_volume(int(audio_cfg["speaker_volume"]))
             except Exception:
                 pass
+        if re_resolve:
+            self._resolve_tts_engine()
 
     def _preempt_speech(self):
         """Ngắt ngay tiến trình nói khi có sự kiện khẩn cấp."""
@@ -745,36 +1005,34 @@ class AudioManager:
                 text, is_priority = item, False
 
             if not self.enable_local_audio or self._ptt_active:
+                if is_priority:
+                    self._priority_until = 0.0
+                continue
+            if not is_priority and not self.recognition_enabled:
                 continue
             if self.is_emergency and not is_priority:
-                continue  # Bỏ qua dẫn hướng tự động khi đang khẩn cấp
+                continue
+
+            wav_bytes = self._synthesize_wav(text)
+            if not wav_bytes:
+                if is_priority:
+                    self._priority_until = 0.0
+                continue
+            if not is_priority and (not self.recognition_enabled or self.is_emergency or self._ptt_active):
+                continue
 
             proc = None
             with self._proc_lock:
                 self._current_is_priority = is_priority
                 try:
-                    if IS_MAC:
-                        self._current_proc = subprocess.Popen(
-                            ["say", "-v", "Linh", text],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                        )
-                    elif shutil.which("espeak-ng"):
-                        self._current_proc = subprocess.Popen(
-                            ["espeak-ng", "-v", self.speech_language, "-a", str(self.volume), "-s", str(self.speech_rate), text],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                        )
-                    elif shutil.which("espeak"):
-                        self._current_proc = subprocess.Popen(
-                            ["espeak", "-v", self.speech_language, "-a", str(self.volume), "-s", str(self.speech_rate), text],
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-                        )
+                    self._current_proc = self._play_wav_bytes(wav_bytes)
                 except Exception:
                     self._current_proc = None
                 proc = self._current_proc
 
             if proc:
                 try:
-                    proc.wait(timeout=4.0)
+                    proc.wait(timeout=6.0)
                 except Exception:
                     self._preempt_speech()
             with self._proc_lock:
