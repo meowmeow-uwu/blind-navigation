@@ -243,16 +243,41 @@ def main():
     audio.apply_audio_config(audio_cfg)
     audio.set_beep_max_distance(emg_thresh)
     audio.set_recognition_enabled(False)
-    scan_event = threading.Event()
+    scan_request_lock = threading.Lock()
+    scan_snapshot_lock = threading.Lock()
+    scan_snapshot = {"phrases": ["camera chưa sẵn sàng"]}
     btn_cfg = config.get("button", {}) if isinstance(config.get("button"), dict) else {}
+
+    def _build_scan_phrases(fused_results, raw_distance):
+        near_obs = sorted(
+            [o for o in fused_results if o.distance_m <= max_scan_dist],
+            key=lambda o: o.distance_m,
+        )
+        phrases = [
+            format_obstacle_distance_phrase(
+                o.class_name,
+                o.lane,
+                o.distance_m,
+                is_unlabeled=(o.track_id == -1),
+            )
+            for o in near_obs[:6]
+        ]
+        if not phrases and raw_distance is not None and raw_distance < 2.0:
+            phrases = [format_obstacle_distance_phrase("vật cản", "center", raw_distance, True)]
+        return phrases or ["không thấy vật cản"]
+
     def _on_press_scan():
-        audio.begin_scan("Bắt đầu nhận diện")
-        scan_event.set()
-        print("[BUTTON GPIO 12] Bắt đầu nhận diện theo yêu cầu bấm nút")
+        with scan_request_lock:
+            scan_id = audio.begin_scan("Bắt đầu nhận diện")
+            with scan_snapshot_lock:
+                phrases = list(scan_snapshot["phrases"])
+        for phrase in phrases:
+            audio.enqueue_scan_phrase(phrase, scan_id=scan_id)
+        print(f"[BUTTON GPIO 12] Bắt đầu lượt nhận diện #{scan_id}")
     audio.warmup_phrases(["Bắt đầu nhận diện", "không thấy vật cản"])
     mode_btn = ModeToggleButton(
         pin=btn_cfg.get("recognition_pin", 12),
-        debounce_s=btn_cfg.get("debounce_s", 0.25),
+        debounce_s=btn_cfg.get("debounce_s", 0.08),
         initial_enabled=False,
         on_press=_on_press_scan,
     )
@@ -402,27 +427,13 @@ def main():
                 audio.trigger_emergency(raw_d)
             else:
                 audio.clear_emergency()
-            if scan_event.is_set():
-                scan_event.clear()
-                near_obs = sorted(
-                    [o for o in fused_results if o.distance_m <= max_scan_dist],
-                    key=lambda o: o.distance_m,
-                )
-                phrases = [
-                    format_obstacle_distance_phrase(
-                        o.class_name,
-                        o.lane,
-                        o.distance_m,
-                        is_unlabeled=(o.track_id == -1),
-                    )
-                    for o in near_obs[:6]
-                ]
-                if not phrases and raw_d is not None and raw_d < 2.0:
-                    phrases = [format_obstacle_distance_phrase("vật cản", "center", raw_d, True)]
-                if not phrases:
-                    phrases = ["không thấy vật cản"]
-                for ph in phrases:
-                    audio.enqueue_scan_phrase(ph)
+            phrases = (
+                _build_scan_phrases(fused_results, raw_d)
+                if camera_connected and frame is not None
+                else ["camera chưa sẵn sàng"]
+            )
+            with scan_snapshot_lock:
+                scan_snapshot["phrases"] = phrases
 
             # Tính FPS và vẽ HUD hoặc màn hình báo lỗi camera
             t_elapsed = time.perf_counter() - t_start

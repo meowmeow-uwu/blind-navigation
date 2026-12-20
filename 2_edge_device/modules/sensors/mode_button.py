@@ -13,7 +13,7 @@ except Exception:
 	GpioZeroBtn=None
 	HAS_GPIOZERO=False
 class ModeToggleButton:
-	def __init__(self,pin:int=12,debounce_s:float=0.25,initial_enabled:bool=False,on_toggle:Optional[Callable[[bool],None]]=None,on_press:Optional[Callable[[],None]]=None):
+	def __init__(self,pin:int=12,debounce_s:float=0.08,initial_enabled:bool=False,on_toggle:Optional[Callable[[bool],None]]=None,on_press:Optional[Callable[[],None]]=None):
 		self.pin=int(pin)
 		self.debounce_s=max(0.05,float(debounce_s))
 		self._on_toggle=on_toggle

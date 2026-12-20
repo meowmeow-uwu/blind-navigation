@@ -113,7 +113,7 @@ audio:
 
 button:
   recognition_pin: 12
-  debounce_s: 0.25
+  debounce_s: 0.08
   initial_enabled: false
 
 dashboard:

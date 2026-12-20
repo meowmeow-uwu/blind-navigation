@@ -659,6 +659,10 @@ class AudioManager:
         self._key_locks: Dict[str, threading.Lock] = {}
         self._synth_sem = threading.Semaphore(1)
         self._scan_epoch = 0
+        self._scan_lock = threading.Lock()
+        self._scan_start_pending_epoch: Optional[int] = None
+        self._scan_start_done = threading.Event()
+        self._scan_start_done.set()
         _create_local_beep_wav()
         os.makedirs(TTS_CACHE_DIR, exist_ok=True)
         self._resolve_tts_engine()
@@ -1083,7 +1087,7 @@ class AudioManager:
 
         # Đưa vào hàng đợi phát âm thanh tuần tự
         try:
-            self._speech_queue.put_nowait((speech_text, False, False))
+            self._speech_queue.put_nowait((speech_text, False, False, self._current_scan_epoch()))
             return True
         except queue.Full:
             return False
@@ -1109,7 +1113,7 @@ class AudioManager:
             if not self._synth_sem.acquire(timeout=20.0):
                 return
             try:
-                if epoch is not None and epoch != self._scan_epoch:
+                if epoch is not None and not self._is_current_scan(epoch):
                     return
                 self._synthesize_wav(text)
             except Exception:
@@ -1118,22 +1122,50 @@ class AudioManager:
                 self._synth_sem.release()
         threading.Thread(target=_bg, daemon=True).start()
 
-    def begin_scan(self, start_phrase: str = "Bắt đầu nhận diện") -> bool:
-        self._scan_epoch += 1
-        return self.speak_priority(start_phrase, log_tag="NÚT BẤM")
+    def _current_scan_epoch(self) -> int:
+        with self._scan_lock:
+            return self._scan_epoch
 
-    def enqueue_scan_phrase(self, text: str) -> bool:
+    def _is_current_scan(self, scan_id: Optional[int]) -> bool:
+        if scan_id is None:
+            return True
+        with self._scan_lock:
+            return int(scan_id) == self._scan_epoch
+
+    def _wait_for_scan_start(self, scan_id: Optional[int]) -> bool:
+        if scan_id is None:
+            return True
+        while self.is_running and self._is_current_scan(scan_id):
+            with self._scan_lock:
+                pending = self._scan_start_pending_epoch == scan_id
+            if not pending:
+                return True
+            self._scan_start_done.wait(timeout=0.05)
+        return False
+
+    def begin_scan(self, start_phrase: str = "Bắt đầu nhận diện") -> int:
+        with self._scan_lock:
+            self._scan_epoch += 1
+            scan_id = self._scan_epoch
+            self._scan_start_pending_epoch = scan_id
+            self._scan_start_done.clear()
+        self.speak_priority(start_phrase, log_tag="NÚT BẤM", scan_id=scan_id, play_async=True)
+        return scan_id
+
+    def enqueue_scan_phrase(self, text: str, scan_id: Optional[int] = None) -> bool:
         msg = (text or "").strip()
         if not msg:
             return False
-        ep = self._scan_epoch
+        ep = self._current_scan_epoch() if scan_id is None else int(scan_id)
+        if not self._is_current_scan(ep):
+            return False
         self.last_voice_time = time.time()
         self.guidance_id += 1
         self.current_guidance_text = msg
         print(f"🔊 [QUÉT #{self.guidance_id}]: '{msg}'")
         self._prefetch_wav(msg, epoch=ep)
         try:
-            self._speech_queue.put_nowait((msg, False, True))
+            self._speech_queue.put_nowait((msg, False, True, ep))
             return True
         except queue.Full:
             return False
@@ -1149,15 +1181,29 @@ class AudioManager:
         self.current_guidance_text = msg
         print(f"🔊 [NHẬN DIỆN #{self.guidance_id}]: '{msg}'")
         try:
-            self._speech_queue.put_nowait((msg, False, bool(allow_during_emergency)))
+            self._speech_queue.put_nowait((msg, False, bool(allow_during_emergency), self._current_scan_epoch()))
             return True
         except queue.Full:
             return False
 
-    def speak_priority(self, text: str, log_tag: str = "NGƯỜI THÂN NHẮC") -> bool:
+    def speak_priority(
+        self,
+        text: str,
+        log_tag: str = "NGƯỜI THÂN NHẮC",
+        scan_id: Optional[int] = None,
+        play_async: bool = False,
+    ) -> bool:
         """Phát ngay lời nhắc thoại ưu tiên (nút bấm hoặc từ Web Dashboard)."""
         msg = (text or "").strip()
         if not msg:
+            return False
+        if scan_id is None:
+            with self._scan_lock:
+                self._scan_epoch += 1
+                scan_id = self._scan_epoch
+                self._scan_start_pending_epoch = None
+                self._scan_start_done.set()
+        elif not self._is_current_scan(scan_id):
             return False
         self._priority_until = time.time() + 4.0
         self.last_voice_time = time.time()
@@ -1172,11 +1218,54 @@ class AudioManager:
                 self._speech_queue.get_nowait()
             except queue.Empty:
                 break
+        if play_async:
+            threading.Thread(
+                target=self._play_scan_start,
+                args=(msg, int(scan_id)),
+                name=f"ScanStartTTS-{scan_id}",
+                daemon=True,
+            ).start()
+            return True
         try:
-            self._speech_queue.put_nowait((msg, True, True))
+            self._speech_queue.put_nowait((msg, True, True, int(scan_id)))
             return True
         except queue.Full:
             return False
+
+    def _play_scan_start(self, text: str, scan_id: int) -> None:
+        """Play the latest scan acknowledgement without waiting behind stale TTS synthesis."""
+        proc = None
+        try:
+            if not self.enable_local_audio or self._ptt_active:
+                return
+            wav_bytes = self._synthesize_wav(text)
+            if not wav_bytes or not self._is_current_scan(scan_id):
+                return
+            with self._proc_lock:
+                if not self._is_current_scan(scan_id) or self._ptt_active:
+                    return
+                self._current_is_priority = True
+                self._current_allow_emg = True
+                self._current_proc = self._play_wav_bytes(wav_bytes)
+                proc = self._current_proc
+            if proc:
+                try:
+                    proc.wait(timeout=6.0)
+                except Exception:
+                    self._stop_proc_if_current(proc)
+        except Exception as exc:
+            print(f"[TTS] ⚠️ Không phát được lời xác nhận lượt quét: {exc}")
+        finally:
+            with self._proc_lock:
+                if self._current_proc is proc:
+                    self._current_proc = None
+                    self._current_is_priority = False
+                    self._current_allow_emg = False
+            with self._scan_lock:
+                if self._scan_start_pending_epoch == scan_id:
+                    self._scan_start_pending_epoch = None
+                    self._priority_until = 0.0
+                    self._scan_start_done.set()
 
     def start_ptt(self):
         """Mở luồng phát âm thanh trực tiếp (PCM16 16kHz) khi người thân nhấn giữ micro."""
@@ -1353,6 +1442,20 @@ class AudioManager:
             self._current_is_priority = False
             self._current_allow_emg = False
 
+    def _stop_proc_if_current(self, proc) -> None:
+        """Stop one speech process without disturbing a newer utterance."""
+        with self._proc_lock:
+            if self._current_proc is not proc:
+                return
+            if proc is not None and proc.poll() is None:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+            self._current_proc = None
+            self._current_is_priority = False
+            self._current_allow_emg = False
+
     def _speech_worker(self):
         """Luồng chuyên trách phát âm thanh duy nhất để không bao giờ bị đè tiếng."""
         while self.is_running:
@@ -1361,7 +1464,10 @@ class AudioManager:
             except queue.Empty:
                 continue
 
-            if isinstance(item, tuple) and len(item) >= 3:
+            scan_id = None
+            if isinstance(item, tuple) and len(item) >= 4:
+                text, is_priority, allow_emg, scan_id = item[0], bool(item[1]), bool(item[2]), item[3]
+            elif isinstance(item, tuple) and len(item) >= 3:
                 text, is_priority, allow_emg = item[0], bool(item[1]), bool(item[2])
             elif isinstance(item, tuple):
                 text, is_priority, allow_emg = item[0], bool(item[1]), False
@@ -1376,17 +1482,25 @@ class AudioManager:
                 continue
             if self.is_emergency and not is_priority and not allow_emg:
                 continue
+            if scan_id is not None and not self._wait_for_scan_start(scan_id):
+                continue
+            if scan_id is not None and not self._is_current_scan(scan_id):
+                continue
 
             wav_bytes = self._synthesize_wav(text)
             if not wav_bytes:
                 if is_priority:
                     self._priority_until = 0.0
                 continue
+            if scan_id is not None and not self._is_current_scan(scan_id):
+                continue
             if not is_priority and (self._ptt_active or (not allow_emg and (not self.recognition_enabled or self.is_emergency))):
                 continue
 
             proc = None
             with self._proc_lock:
+                if scan_id is not None and not self._is_current_scan(scan_id):
+                    continue
                 self._current_is_priority = is_priority
                 self._current_allow_emg = allow_emg
                 try:
@@ -1410,14 +1524,14 @@ class AudioManager:
                             except Exception:
                                 pass
                 except Exception:
-                    self._preempt_speech()
+                    self._stop_proc_if_current(proc)
             with self._proc_lock:
                 if self._current_proc is proc:
                     self._current_proc = None
-                self._current_is_priority = False
-                self._current_allow_emg = False
-                if is_priority:
-                    self._priority_until = 0.0
+                    self._current_is_priority = False
+                    self._current_allow_emg = False
+                    if is_priority:
+                        self._priority_until = 0.0
             if not is_priority:
                 time.sleep(0.18)
 
