@@ -79,11 +79,13 @@ Thư mục `blind-navigation/` là một Git Repository độc lập quản lý 
 
 > [!NOTE]
 > Nhánh `dev_v2` đã gộp các nhánh đang có trong repository. Các mô hình NCNN cục bộ trong `2_edge_device/modules/vision_local/models/` nhận diện 80 lớp COCO; chúng không phải model fine-tune 25 lớp ROD.
+> Nhánh `dev_v2` đã gộp các nhánh đang có trong repository. Các mô hình NCNN cục bộ trong `2_edge_device/modules/vision_local/models/` nhận diện 80 lớp COCO; chúng không phải model fine-tune 25 lớp ROD.
 
 ---
 
 ## 📂 4. Cấu trúc thư mục thực tế (Accurate Directory Structure)
 
+Cấu trúc thực tế của thư mục `blind-navigation/` trên nhánh hiện tại (`dev_v2`):
 Cấu trúc thực tế của thư mục `blind-navigation/` trên nhánh hiện tại (`dev_v2`):
 
 ```text
@@ -257,7 +259,14 @@ Bốn mô hình kiến trúc YOLO tiên tiến nhất được kiểm thử trê
 - `modules/vision_local/yolo_ncnn_runner.py` và `yolo_onnx_runner.py`: Chạy model NCNN/ONNX.
 - `modules/tracking/`, `modules/decision/` và `core/`: Bám vết, xếp hạng nguy cơ, policy điều hướng và fusion cảm biến.
 - `main.py` và `pipeline_runner.py`: Hai entry point/runtime được giữ lại từ các nhánh tích hợp.
+### 6.1. Runtime đã tích hợp trên `dev_v2`
+- `modules/vision_local/base_detector.py`: Chuẩn hóa giao diện bộ phát hiện vật thể.
+- `modules/vision_local/yolo_ncnn_runner.py` và `yolo_onnx_runner.py`: Chạy model NCNN/ONNX.
+- `modules/tracking/`, `modules/decision/` và `core/`: Bám vết, xếp hạng nguy cơ, policy điều hướng và fusion cảm biến.
+- `main.py` và `pipeline_runner.py`: Hai entry point/runtime được giữ lại từ các nhánh tích hợp.
 
+### 6.2. Các thành phần edge runtime được gộp từ `feat/edge_device`
+Nhánh `dev_v2` giữ lại các thành phần edge runtime:
 ### 6.2. Các thành phần edge runtime được gộp từ `feat/edge_device`
 Nhánh `dev_v2` giữ lại các thành phần edge runtime:
 - **`ByteTrackerWrapper`:** Bám vết đối tượng đa khung hình, duy trì Track ID ổn định kể cả khi vật cản bị che khuất tạm thời.
@@ -382,3 +391,4 @@ Dự án được xây dựng và duy trì bởi nhóm nghiên cứu Đồ án P
 
 - **Bản quyền mã nguồn:** [MIT License](https://opensource.org/licenses/MIT)
 - **Tập dữ liệu ROD-Dataset:** Tuân thủ giấy phép phân phối học thuật theo nghiên cứu của Abtin Zandi et al. (arXiv:2611.00681).
+

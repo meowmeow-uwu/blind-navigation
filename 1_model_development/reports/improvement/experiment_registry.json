@@ -665,6 +665,87 @@
         "metrics/mAP50(B)": 0.9144980969588066,
         "metrics/mAP50-95(B)": 0.7448601962825692
       }
+    },
+    {
+      "experiment": "yolov12n_confirm_full_20261219T163205Z",
+      "config_name": "yolov12n_confirm",
+      "model": "yolov12n",
+      "variant": "winner_confirm",
+      "status": "completed",
+      "started_at": "2026-12-19T16:32:17.482251+00:00",
+      "dataset": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/datasets/processed/rod_clean_v1",
+      "student_init_sha256": "d2a4b6be1e7b3d4be96f9e8873f9a74fd1e12328d7f1f41b0dff43a2fa42947b",
+      "teacher_sha256": "d2a4b6be1e7b3d4be96f9e8873f9a74fd1e12328d7f1f41b0dff43a2fa42947b",
+      "config": {
+        "seed": 42,
+        "imgsz": 320,
+        "batch": 16,
+        "epochs": 50,
+        "patience": 10,
+        "optimizer": "AdamW",
+        "lr0": 0.001,
+        "weight_decay": 0.0005,
+        "cos_lr": true,
+        "amp": true,
+        "workers": 8,
+        "data": "datasets/processed/rod_clean_v1/data.yaml",
+        "critical_class_weight": 2.0,
+        "critical_weight_clip": [
+          0.5,
+          3.0
+        ],
+        "max_sampling_multiplier": 3.0,
+        "selection": {
+          "dangerous_recall": 0.5,
+          "critical_min_recall": 0.3,
+          "map50_95": 0.2,
+          "precision_constraint": 0.7
+        },
+        "variant": "winner_confirm",
+        "model_name": "yolov12n",
+        "model": "../../rod-paper/yolov12n/yolov12n_best.pt",
+        "teacher": "../../rod-paper/yolov12n/yolov12n_best.pt",
+        "distill": true,
+        "dis": 6.0,
+        "safety_sampling": true,
+        "winner_technique": "kd_sat",
+        "winner_lock": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/reports/improvement/selection_lock_yolov26n.json"
+      },
+      "train_kwargs": {
+        "data": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/datasets/processed/rod_clean_v1/data.yaml",
+        "imgsz": 320,
+        "epochs": 50,
+        "patience": 10,
+        "batch": 16,
+        "optimizer": "AdamW",
+        "lr0": 0.001,
+        "weight_decay": 0.0005,
+        "cos_lr": true,
+        "amp": true,
+        "workers": 8,
+        "seed": 42,
+        "deterministic": true,
+        "project": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/runs/improvement",
+        "name": "yolov12n_winner_confirm_full_20261219T163205Z",
+        "exist_ok": true,
+        "variant": "winner_confirm",
+        "critical_class_weight": 2.0,
+        "max_sampling_multiplier": 3.0,
+        "safety_sampling": true,
+        "teacher_size": 640,
+        "save_period": 5,
+        "distill_model": "/home/dutai/pbl6-blind-navigation/rod-paper/yolov12n/yolov12n_best.pt",
+        "dis": 6.0
+      },
+      "completed_at": "2026-12-19T18:22:15.322754+00:00",
+      "run_name": "yolov12n_winner_confirm_full_20261219T163205Z",
+      "run_dir": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/runs/improvement/yolov12n_winner_confirm_full_20261219T163205Z",
+      "last_validation_metrics": {
+        "metrics/precision(B)": 0.8724707879355355,
+        "metrics/recall(B)": 0.8740127301225834,
+        "metrics/mAP50(B)": 0.9096262620904453,
+        "metrics/mAP50-95(B)": 0.7425352284785458
+      }
     }
   ]
 }
