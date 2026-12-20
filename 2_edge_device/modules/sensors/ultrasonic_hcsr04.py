@@ -75,6 +75,7 @@ class HCSR04Sensor:
         self._last_err_reason = ""
         self._fail_count = 0
         self._has_valid_once = False
+        self._last_success_log_ts = 0.0
         self.is_manually_overridden = False
 
         if HAS_RPI_GPIO:
@@ -154,8 +155,10 @@ class HCSR04Sensor:
             duration = pulse_end - pulse_start
             distance_m = (duration * 343.0) / 2.0
             if self.min_range_m <= distance_m <= self.max_range_m:
-                if self._fail_count > 0 or not self._has_valid_once:
+                now = time.monotonic()
+                if not self._has_valid_once or now - self._last_success_log_ts >= 10.0:
                     print(f"[ULTRASONIC] ✅ Đo được khoảng cách: {distance_m:.2f} m ({distance_m*100:.1f} cm)")
+                    self._last_success_log_ts = now
                 self._has_valid_once = True
                 self._fail_count = 0
                 self._error_message = ""
