@@ -11,7 +11,10 @@ const Titles = {
 
 const St = {
 	tab: "live",
-	theme: "dark",
+	theme: (() => {
+		try { return localStorage.getItem("blindnav_theme") === "dark" ? "dark" : "light"; }
+		catch { return "light"; }
+	})(),
 	bg: true,
 	lockMap: true,
 	ws: null,
@@ -1216,6 +1219,8 @@ function setTab(t) {
 }
 
 function init() {
+	document.documentElement.setAttribute("data-theme", St.theme);
+	el("t_thm").textContent = St.theme === "dark" ? "Chế độ Sáng" : "Chế độ Tối";
 	resizeBg();
 	bgRaf = requestAnimationFrame(renderBg);
 	window.addEventListener("resize", resizeBg);
@@ -1246,6 +1251,7 @@ function init() {
 		St.theme = St.theme === "dark" ? "light" : "dark";
 		document.documentElement.setAttribute("data-theme", St.theme);
 		el("t_thm").textContent = St.theme === "dark" ? "Chế độ Sáng" : "Chế độ Tối";
+		try { localStorage.setItem("blindnav_theme", St.theme); } catch {}
 	});
 	el("sel_map_layer").addEventListener("change", (e) => setMapLayer(e.target.value));
 
