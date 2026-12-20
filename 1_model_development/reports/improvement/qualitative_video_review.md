@@ -10,3 +10,4 @@
 | E2 | yolov26n | SAT | 0.10 | 3 | 1.617 | 1.467 | 13 | 29 | False |
 | E3 | yolov26n | KD+SAT | 0.10 | 8 | 1.433 | 1.333 | 4 | 20 | False |
 | C0 | yolov12n | Baseline | 0.10 | 9 | 1.425 | 0.717 | 26 | 12 | False |
+| C1 | yolov12n | Winner | 0.15 | 22 | 1.208 | 0.842 | 37 | 15 | False |

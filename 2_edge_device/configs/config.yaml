@@ -3,7 +3,7 @@
 # Đề tài PBL6: Hệ thống hỗ trợ người khiếm thị
 
 system:
-  device_name: "blind-nav-pi4"
+  device_name: "raspi"
   log_level: "INFO"
   debug_view: true                   # Hiển thị HUD khi chạy trên PC/màn hình ngoài
 
@@ -21,13 +21,49 @@ camera:
   tilt_angle_deg: 5.0                # Góc nghiêng chúc xuống của camera (độ)
 
 ultrasonic:
-  trig_pin: 23                       # GPIO trigger trên Raspberry Pi 4
-  echo_pin: 24                       # GPIO echo (qua cầu phân áp trở 1k/2k xuống 3.3V)
+  trig_pin: 27                       # GPIO trigger trên Raspberry Pi 4 (Pin vật lý 13)
+  echo_pin: 17                       # GPIO echo (Pin vật lý 11, qua cầu phân áp trở 1k/2k xuống 3.3V)
   beam_angle_deg: 30.0               # Góc chùm sóng nón của HC-SR04 (~30°, nửa góc 15°)
-  min_range_m: 0.03                  # Cự ly đo nhỏ nhất (3 cm)
+  min_range_m: 0.02                  # Cự ly đo nhỏ nhất (2 cm)
   max_range_m: 4.0                   # Cự ly đo lớn nhất (4 m)
-  poll_rate_hz: 30                   # Tần số đọc xung siêu âm
-  emergency_distance_m: 1.0          # Ngưỡng khoảng cách kích hoạt an toàn khẩn cấp (ISO 15623)
+  poll_rate_hz: 15                   # Tần số đọc xung siêu âm (datasheet yêu cầu >= 60ms/chu kỳ)
+  emergency_distance_m: 0.8          # Ngưỡng khoảng cách kích hoạt P0 khẩn cấp (Task 1)
+
+mpu6050:
+  i2c_bus: 1                         # I2C1 trên Raspberry Pi 4 (GPIO2 SDA, GPIO3 SCL)
+  address: 0x68                      # Địa chỉ mặc định GY-521 MPU-6050
+  int_pin: 4                         # Chân ngắt cứng (GPIO4 / Pin vật lý 7)
+  sample_rate_hz: 50                 # Tần số lấy mẫu 50 Hz
+  calibrate_seconds: 2.0             # Hiệu chuẩn offset khi khởi động (đứng yên)
+  alpha: 0.96                        # Hệ số bộ lọc bù Complementary Filter
+  free_fall_g: 0.45                  # Pha rơi tự do |a| < 0.45g
+  free_fall_ms: 60                   # Duy trì >= 60ms
+  impact_g: 2.5                      # Va chạm |a| > 2.5g sau FREE_FALL
+  strong_impact_g: 3.2               # Va chạm cực mạnh bỏ qua FREE_FALL
+  free_fall_window_ms: 600           # Cửa sổ bắt IMPACT sau FREE_FALL
+  tilt_change_deg: 55.0              # Góc nghiêng thay đổi đột ngột > 55°
+  still_acc_tol_g: 0.25              # ||a| - 1.0g| < 0.25g
+  still_gyro_dps: 25.0               # |g| < 25°/s
+  still_confirm_s: 2.5               # Bất động liên tục >= 2.5s
+  post_fall_window_s: 3.0            # Cửa sổ kiểm tra tư thế sau va chạm
+  sos_countdown_sec: 10              # Đếm ngược 10 giây trước khi gửi SOS
+  cancel_gyro_dps: 110.0             # Ngưỡng |gz| hủy SOS bằng cử chỉ lắc đầu
+  cancel_window_s: 1.5               # Thời gian đảo chiều 2 lần lắc đầu
+
+free_path:
+  left_ratio: 0.35                   # LEFT: xc < 0.35 * W
+  right_ratio: 0.65                  # RIGHT: xc > 0.65 * W (CENTER ở giữa)
+  clear_dist_m: 2.0                  # Vùng coi là trống nếu Dz >= 2.0m
+  default_clear_m: 5.0               # Khoảng cách mặc định nếu vùng không có vật
+  closing_speed_min_mps: 0.25        # Ngưỡng tính TTC (v_close > 0.25 m/s)
+  p0_us_dist_m: 0.8                  # P0: d_ultrasonic < 0.8m
+  ttc_urgent_sec: 1.8                # P0: TTC < 1.8s (và d < 3.0m)
+  ttc_urgent_max_dist_m: 3.0
+  p1_center_max_m: 2.5               # P1: CENTER 0.8m - 2.5m
+  ttc_warn_sec: 3.5                  # P1: TTC < 3.5s
+  p2_side_max_m: 2.0                 # P2: LEFT/RIGHT <= 2.0m
+  track_cooldown_s: 4.0              # Cooldown theo Track ID
+  redistance_delta_m: 0.5            # Báo lại khi giảm thêm >= 0.5m
 
 kalman_filter:
   q_accel_noise: 0.5                 # Nhiễu quá trình gia tốc sigma_a^2
@@ -100,3 +136,11 @@ audio:
   rate: 200
   emergency_cooldown_s: 0.6          # Giãn cách giữa 2 lần cảnh báo khẩn cấp
   tts_cooldown_s: 2.0                # Giãn cách giữa 2 câu đọc thông tin
+
+dashboard:
+  url: "https://pbl6-web-app.onrender.com"
+  device_id: "BlindNav-Pi4-01"
+  device_token: ""
+  push_enabled: true
+  telemetry_interval_s: 0.25
+  frame_interval_s: 0.15

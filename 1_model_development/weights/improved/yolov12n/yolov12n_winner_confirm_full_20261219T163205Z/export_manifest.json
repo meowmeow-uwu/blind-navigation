@@ -1,0 +1,90 @@
+{
+  "generated_at": "2026-12-19T18:25:01.411721+00:00",
+  "model": "yolov12n",
+  "variant": "yolov12n_winner_confirm_full_20261219T163205Z",
+  "checkpoint": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/runs/improvement/yolov12n_winner_confirm_full_20261219T163205Z/weights/best_by_safety_score.pt",
+  "checkpoint_sha256": "9c130600624b5ee0eeafc85acab718be58b59c75145298a4333653df42ca94c5",
+  "dataset_selection": "rod_clean_v1/valid",
+  "test_used_for_tuning": false,
+  "imgsz": 320,
+  "operational_threshold": {
+    "confidence_threshold": 0.15,
+    "precision": 0.730917,
+    "recall": 0.904364,
+    "dangerous_class_recall": 0.886229,
+    "critical_min_recall": 0.719512,
+    "false_negatives": 637,
+    "false_positives": 2351,
+    "false_positives_per_image": 0.681845,
+    "per_class_recall": {
+      "Bike": 0.915789,
+      "Building": 0.871287,
+      "Car": 0.879032,
+      "Person": 0.827686,
+      "Stairs": 0.973373,
+      "Traffic sign": 0.763158,
+      "Electrical Pole": 0.929412,
+      "Road": 0.952381,
+      "Motorcycle": 0.719512,
+      "Dustbin": 0.882353,
+      "Dog": 0.969231,
+      "Manhole": 0.95,
+      "Tree": 0.890785,
+      "Guard rail": 0.846154,
+      "Pedestrian crosswalk": 0.804196,
+      "Truck": 0.867925,
+      "Bus": 0.913333,
+      "Bench": 0.925,
+      "Traffic Cone": 0.982456,
+      "Fire hydrant": 1.0,
+      "Teraffic Barrel": 0.941176,
+      "Plant Pot": 0.972973,
+      "Electrical Box": 1.0,
+      "Chair": 0.937158,
+      "Bicycle Rack": 0.894737
+    },
+    "per_class_false_negatives": {
+      "Bike": 8,
+      "Building": 13,
+      "Car": 120,
+      "Person": 178,
+      "Stairs": 9,
+      "Traffic sign": 27,
+      "Electrical Pole": 6,
+      "Road": 4,
+      "Motorcycle": 23,
+      "Dustbin": 18,
+      "Dog": 2,
+      "Manhole": 24,
+      "Tree": 32,
+      "Guard rail": 20,
+      "Pedestrian crosswalk": 84,
+      "Truck": 21,
+      "Bus": 13,
+      "Bench": 3,
+      "Traffic Cone": 3,
+      "Fire hydrant": 0,
+      "Teraffic Barrel": 1,
+      "Plant Pot": 1,
+      "Electrical Box": 0,
+      "Chair": 23,
+      "Bicycle Rack": 4
+    }
+  },
+  "nms_iou_threshold": 0.7,
+  "artifacts": {
+    "onnx_fp32": {
+      "runtime": "onnx_fp32",
+      "path": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/weights/improved/yolov12n/yolov12n_winner_confirm_full_20261219T163205Z/yolov12n_yolov12n_winner_confirm_full_20261219T163205Z_320_fp32.onnx",
+      "files": [
+        {
+          "path": "yolov12n_yolov12n_winner_confirm_full_20261219T163205Z_320_fp32.onnx",
+          "size_bytes": 10457923,
+          "sha256": "404633c1c4124afe8702dee4b9dc01f96dccf538e9e2e6fd5ce832db1b4b8fa4"
+        }
+      ]
+    }
+  },
+  "accuracy_status": "exported_pending_native_full_test",
+  "pi_benchmark_status": "not_run_on_gpu_host"
+}
