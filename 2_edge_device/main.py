@@ -21,6 +21,7 @@ import numpy as np
 
 CURRENT_DIR = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, CURRENT_DIR)
+from modules.vision_local.face_recognizer import AsyncFaceRecognizer
 
 try:
     import cv2

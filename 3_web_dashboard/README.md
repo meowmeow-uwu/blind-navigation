@@ -18,6 +18,9 @@ Backend FastAPI + Frontend Dashboard phục vụ trực tiếp trên thiết b�
   - Lỗi nạp model mới → **giữ nguyên model cũ đang chạy** và trả thông báo lỗi rõ ràng qua API.
 - **Global Exception Handlers**: mọi lỗi REST API trả JSON có cấu trúc `{ok: false, code, severity, error, detail}`.
 - **Realtime**: MJPEG stream (`/api/video_feed`) kèm bounding box + track ID + khoảng cách, và WebSocket telemetry (`/ws/telemetry`).
+- **SOS & An toàn**: quản lý trạng thái cảnh báo té ngã / khẩn cấp, hủy báo động, giả lập SOS và ảnh chụp sự kiện gần nhất.
+- **VLM mô tả cảnh (On-demand)**: tích hợp nút bấm vật lý GPIO (`hardware/vlm_button.py`) và endpoint gọi mô hình VLM (Ollama GPU / API).
+- **TTS tiếng Việt & Lazy Cache**: cache file WAV cục bộ (`tts_cache.py`) để giảm độ trễ phát âm thanh cảnh báo.
 - **Fine-tuning trên Dashboard**: upload dataset YOLO ZIP, nhập tên class, chọn checkpoint PyTorch, theo dõi epoch và tự đăng ký/nạp model mới sau khi train thành công.
 
 ## Cài đặt & Chạy
@@ -51,10 +54,15 @@ Checkpoint `best.pt` và metadata được lưu tại `1_model_development/runs/
 - `GET /api/health` — Kiểm tra tình trạng (`healthy` / `degraded`)
 - `GET /api/status` — Toàn bộ telemetry (model, tracker, camera, ultrasonic, GPS, warnings, CPU/RAM/Temp)
 - `GET /api/models` · `POST /api/models/select` — Danh sách & đổi nóng model YOLO
-- `GET /api/training/models` · `POST /api/training/jobs` · `GET /api/training/jobs/{job_id}` — Chọn checkpoint, fine-tuning nền và xem tiến trình
+- `GET /api/training/models` · `POST /api/training/jobs` · `GET /api/training/jobs` · `GET /api/training/jobs/{job_id}` — Chọn checkpoint, fine-tuning nền và xem danh sách/tiến trình job
 - `GET /api/trackers` · `POST /api/trackers/select` — Danh sách & đổi nóng thuật toán tracking
 - `GET /api/hardware` · `POST /api/hardware/reconnect` — Trạng thái & kết nối lại phần cứng
 - `POST /api/hardware/camera/source` — Đổi nguồn (`auto` / `camera` / `video` / `standby`)
 - `POST /api/hardware/simulate` — Giả lập kịch bản (`normal`, `emergency`, `invisible`, `geofence`)
-- `GET /api/warnings` · `GET /api/logs` · `GET /api/alerts` · `GET/PUT /api/settings`
+- `POST /api/distance/mode` · `POST /api/gps/set_home` — Đổi chế độ ước lượng khoảng cách & đặt tọa độ nhà (Geofence)
+- `GET /api/sos/status` · `POST /api/sos/cancel` · `POST /api/sos/simulate` · `GET /api/sos/latest_image` — Trạng thái, hủy, giả lập SOS & ảnh chụp mới nhất
+- `GET /api/vlm/status` · `POST /api/vlm/describe` — Trạng thái & kích hoạt mô tả cảnh VLM
+- `POST /api/tts` — Phát/kiểm tra TTS tiếng Việt (kèm Lazy Cache)
+- `GET /api/warnings` · `GET /api/logs` · `DELETE /api/logs` · `GET /api/alerts` · `POST /api/alerts/ack`
+- `GET/PUT /api/settings` · `POST /api/settings/reset`
 - `GET /api/video_feed` · `GET /api/snapshot` · `WS /ws/telemetry`
