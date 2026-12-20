@@ -53,9 +53,9 @@ function pickAndCacheViVoice() {
 	const voices = window.speechSynthesis.getVoices() || [];
 	const viVoices = voices.filter((v) => (v.lang || "").toLowerCase().startsWith("vi"));
 	if (!viVoices.length) return null;
-	// Lock to ONE Vietnamese voice for the whole session (prefer male NamMinh if present)
+	// Lock to ONE natural Vietnamese female voice matching HoaiMyNeural offline WAV cache
 	const preferred =
-		viVoices.find((v) => /namminh|nam minh|male/i.test(v.name || "")) ||
+		viVoices.find((v) => /hoaimy|hoài my/i.test(v.name || "")) ||
 		viVoices.find((v) => /google/i.test(v.name || "")) ||
 		viVoices[0];
 	St.selectedViVoice = preferred;
@@ -103,7 +103,7 @@ function speakBrowser(text, priority = "normal") {
 		const utt = new SpeechSynthesisUtterance(text);
 		utt.lang = viVoice.lang || "vi-VN";
 		utt.rate = priority === "emergency" ? 1.08 : 1.00;
-		utt.pitch = 1.15;
+		utt.pitch = 1.0;
 		utt.volume = 1.0;
 		utt.voice = viVoice;
 		window.speechSynthesis.speak(utt);
@@ -339,6 +339,16 @@ async function loadSettings() {
 		el("cfg_tts_cd").value = s.tts_cooldown_s ?? 2.8;
 		el("cfg_gps_port").value = s.gps_port ?? "auto";
 		el("cfg_gps_baud").value = String(s.gps_baudrate ?? 9600);
+		el("cfg_fall_ff_g").value = s.fall_free_fall_g ?? 0.45;
+		el("cfg_fall_ff_ms").value = s.fall_free_fall_ms ?? 60;
+		el("cfg_fall_imp_g").value = s.fall_impact_g ?? 2.5;
+		el("cfg_fall_strong_g").value = s.fall_strong_impact_g ?? 3.2;
+		el("cfg_fall_tilt").value = s.fall_tilt_change_deg ?? 55;
+		el("cfg_fall_still_s").value = s.fall_still_confirm_s ?? 2.5;
+		el("cfg_fall_still_g").value = s.fall_still_acc_tol_g ?? 0.25;
+		el("cfg_fall_still_gyro").value = s.fall_still_gyro_dps ?? 25;
+		el("cfg_fall_countdown").value = s.fall_sos_countdown_s ?? 10;
+		el("cfg_fall_cancel_gyro").value = s.fall_cancel_gyro_dps ?? 110;
 	} catch (_) {}
 }
 
@@ -358,6 +368,16 @@ async function saveSettings() {
 		tts_cooldown_s: parseFloat(el("cfg_tts_cd").value),
 		gps_port: el("cfg_gps_port").value.trim() || "auto",
 		gps_baudrate: parseInt(el("cfg_gps_baud").value, 10),
+		fall_free_fall_g: parseFloat(el("cfg_fall_ff_g").value),
+		fall_free_fall_ms: parseInt(el("cfg_fall_ff_ms").value, 10),
+		fall_impact_g: parseFloat(el("cfg_fall_imp_g").value),
+		fall_strong_impact_g: parseFloat(el("cfg_fall_strong_g").value),
+		fall_tilt_change_deg: parseFloat(el("cfg_fall_tilt").value),
+		fall_still_confirm_s: parseFloat(el("cfg_fall_still_s").value),
+		fall_still_acc_tol_g: parseFloat(el("cfg_fall_still_g").value),
+		fall_still_gyro_dps: parseFloat(el("cfg_fall_still_gyro").value),
+		fall_sos_countdown_s: parseFloat(el("cfg_fall_countdown").value),
+		fall_cancel_gyro_dps: parseFloat(el("cfg_fall_cancel_gyro").value),
 	};
 	try {
 		await apiFetch("/api/settings", { method: "PUT", body: JSON.stringify(payload) });

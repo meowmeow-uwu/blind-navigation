@@ -88,6 +88,17 @@ class SettingsUpdateRequest(BaseModel):
     home_lat: Optional[float] = None
     home_lng: Optional[float] = None
     geofence_radius_m: Optional[float] = Field(None, ge=10.0, le=10000.0)
+    geofence_repeat_s: Optional[float] = Field(None, ge=10.0, le=300.0)
+    fall_free_fall_g: Optional[float] = Field(None, ge=0.05, le=0.95)
+    fall_free_fall_ms: Optional[int] = Field(None, ge=20, le=500)
+    fall_impact_g: Optional[float] = Field(None, ge=1.2, le=8.0)
+    fall_strong_impact_g: Optional[float] = Field(None, ge=1.5, le=8.0)
+    fall_tilt_change_deg: Optional[float] = Field(None, ge=15.0, le=120.0)
+    fall_still_acc_tol_g: Optional[float] = Field(None, ge=0.05, le=1.0)
+    fall_still_gyro_dps: Optional[float] = Field(None, ge=5.0, le=120.0)
+    fall_still_confirm_s: Optional[float] = Field(None, ge=0.2, le=10.0)
+    fall_sos_countdown_s: Optional[float] = Field(None, ge=2.0, le=60.0)
+    fall_cancel_gyro_dps: Optional[float] = Field(None, ge=40.0, le=300.0)
     language: Optional[str] = None
     speaker_volume: Optional[int] = Field(None, ge=0, le=100)
     target_stream_fps: Optional[int] = Field(None, ge=2, le=25)

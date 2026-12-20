@@ -618,11 +618,11 @@ class EdgePipelineEngine:
             BLIND_NAV_ROOT / "audio_cache",
             backend=str(cfg.get("tts_backend", "auto")),
             piper_model_path=str(cfg.get("tts_piper_model", "") or ""),
-            edge_voice=str(cfg.get("tts_edge_voice", "vi-VN-NamMinhNeural") or "vi-VN-NamMinhNeural"),
-            edge_pitch=str(cfg.get("tts_edge_pitch", "+8Hz") or "+8Hz"),
+            edge_voice=str(cfg.get("tts_edge_voice", "vi-VN-HoaiMyNeural") or "vi-VN-HoaiMyNeural"),
+            edge_pitch=str(cfg.get("tts_edge_pitch", "+0Hz") or "+0Hz"),
             edge_rate=str(cfg.get("tts_edge_rate", "+5%") or "+5%"),
-            espeak_voice=str(cfg.get("tts_voice", "vi+m3") or "vi+m3"),
-            espeak_pitch=int(cfg.get("tts_pitch", 62)),
+            espeak_voice=str(cfg.get("tts_voice", "vi+f3") or "vi+f3"),
+            espeak_pitch=int(cfg.get("tts_pitch", 55)),
             enabled=bool(cfg.get("tts_lazy_cache_enabled", True)),
         )
         _ensure_beep_wav()
@@ -685,7 +685,22 @@ class EdgePipelineEngine:
         }
 
         # Task 1: MPU-6050 (I2C1 0x68, INT GPIO4) & 4-stage Fall Detection FSM + SOS
-        mpu_cfg = self._edge_fusion_cfg.get("mpu6050", {})
+        mpu_cfg = dict(self._edge_fusion_cfg.get("mpu6050", {}))
+        fall_overrides = {
+            "free_fall_g": cfg.get("fall_free_fall_g"),
+            "free_fall_ms": cfg.get("fall_free_fall_ms"),
+            "impact_g": cfg.get("fall_impact_g"),
+            "strong_impact_g": cfg.get("fall_strong_impact_g"),
+            "tilt_change_deg": cfg.get("fall_tilt_change_deg"),
+            "still_acc_tol_g": cfg.get("fall_still_acc_tol_g"),
+            "still_gyro_dps": cfg.get("fall_still_gyro_dps"),
+            "still_confirm_s": cfg.get("fall_still_confirm_s"),
+            "sos_countdown_sec": cfg.get("fall_sos_countdown_s"),
+            "cancel_gyro_dps": cfg.get("fall_cancel_gyro_dps"),
+        }
+        for fk, fv in fall_overrides.items():
+            if fv is not None:
+                mpu_cfg[fk] = fv
         self._mpu = (
             MPU6050Driver(
                 i2c_bus=int(mpu_cfg.get("i2c_bus", 1)),
@@ -927,7 +942,7 @@ class EdgePipelineEngine:
                 self._geofence_breached = True
                 self._last_geofence_tts_ts = t
                 self._last_geofence_alert_ts = t
-                msg = f"Cảnh báo! Bạn đã rời khỏi vùng an toàn {int(round(dist_f))} mét."
+                msg = "Cảnh báo! Bạn đã rời khỏi vùng an toàn."
                 with self._state_lock:
                     self._alert_seq += 1
                     self._alerts.appendleft({
@@ -951,7 +966,7 @@ class EdgePipelineEngine:
                 return msg
             if (t - self._last_geofence_tts_ts) >= repeat_s:
                 self._last_geofence_tts_ts = t
-                msg = f"Cảnh báo! Bạn vẫn đang ngoài vùng an toàn {int(round(dist_f))} mét."
+                msg = "Cảnh báo! Bạn vẫn đang ngoài vùng an toàn."
                 if (t - self._last_geofence_alert_ts) >= repeat_s:
                     self._last_geofence_alert_ts = t
                     self.events.log("GPS", "WARN", f"Vẫn ngoài vùng an toàn: {dist_f:.0f} m / {rad_f:.0f} m", code="GEOFENCE_BREACH")
@@ -1259,14 +1274,20 @@ class EdgePipelineEngine:
         ).start()
 
     def _resolve_cache_wav(self, text: str) -> Optional[Path]:
-        if not bool(self.config_store.get("tts_use_wav_cache", False)):
+        if not bool(self.config_store.get("tts_use_wav_cache", True)):
             return None
         if resolve_audio_cache_path is not None:
             return resolve_audio_cache_path(text)
         return None
 
     def _tts_worker(self) -> None:
-        """Single-worker queue: Tier 1 pre-generated .wav cache (aplay), Tier 2 espeak-ng -a 200."""
+        """
+        Single-worker queue (native Vietnamese < 10 ms first):
+        1. Pre-generated natural WAV cache (`audio_cache/vi/*.wav`, HoaiMyNeural)
+        2. Lazy MD5 neural cache (Piper offline / edge-tts HoaiMyNeural w/ 2.5s timeout + circuit breaker)
+        3. Emergency fallback to `urgent_stop.wav` if a P0 phrase misses cache offline (avoids robotic voice)
+        4. Last resort: `espeak-ng -v vi+f3`
+        """
         while self._running:
             try:
                 text, lang, is_priority = self._tts_queue.get(timeout=0.25)
@@ -1278,7 +1299,15 @@ class EdgePipelineEngine:
             wav_path = self._resolve_cache_wav(text)
             lazy_backend = "none"
             if wav_path is None and self._aplay_bin:
-                wav_path, lazy_backend = self._lazy_tts.get_or_synthesize(text)
+                # Instant lazy cache lookup first
+                wav_path, lazy_backend = self._lazy_tts.lookup_cached(text)
+                if wav_path is None:
+                    # Skip slow online synthesis for non-priority if another urgent message is already queued
+                    if is_priority or self._tts_queue.empty():
+                        wav_path, lazy_backend = self._lazy_tts.get_or_synthesize(text)
+                if wav_path is None and is_priority and ("dừng lại" in text.lower() or "cẩn thận" in text.lower()):
+                    wav_path = self._resolve_cache_wav("Dừng lại!")
+                    lazy_backend = "wav_cache_fallback"
             proc = None
             with self._tts_proc_lock:
                 try:
@@ -1291,9 +1320,8 @@ class EdgePipelineEngine:
                         if not self._speaker_bin:
                             self._speaker_bin = shutil.which("espeak-ng") or shutil.which("espeak")
                         if self._speaker_bin:
-                            # Strictly ONE voice (default male "vi+m3"), higher pitch (-p 62), max amplitude (-a 200)
-                            cfg_voice = str(self.config_store.get("tts_voice", "vi+m3") or "vi+m3")
-                            cfg_pitch = str(max(0, min(99, int(self.config_store.get("tts_pitch", 62)))))
+                            cfg_voice = str(self.config_store.get("tts_voice", "vi+f3") or "vi+f3")
+                            cfg_pitch = str(max(0, min(99, int(self.config_store.get("tts_pitch", 55)))))
                             voice_arg = cfg_voice if (lang.lower().startswith("vi")) else lang
                             self._tts_proc = subprocess.Popen(
                                 [self._speaker_bin, "-v", voice_arg, "-a", "200", "-s", "165", "-p", cfg_pitch, text],
@@ -1506,10 +1534,10 @@ class EdgePipelineEngine:
             self._cam_dist_est.tilt_angle_rad = math.radians(float(updated.get("camera_tilt_deg", 5.0)))
         if any(k in clean for k in ("tts_backend", "tts_voice", "tts_pitch", "tts_edge_voice", "tts_edge_pitch", "tts_edge_rate", "tts_lazy_cache_enabled")):
             self._lazy_tts.backend_pref = str(updated.get("tts_backend", "auto")).lower()
-            self._lazy_tts.espeak_voice = str(updated.get("tts_voice", "vi+m3"))
-            self._lazy_tts.espeak_pitch = max(0, min(99, int(updated.get("tts_pitch", 62))))
-            self._lazy_tts.edge_voice = str(updated.get("tts_edge_voice", "vi-VN-NamMinhNeural"))
-            self._lazy_tts.edge_pitch = str(updated.get("tts_edge_pitch", "+8Hz"))
+            self._lazy_tts.espeak_voice = str(updated.get("tts_voice", "vi+f3"))
+            self._lazy_tts.espeak_pitch = max(0, min(99, int(updated.get("tts_pitch", 55))))
+            self._lazy_tts.edge_voice = str(updated.get("tts_edge_voice", "vi-VN-HoaiMyNeural"))
+            self._lazy_tts.edge_pitch = str(updated.get("tts_edge_pitch", "+0Hz"))
             self._lazy_tts.edge_rate = str(updated.get("tts_edge_rate", "+5%"))
             self._lazy_tts.enabled = bool(updated.get("tts_lazy_cache_enabled", True))
         if "emergency_distance_m" in clean:
@@ -1531,6 +1559,33 @@ class EdgePipelineEngine:
             )
         if "tts_cooldown_s" in clean and self._track_state_mgr is not None:
             self._track_state_mgr.cooldown_seconds = max(2.5, float(clean["tts_cooldown_s"]))
+        if self._fall_detector is not None and any(k.startswith("fall_") for k in clean):
+            fd = self._fall_detector
+            if "fall_free_fall_g" in clean:
+                fd.free_fall_g = float(clean["fall_free_fall_g"])
+            if "fall_free_fall_ms" in clean:
+                fd.free_fall_s = float(clean["fall_free_fall_ms"]) / 1000.0
+            if "fall_impact_g" in clean:
+                fd.impact_g = float(clean["fall_impact_g"])
+            if "fall_strong_impact_g" in clean:
+                fd.strong_impact_g = float(clean["fall_strong_impact_g"])
+            if "fall_tilt_change_deg" in clean:
+                fd.tilt_change_deg = float(clean["fall_tilt_change_deg"])
+            if "fall_still_acc_tol_g" in clean:
+                fd.still_acc_tol_g = float(clean["fall_still_acc_tol_g"])
+            if "fall_still_gyro_dps" in clean:
+                fd.still_gyro_dps = float(clean["fall_still_gyro_dps"])
+            if "fall_still_confirm_s" in clean:
+                fd.still_confirm_s = float(clean["fall_still_confirm_s"])
+            if "fall_sos_countdown_s" in clean:
+                fd.sos_countdown_s = float(clean["fall_sos_countdown_s"])
+            if "fall_cancel_gyro_dps" in clean:
+                fd.cancel_gyro_dps = float(clean["fall_cancel_gyro_dps"])
+            self.events.log(
+                "IMU",
+                "INFO",
+                f"Đã cập nhật ngưỡng té ngã: ff<{fd.free_fall_g:.2f}g ({fd.free_fall_s*1000:.0f}ms), impact>{fd.impact_g:.2f}g/{fd.strong_impact_g:.2f}g, tilt>{fd.tilt_change_deg:.0f}°, still>={fd.still_confirm_s:.1f}s, SOS={fd.sos_countdown_s:.0f}s",
+            )
         if "geofence_radius_m" in clean or "home_lat" in clean or "home_lng" in clean:
             self.gps.set_home(
                 lat=clean.get("home_lat"),

@@ -340,7 +340,8 @@ class FreePathAdvisor:
             if is_ttc_urgent:
                 text = f"Cẩn thận! {obj_vi.capitalize()} lao tới {ZONE_VI.get(top['zone'], 'trước mặt')}!"
             else:
-                text = f"Dừng lại! Có {obj_vi} {d:.1f} mét!" if d is not None else f"Dừng lại! Có {obj_vi} rất gần!"
+                # Use static urgent phrase (no dynamic meter numbers) so offline neural WAV cache hits in < 10 ms!
+                text = "Dừng lại!"
             beep_iv = max(0.60, min(1.50, 0.45 + (d if d is not None else 0.5) * 1.0))
             speak = self._can_announce(top["track_id"], d if d is not None else 0.5, "P0", ts)
             return NavigationCue(

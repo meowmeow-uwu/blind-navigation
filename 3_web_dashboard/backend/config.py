@@ -158,16 +158,30 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "home_lng": 108.1499,
     "geofence_radius_m": 250.0,
     "geofence_repeat_s": 30.0,
+    # Fall detection thresholds (MPU-6050 4-stage FSM — editable live from Dashboard Settings)
+    "fall_free_fall_g": 0.45,
+    "fall_free_fall_ms": 60,
+    "fall_impact_g": 2.5,
+    "fall_strong_impact_g": 3.2,
+    "fall_tilt_change_deg": 55.0,
+    "fall_still_acc_tol_g": 0.25,
+    "fall_still_gyro_dps": 25.0,
+    "fall_still_confirm_s": 1.2,
+    "fall_sos_countdown_s": 10.0,
+    "fall_cancel_gyro_dps": 110.0,
     "language": "vi",
-    # TTS (Task 3): "auto" (Piper offline if installed -> edge-tts + lazy cache -> espeak-ng fallback)
+    # TTS (Task 3): strictly ONE natural native Vietnamese female voice (HoaiMyNeural):
+    # Tier 1: pre-generated audio_cache/vi/*.wav (< 10ms, 100% offline, native Vietnamese!)
+    # Tier 2: Piper offline (if installed) or edge-tts (vi-VN-HoaiMyNeural) + lazy MD5 cache
+    # Tier 3: espeak-ng vi+f3 only as last-resort fallback when no WAV cache/Piper/Internet exists
     "tts_backend": os.getenv("BLINDNAV_TTS_BACKEND", "auto"),
-    "tts_voice": os.getenv("BLINDNAV_TTS_VOICE", "vi+m3"),
-    "tts_edge_voice": os.getenv("BLINDNAV_TTS_EDGE_VOICE", "vi-VN-NamMinhNeural"),
-    "tts_edge_pitch": os.getenv("BLINDNAV_TTS_EDGE_PITCH", "+8Hz"),
+    "tts_voice": os.getenv("BLINDNAV_TTS_VOICE", "vi+f3"),
+    "tts_edge_voice": os.getenv("BLINDNAV_TTS_EDGE_VOICE", "vi-VN-HoaiMyNeural"),
+    "tts_edge_pitch": os.getenv("BLINDNAV_TTS_EDGE_PITCH", "+0Hz"),
     "tts_edge_rate": os.getenv("BLINDNAV_TTS_EDGE_RATE", "+5%"),
     "tts_piper_model": os.getenv("BLINDNAV_PIPER_MODEL", ""),
-    "tts_pitch": int(os.getenv("BLINDNAV_TTS_PITCH", "62")),
-    "tts_use_wav_cache": False,
+    "tts_pitch": int(os.getenv("BLINDNAV_TTS_PITCH", "55")),
+    "tts_use_wav_cache": True,
     "tts_lazy_cache_enabled": True,
     # Camera calibration defaults (Task 3 - Section 4.2)
     "camera_fx": float(os.getenv("BLINDNAV_CAM_FX", "480.0")),

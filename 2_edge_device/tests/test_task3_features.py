@@ -244,3 +244,25 @@ def test_geofence_voice_alerts_and_hysteresis():
     assert msg3 and "quay lại vùng an toàn" in msg3
     assert eng._geofence_breached is False
 
+
+def test_offline_native_wav_cache_covers_all_urgent_phrases():
+    from modules.audio.vi_labels import resolve_audio_cache_path
+
+    urgent_phrases = [
+        "Dừng lại!",
+        "Phát hiện té ngã! Lắc đầu để hủy trong 10 giây.",
+        "Đã hủy cảnh báo",
+        "Đã gửi tín hiệu cấp cứu",
+        "Đã phát hiện té ngã! Cần trợ giúp khẩn cấp!",
+        "Cảnh báo! Bạn đã rời khỏi vùng an toàn.",
+        "Cảnh báo! Bạn vẫn đang ngoài vùng an toàn.",
+        "Bạn đã quay lại vùng an toàn.",
+    ]
+    for phrase in urgent_phrases:
+        t0 = time.perf_counter()
+        p = resolve_audio_cache_path(phrase)
+        dt_ms = (time.perf_counter() - t0) * 1000.0
+        assert p is not None and p.is_file() and p.stat().st_size > 1000, f"Missing WAV for: {phrase}"
+        assert dt_ms < 20.0, f"Lookup too slow ({dt_ms:.1f} ms) for: {phrase}"
+
+

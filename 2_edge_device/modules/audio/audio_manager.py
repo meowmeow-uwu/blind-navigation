@@ -783,7 +783,7 @@ class AudioManager:
                 try:
                     cached_wav = (
                         resolve_audio_cache_path(text)
-                        if (getattr(self, "use_wav_cache", False) and resolve_audio_cache_path is not None)
+                        if (getattr(self, "use_wav_cache", True) and resolve_audio_cache_path is not None)
                         else None
                     )
                     if cached_wav is not None and shutil.which("aplay"):
@@ -797,15 +797,15 @@ class AudioManager:
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                     elif shutil.which("espeak-ng"):
-                        voice_arg = "vi+m3" if str(self.speech_language).lower().startswith("vi") else self.speech_language
+                        voice_arg = "vi+f3" if str(self.speech_language).lower().startswith("vi") else self.speech_language
                         self._current_proc = subprocess.Popen(
-                            ["espeak-ng", "-v", voice_arg, "-a", "200", "-s", "165", "-p", "62", text],
+                            ["espeak-ng", "-v", voice_arg, "-a", "200", "-s", "165", "-p", "55", text],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                     elif shutil.which("espeak"):
-                        voice_arg = "vi+m3" if str(self.speech_language).lower().startswith("vi") else self.speech_language
+                        voice_arg = "vi+f3" if str(self.speech_language).lower().startswith("vi") else self.speech_language
                         self._current_proc = subprocess.Popen(
-                            ["espeak", "-v", voice_arg, "-a", "200", "-s", "165", "-p", "62", text],
+                            ["espeak", "-v", voice_arg, "-a", "200", "-s", "165", "-p", "55", text],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                 except Exception:

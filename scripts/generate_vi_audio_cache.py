@@ -69,6 +69,10 @@ FIXED_PHRASES: List[Tuple[str, str]] = [
     ("sos_countdown", "Phát hiện té ngã! Lắc đầu để hủy trong 10 giây."),
     ("sos_cancelled", "Đã hủy cảnh báo"),
     ("sos_sent", "Đã gửi tín hiệu cấp cứu"),
+    ("sos_repeat", "Đã phát hiện té ngã! Cần trợ giúp khẩn cấp!"),
+    ("geofence_breach", "Cảnh báo! Bạn đã rời khỏi vùng an toàn."),
+    ("geofence_repeat", "Cảnh báo! Bạn vẫn đang ngoài vùng an toàn."),
+    ("geofence_recover", "Bạn đã quay lại vùng an toàn."),
 ]
 
 

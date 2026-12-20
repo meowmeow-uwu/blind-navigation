@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 from pathlib import Path
 from typing import Optional, Tuple
 
@@ -62,21 +63,21 @@ class LazyNeuralTTSCache:
         *,
         backend: str = "auto",
         piper_model_path: str = "",
-        edge_voice: str = "vi-VN-NamMinhNeural",
-        edge_pitch: str = "+8Hz",
+        edge_voice: str = "vi-VN-HoaiMyNeural",
+        edge_pitch: str = "+0Hz",
         edge_rate: str = "+5%",
-        espeak_voice: str = "vi+m3",
-        espeak_pitch: int = 62,
+        espeak_voice: str = "vi+f3",
+        espeak_pitch: int = 55,
         enabled: bool = True,
     ) -> None:
         self.cache_root = Path(cache_root)
         self.lazy_dir = self.cache_root / "lazy"
         self.backend_pref = (backend or "auto").strip().lower()
         self.piper_model_path = piper_model_path
-        self.edge_voice = edge_voice or "vi-VN-NamMinhNeural"
-        self.edge_pitch = edge_pitch or "+8Hz"
+        self.edge_voice = edge_voice or "vi-VN-HoaiMyNeural"
+        self.edge_pitch = edge_pitch or "+0Hz"
         self.edge_rate = edge_rate or "+5%"
-        self.espeak_voice = espeak_voice or "vi+m3"
+        self.espeak_voice = espeak_voice or "vi+f3"
         self.espeak_pitch = max(0, min(99, int(espeak_pitch)))
         self.enabled = bool(enabled)
 
@@ -85,6 +86,9 @@ class LazyNeuralTTSCache:
         self._piper_model: Optional[Path] = _find_piper_model(self.cache_root, self.piper_model_path)
         self._ffmpeg_bin: Optional[str] = shutil.which("ffmpeg")
         self._has_edge_tts: bool = bool(importlib.util.find_spec("edge_tts"))
+        # Circuit breaker: avoid blocking urgent speech on repeated network timeouts
+        self._edge_fail_streak: int = 0
+        self._edge_disabled_until: float = 0.0
         self.last_backend: str = "none"
 
         if self.enabled:
@@ -129,14 +133,19 @@ class LazyNeuralTTSCache:
         return self.lazy_dir / f"{self.cache_key(text, b)}.wav"
 
     def lookup_cached(self, text: str) -> Tuple[Optional[Path], str]:
-        """Instant MD5 lookup (preferred backend first, never mixes male/female across unrelated signatures)."""
+        """Instant MD5 lookup (works 100% offline even when edge_tts isn't installed)."""
         if not self.enabled or not text.strip():
             return None, "none"
         primary = self.active_backend_name()
+        candidates = []
         if primary in ("piper", "edge_tts"):
-            p = self.cache_path(text, primary)
+            candidates.append(primary)
+        if "edge_tts" not in candidates:
+            candidates.append("edge_tts")
+        for b in candidates:
+            p = self.cache_path(text, b)
             if p.is_file() and p.stat().st_size > 1000:
-                return p, f"{primary}_cache"
+                return p, f"{b}_cache"
         return None, "none"
 
     def _normalize_to_wav(self, src_path: Path, dst_path: Path) -> bool:
@@ -205,25 +214,33 @@ class LazyNeuralTTSCache:
     def _synth_edge_tts(self, text: str, out_wav: Path) -> bool:
         if not self._has_edge_tts:
             return False
+        if time.monotonic() < self._edge_disabled_until:
+            return False
         with tempfile.NamedTemporaryFile(suffix=".mp3", delete=False) as tf:
             raw_mp3 = Path(tf.name)
         try:
             import edge_tts
 
+            # Only send pitch param when non-zero (avoids occasional edge-tts WS stalls with custom Hz)
+            kwargs = {"rate": self.edge_rate}
+            if self.edge_pitch and self.edge_pitch not in ("+0Hz", "0Hz", "-0Hz"):
+                kwargs["pitch"] = self.edge_pitch
+
             async def _run() -> None:
-                comm = edge_tts.Communicate(
-                    text,
-                    self.edge_voice,
-                    rate=self.edge_rate,
-                    pitch=self.edge_pitch,
-                )
-                await asyncio.wait_for(comm.save(str(raw_mp3)), timeout=6.0)
+                comm = edge_tts.Communicate(text, self.edge_voice, **kwargs)
+                await asyncio.wait_for(comm.save(str(raw_mp3)), timeout=2.5)
 
             asyncio.run(_run())
             if self._normalize_to_wav(raw_mp3, out_wav):
+                self._edge_fail_streak = 0
                 return True
         except Exception as exc:
-            logger.debug("edge-tts synthesis failed: %s", exc)
+            self._edge_fail_streak += 1
+            if self._edge_fail_streak >= 2:
+                self._edge_disabled_until = time.monotonic() + 60.0
+                logger.warning("edge-tts stalled/failed twice; pausing online synth for 60s (%s)", exc)
+            else:
+                logger.debug("edge-tts synthesis failed: %s", exc)
         finally:
             try:
                 raw_mp3.unlink(missing_ok=True)
