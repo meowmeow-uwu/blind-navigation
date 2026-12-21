@@ -28,6 +28,7 @@ import cv2
 import numpy as np
 import yaml
 
+from .audio_output import playback_wav
 from .config import (
     BLIND_NAV_ROOT,
     DEFAULT_CLASS_DANGER_WEIGHTS,
@@ -1401,7 +1402,14 @@ class EdgePipelineEngine:
         player = shutil.which("aplay") or shutil.which("afplay")
         if not player:
             return
-        cmd = [player, "-q", BEEP_WAV_PATH] if player.endswith("aplay") else [player, "-q", "1", BEEP_WAV_PATH]
+        volume = int(self.config_store.get("speaker_volume", 100))
+        if volume <= 0:
+            return
+        try:
+            path = str(playback_wav(Path(BEEP_WAV_PATH), volume, normalize=False))
+        except (OSError, ValueError, wave.Error):
+            return
+        cmd = [player, "-q", path] if player.endswith("aplay") else [player, "-q", "1", path]
         threading.Thread(
             target=lambda: subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False),
             daemon=True,
@@ -1423,6 +1431,9 @@ class EdgePipelineEngine:
         4. Last resort: `espeak-ng -v vi+f3`
         """
         try:
+            volume = max(0, min(100, int(self.config_store.get("speaker_volume", 100))))
+            if volume == 0:
+                return
             if self._emergency and not is_priority:
                 return
             # Google TTS may take a while over the network. Old automatic guidance
@@ -1440,6 +1451,11 @@ class EdgePipelineEngine:
                     wav_path = self._resolve_cache_wav("Dừng lại!")
                     lazy_backend = "wav_cache_fallback"
             proc = None
+            if wav_path is not None and self._aplay_bin:
+                try:
+                    wav_path = playback_wav(wav_path, volume)
+                except (OSError, ValueError, wave.Error):
+                    wav_path = None
             with self._tts_proc_lock:
                 try:
                     # Synthesis itself may have blocked on the network. Check again
@@ -1459,7 +1475,7 @@ class EdgePipelineEngine:
                             cfg_pitch = str(max(0, min(99, int(self.config_store.get("tts_pitch", 55)))))
                             voice_arg = cfg_voice if (lang.lower().startswith("vi")) else lang
                             self._tts_proc = subprocess.Popen(
-                                [self._speaker_bin, "-v", voice_arg, "-a", "200", "-s", "180", "-p", cfg_pitch, text],
+                                [self._speaker_bin, "-v", voice_arg, "-a", str(round(200 * volume / 100)), "-s", "180", "-p", cfg_pitch, text],
                                 stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL,
                             )
@@ -2405,6 +2421,7 @@ class EdgePipelineEngine:
             "warnings": warnings,
             "degraded": len(warnings) > 0,
             "tts": {
+                "speaker_volume": int(self.config_store.get("speaker_volume", 100)),
                 "mode": self._audio_mode,
                 "beep_interval_s": self._beep_interval_s,
                 "last_id": self._last_tts_id,

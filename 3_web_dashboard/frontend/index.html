@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="vi" data-theme="dark">
+<html lang="vi" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -88,7 +88,7 @@
 				<span class="met">CPU <strong id="h_cpu">--</strong></span>
 				<span class="met">TEMP <strong id="h_tmp">--</strong></span>
 				<button class="pill-btn on" id="b_bg" type="button"><span class="pill-dot"></span><span id="t_bg">Nền 3D</span></button>
-				<button class="pill-btn" id="b_thm" type="button"><span id="t_thm">Chế độ Sáng</span></button>
+				<button class="pill-btn" id="b_thm" type="button"><span id="t_thm">Chế độ Tối</span></button>
 			</div>
 		</header>
 
@@ -241,6 +241,9 @@
 								</div>
 							</div>
 							<div class="mut mb" id="tts_last" style="font-family:var(--mono);font-size:11.5px">Câu cảnh báo gần nhất: --</div>
+							<label class="fld">Âm lượng loa <span id="speaker_volume_value">100%</span>
+								<input id="speaker_volume" type="range" min="0" max="100" value="100">
+							</label>
 							<div class="tts_r">
 								<input type="text" id="i_tts" placeholder="Nhập lời nhắc phát ra loa (VD: Dừng lại có xe máy phía trước)">
 								<button class="btn pri" id="b_tts" type="button">Phát TTS</button>

@@ -46,6 +46,10 @@ Fine-tuning cần PyTorch/Ultralytics và nên chạy trên PC/GPU có đủ b�
 pip install -r backend/requirements-training.txt
 ```
 
+Nếu chỉ chạy Dashboard trên Raspberry Pi, cài `backend/requirements.txt`. Fine-tuning và YOLO-World nên chạy trên PC có đủ RAM/GPU. Khi tải PyTorch bị `ConnectionResetError`, có thể thử lại bằng `python3 -m pip install --retries 10 --timeout 120 -r backend/requirements-training.txt` trong môi trường Python dùng để chạy Dashboard.
+
+Dashboard mặc định dùng giao diện sáng. Thanh **Âm lượng loa** ở phần phát giọng nói lưu mức âm lượng cho lần phát tiếp theo. Âm lượng đầu ra còn phụ thuộc mixer và loa của hệ điều hành.
+
 Trong tab **Fine-tuning Model**, chọn tối đa 200 ảnh JPG/PNG/BMP/WebP (tổng dung lượng tối đa 2 GiB) và checkpoint PyTorch. Nhập mỗi class mới trên một dòng. Có thể nhập thêm mô tả tiếng Anh theo cùng thứ tự, ví dụ `stair step`. YOLO-World tự tạo bounding box cho class mới và checkpoint tự gán nhãn class cũ. Kiểm tra ảnh xem trước rồi xác nhận huấn luyện hoặc hủy. Nếu YOLO-World không tìm thấy một class, hãy thử ảnh rõ hơn hoặc đổi mô tả. Nhãn tự động có thể sai hoặc bỏ sót.
 
 Lần đầu dùng class mới cần Internet để tải trọng số YOLO-World và các phụ thuộc liên quan. Có thể đặt biến môi trường `BLINDNAV_YOLO_WORLD_WEIGHTS` trỏ tới file `yolov8s-worldv2.pt` có sẵn. Nên dùng PC có GPU. Hỗ trợ `imgsz` 320 hoặc 640, tối đa 300 epoch.

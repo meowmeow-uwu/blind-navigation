@@ -11,7 +11,8 @@ const Titles = {
 
 const St = {
 	tab: "live",
-	theme: "dark",
+	theme: "light",
+	speakerVolume: 1,
 	bg: true,
 	lockMap: true,
 	ws: null,
@@ -74,7 +75,7 @@ if (typeof window !== "undefined" && "speechSynthesis" in window) {
 }
 
 function playEmergencyBeep(freq = 700, duration = 0.13) {
-	if (!St.browserVoice) return;
+	if (!St.browserVoice || St.speakerVolume <= 0) return;
 	try {
 		ensureAudioCtx();
 		if (!St.audioCtx) return;
@@ -85,7 +86,7 @@ function playEmergencyBeep(freq = 700, duration = 0.13) {
 		osc.type = "sine";
 		osc.frequency.setValueAtTime(freq, now);
 		gain.gain.setValueAtTime(0.0001, now);
-		gain.gain.linearRampToValueAtTime(0.04, now + 0.015);
+		gain.gain.linearRampToValueAtTime(0.08 * St.speakerVolume, now + 0.015);
 		gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 		osc.connect(gain);
 		gain.connect(ctx.destination);
@@ -109,7 +110,7 @@ function speakBrowser(text, priority = "normal") {
 		utt.lang = viVoice.lang || "vi-VN";
 		utt.rate = priority === "emergency" ? 1.16 : 1.10;
 		utt.pitch = 1.0;
-		utt.volume = 1.0;
+		utt.volume = St.speakerVolume;
 		utt.voice = viVoice;
 		window.speechSynthesis.speak(utt);
 	} catch (_) {}
@@ -330,6 +331,7 @@ async function loadSettings() {
 	try {
 		const res = await apiFetch("/api/settings");
 		const s = res.settings || {};
+		setSpeakerVolume(s.speaker_volume ?? 100);
 		el("cfg_dev_name").value = s.device_name || "";
 		el("cfg_fps").value = s.target_stream_fps ?? 12;
 		el("cfg_jpg").value = s.jpeg_quality ?? 72;
@@ -355,6 +357,13 @@ async function loadSettings() {
 		el("cfg_fall_countdown").value = s.fall_sos_countdown_s ?? 10;
 		el("cfg_fall_cancel_gyro").value = s.fall_cancel_gyro_dps ?? 110;
 	} catch (_) {}
+}
+
+function setSpeakerVolume(value) {
+	const volume = Math.max(0, Math.min(100, Number(value) || 0));
+	St.speakerVolume = volume / 100;
+	el("speaker_volume").value = String(volume);
+	el("speaker_volume_value").textContent = `${volume}%`;
 }
 
 async function saveSettings() {
@@ -1089,6 +1098,18 @@ function init() {
 		St.theme = St.theme === "dark" ? "light" : "dark";
 		document.documentElement.setAttribute("data-theme", St.theme);
 		el("t_thm").textContent = St.theme === "dark" ? "Chế độ Sáng" : "Chế độ Tối";
+	});
+	el("speaker_volume").addEventListener("input", (event) => setSpeakerVolume(event.target.value));
+	el("speaker_volume").addEventListener("change", async (event) => {
+		try {
+			await apiFetch("/api/settings", {
+				method: "PUT", body: JSON.stringify({ speaker_volume: Number(event.target.value) }),
+			});
+			toast("Đã lưu âm lượng loa.", "ok");
+		} catch (err) {
+			toast("Không lưu được âm lượng: " + err.message, "err");
+			await loadSettings();
+		}
 	});
 	el("sel_map_layer").addEventListener("change", (e) => setMapLayer(e.target.value));
 
