@@ -28,7 +28,7 @@ from .config import FRONTEND_DIR, MODEL_DEV_DIR
 from .engine import EdgePipelineEngine
 from .exceptions import EdgeAppError
 from .model_registry import check_runtime_available
-from .training import MAX_UPLOAD_BYTES, MAX_UPLOAD_IMAGES, SUPPORTED_IMAGE_SUFFIXES, TrainingManager
+from .training import MAX_UPLOAD_BYTES, MAX_UPLOAD_IMAGES, SUPPORTED_IMAGE_SUFFIXES, TrainingManager, parse_new_annotations
 
 logging.basicConfig(
     level=logging.INFO,
@@ -264,6 +264,8 @@ async def create_training_job(
     model_id: str = Form(..., min_length=1),
     epochs: int = Form(50, ge=1, le=300),
     imgsz: int = Form(320),
+    new_classes: str = Form("[]"),
+    annotations: str = Form("[]"),
 ):
     if not check_runtime_available("pytorch"):
         raise HTTPException(
@@ -285,6 +287,10 @@ async def create_training_job(
         raise HTTPException(status_code=503, detail=f"Model {spec.name} không sẵn sàng trên máy chủ.")
     if not spec.classes:
         raise HTTPException(status_code=503, detail=f"Model {spec.name} thiếu thông tin class để tự gán nhãn.")
+    try:
+        added_names, manual_boxes = parse_new_annotations(new_classes, annotations, list(spec.classes), len(images))
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
     upload_dir = MODEL_DEV_DIR / "datasets" / "dashboard_uploads" / "incoming" / uuid.uuid4().hex
     upload_dir.mkdir(parents=True, exist_ok=True)
@@ -315,7 +321,9 @@ async def create_training_job(
                 model_path=Path(spec.path),
                 model_name=spec.name,
                 model_family=spec.family,
-                class_names=list(spec.classes),
+                class_names=list(spec.classes) + added_names,
+                existing_count=len(spec.classes),
+                manual_boxes=manual_boxes,
                 epochs=epochs,
                 imgsz=imgsz,
             )

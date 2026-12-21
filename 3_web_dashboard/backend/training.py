@@ -44,12 +44,59 @@ def parse_class_names(value: str) -> List[str]:
     return names
 
 
+def parse_new_annotations(names_json: str, boxes_json: str, existing: List[str], image_count: int):
+    """Validate new class names and normalized boxes indexed by upload order."""
+    try:
+        names = json.loads(names_json)
+        boxes = json.loads(boxes_json)
+    except (ValueError, TypeError) as exc:
+        raise ValueError("Dữ liệu nhãn mới không hợp lệ.") from exc
+    if not isinstance(names, list) or not all(isinstance(n, str) for n in names):
+        raise ValueError("Danh sách class mới không hợp lệ.")
+    names = [n.strip() for n in names]
+    if any(not n or len(n) > 64 for n in names) or len(existing) + len(names) > 100:
+        raise ValueError("Tên class phải dài 1–64 ký tự, tổng số class tối đa 100.")
+    if len({n.casefold() for n in existing + names}) != len(existing + names):
+        raise ValueError("Tên class không được trùng class đã có hoặc class mới khác.")
+    if not isinstance(boxes, list):
+        raise ValueError("Danh sách bounding box không hợp lệ.")
+    seen = set()
+    for box in boxes:
+        if not isinstance(box, dict):
+            raise ValueError("Bounding box không hợp lệ.")
+        i, c = box.get("image"), box.get("class")
+        coords = box.get("xywh")
+        if (type(i) is not int or not 0 <= i < image_count or type(c) is not int
+                or not 0 <= c < len(names) or not isinstance(coords, list) or len(coords) != 4
+                or not all(type(v) in (int, float) and 0 <= v <= 1 for v in coords)):
+            raise ValueError("Tọa độ hoặc class của bounding box không hợp lệ.")
+        x, y, w, h = coords
+        if w <= 0 or h <= 0 or x - w / 2 < -1e-6 or y - h / 2 < -1e-6 or x + w / 2 > 1.000001 or y + h / 2 > 1.000001:
+            raise ValueError("Bounding box phải nằm trong ảnh.")
+        seen.add(c)
+    if len(seen) != len(names):
+        raise ValueError("Mỗi class mới cần ít nhất một bounding box được vẽ trên ảnh.")
+    return names, boxes
+
+
+def _box_iou(a, b) -> float:
+    ax, ay, aw, ah = a
+    bx, by, bw, bh = b
+    width = max(0, min(ax + aw / 2, bx + bw / 2) - max(ax - aw / 2, bx - bw / 2))
+    height = max(0, min(ay + ah / 2, by + bh / 2) - max(ay - ah / 2, by - bh / 2))
+    intersection = width * height
+    union = aw * ah + bw * bh - intersection
+    return intersection / union if union > 0 else 0
+
+
 def _build_auto_labeled_dataset(
     image_paths: List[Path],
     destination: Path,
     model: Any,
     class_names: List[str],
     imgsz: int,
+    existing_count: Optional[int] = None,
+    manual_boxes: Optional[List[Dict[str, Any]]] = None,
 ) -> tuple[Path, int]:
     """Create a small YOLO dataset by pseudo-labeling images with the selected model."""
     if not image_paths:
@@ -74,6 +121,7 @@ def _build_auto_labeled_dataset(
 
     total_boxes = 0
     for index, source_path in enumerate(image_paths):
+        image_boxes = [box for box in manual_boxes or [] if box["image"] == index]
         results = model.predict(
             source=str(source_path),
             imgsz=imgsz,
@@ -91,11 +139,16 @@ def _build_auto_labeled_dataset(
             class_ids = boxes.cls.detach().cpu().tolist()
             for class_id_value, coords in zip(class_ids, xywhn):
                 class_id = int(class_id_value)
-                if class_id < 0 or class_id >= len(class_names):
+                if class_id < 0 or class_id >= (existing_count if existing_count is not None else len(class_names)):
+                    continue
+                if any(_box_iou(coords, box["xywh"]) >= 0.5 for box in image_boxes):
                     continue
                 label_rows.append(
                     f"{class_id} " + " ".join(f"{float(value):.6f}" for value in coords)
                 )
+        for box in image_boxes:
+            class_id = (existing_count if existing_count is not None else len(class_names)) + box["class"]
+            label_rows.append(f"{class_id} " + " ".join(f"{v:.6f}" for v in box["xywh"]))
         total_boxes += len(label_rows)
 
         image_name = f"image_{index:04d}{source_path.suffix.lower()}"
@@ -265,6 +318,8 @@ class TrainingManager:
         class_names: List[str],
         epochs: int,
         imgsz: int,
+        existing_count: Optional[int] = None,
+        manual_boxes: Optional[List[Dict[str, Any]]] = None,
     ) -> Dict[str, Any]:
         with self._lock:
             if self._active_job_id:
@@ -305,6 +360,8 @@ class TrainingManager:
                 class_names,
                 epochs,
                 imgsz,
+                existing_count,
+                manual_boxes,
             )
             return copy.deepcopy(job)
 
@@ -341,6 +398,8 @@ class TrainingManager:
         class_names: List[str],
         epochs: int,
         imgsz: int,
+        existing_count: Optional[int] = None,
+        manual_boxes: Optional[List[Dict[str, Any]]] = None,
     ) -> None:
         dataset_dir = self._upload_root / job_id
         run_dir = self._run_root / job_id
@@ -358,6 +417,8 @@ class TrainingManager:
                 model=model,
                 class_names=class_names,
                 imgsz=imgsz,
+                existing_count=existing_count,
+                manual_boxes=manual_boxes,
             )
             self._log(job_id, f"Tạo được {box_count} nhãn vật thể trên {len(image_paths)} ảnh.")
             self._update(job_id, status="training", message="Đang fine-tuning model.")
