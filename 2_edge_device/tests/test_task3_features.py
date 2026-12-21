@@ -313,7 +313,7 @@ def test_engine_vlm_toggle_and_offline_fallback(monkeypatch):
     eng.camera.read_latest = lambda: (np.zeros((480, 640, 3), dtype=np.uint8), 1, time.time())
     eng._obstacles = [{"class_name": "person", "lane": "center"}]
 
-    # Force network failure -> async fallback must speak via priority TTS
+    # Force network failure -> async fallback must speak via non-preempting VLM TTS
     def fake_fail(frame, **kwargs):
         time.sleep(0.05)
         return {"ok": False, "text": "", "latency_s": 0.05, "error": "offline", "busy": False, "cancelled": False}
@@ -327,14 +327,52 @@ def test_engine_vlm_toggle_and_offline_fallback(monkeypatch):
     time.sleep(0.12)
     assert spoken == []  # cancelled run must NOT speak!
 
-    # Run to completion (offline fallback speaks priority message)
+    # Run to completion (offline fallback speaks VLM message)
     r2 = eng.trigger_vlm_describe("start")
     assert r2["action"] == "started"
     time.sleep(0.15)
     assert len(spoken) == 1
-    assert spoken[0][1] == "priority"
+    assert spoken[0][1] == "vlm"
     assert "người" in spoken[0][0].lower()
     assert eng.get_vlm_status()["last_fallback"] is True
+
+
+def test_vlm_tts_waits_for_current_speech_unless_ultrasonic_emergency():
+    from backend.engine import EdgePipelineEngine
+
+    eng = EdgePipelineEngine()
+    eng._speaker_bin = "/usr/bin/espeak-ng"
+    eng._emergency = True  # A camera-detected emergency must not suppress VLM speech.
+    eng._ultrasonic_emergency_active = False
+    assert eng._tts_job_lock.acquire(blocking=False)
+    eng._tts_current_rank = 1
+    generation = eng._tts_generation
+    preempted = []
+    eng._preempt_speech = lambda: preempted.append(True)
+    try:
+        result = eng.speak_tts("Mô tả cảnh từ VLM.", priority="vlm", auto=True)
+        assert result["hardware_played"] is True
+        assert eng._tts_pending is not None
+        assert eng._tts_pending[0] == "Mô tả cảnh từ VLM."
+        assert eng._tts_generation == generation
+        assert preempted == []
+
+        eng._tts_pending = None
+        eng._ultrasonic_emergency_active = True
+        blocked = eng.speak_tts("Mô tả cảnh mới.", priority="vlm", auto=True)
+        assert blocked["hardware_played"] is False
+        assert blocked["reason"] == "emergency_active"
+        assert eng._tts_pending is None
+
+        urgent = eng.speak_tts("Dừng lại!", priority="emergency", auto=True)
+        assert urgent["hardware_played"] is True
+        assert eng._tts_pending is not None
+        assert eng._tts_pending[0] == "Dừng lại!"
+        assert eng._tts_generation > generation
+        assert preempted == [True]
+    finally:
+        eng._tts_pending = None
+        eng._tts_job_lock.release()
 
 
 def test_gpio12_vlm_button_debounce_and_fallback():

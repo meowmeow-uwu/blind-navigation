@@ -2,7 +2,7 @@
   "device_name": "BlindNav-Pi4-01",
   "model_id": "ncnn_yolo26n_kdsat_320_fp32",
   "tracker_id": "edge_bytetrack",
-  "conf_threshold": 0.6,
+  "conf_threshold": 0.8,
   "per_class_conf_enabled": true,
   "per_class_conf": {
     "person": 0.2,
@@ -78,7 +78,7 @@
   "vlm_timeout_s": 12.0,
   "vlm_keep_alive": "30m",
   "vlm_button_pin": 12,
-  "speaker_volume": 100,
+  "speaker_volume": 73,
   "tts_enabled": true,
   "tts_cooldown_s": 8.0,
   "semantic_cooldown_s": 10.0,

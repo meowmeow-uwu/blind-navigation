@@ -591,6 +591,7 @@ class EdgePipelineEngine:
         self._active_scenario: str = "normal"
         self._emergency: bool = False
         self._emergency_reason: str = ""
+        self._ultrasonic_emergency_active: bool = False
         self._alerts: Deque[Dict[str, Any]] = deque(maxlen=40)
         self._unacked_alerts: int = 0
         self._last_alert_ts: float = 0.0
@@ -612,6 +613,10 @@ class EdgePipelineEngine:
         self._track_lane_mem: Dict[int, str] = {}                              # track_id -> prev_lane for hysteresis
         self._tts_thread: Optional[threading.Thread] = None
         self._tts_job_lock = threading.Lock()
+        self._tts_state_lock = threading.Lock()
+        self._tts_current_rank: int = 0
+        self._tts_generation: int = 0
+        self._tts_pending: Optional[Tuple[str, str, str, int, bool, float, int]] = None
         self._tts_proc: Optional[subprocess.Popen] = None
         self._tts_proc_lock = threading.Lock()
         self._speaker_bin: Optional[str] = shutil.which("espeak-ng") or shutil.which("espeak")
@@ -1131,7 +1136,7 @@ class EdgePipelineEngine:
                 else:
                     self.events.log("VLM", "WARN", f"VLM fallback ({self._vlm_last_error}): \"{speak_txt}\"")
                 if bool(self.config_store.get("tts_enabled", True)) and not cancel_ev.is_set():
-                    self.speak_tts(speak_txt, priority="priority", auto=True)
+                    self.speak_tts(speak_txt, priority="vlm", auto=True)
             finally:
                 with self._vlm_lock:
                     if self._vlm_cancel_event is cancel_ev:
@@ -1212,7 +1217,9 @@ class EdgePipelineEngine:
             return
         with self._state_lock:
             self._emergency = True
+            self._ultrasonic_emergency_active = True
             self._emergency_reason = f"Cảnh báo siêu âm tức thời: vật cản {distance_m:.2f} m"
+        self._interrupt_non_emergency_speech()
 
     # ------------------------------------------------------------------
     # Hot-swap Model & Tracker
@@ -1387,6 +1394,25 @@ class EdgePipelineEngine:
             raise ValueError(f"Kịch bản không hợp lệ: {scenario}")
         return {"scenario": scn}
 
+    @staticmethod
+    def _speech_priority_rank(priority: str) -> int:
+        if priority == "emergency":
+            return 3
+        if priority == "priority":
+            return 2
+        return 1
+
+    def _interrupt_non_emergency_speech(self) -> None:
+        should_preempt = False
+        with self._tts_state_lock:
+            if self._tts_pending is not None and self._tts_pending[3] < 3:
+                self._tts_pending = None
+            if self._tts_current_rank < 3:
+                self._tts_generation += 1
+                should_preempt = self._tts_current_rank > 0
+        if should_preempt:
+            self._preempt_speech()
+
     def _preempt_speech(self) -> None:
         with self._tts_proc_lock:
             if self._tts_proc is not None and self._tts_proc.poll() is None:
@@ -1422,77 +1448,118 @@ class EdgePipelineEngine:
             return resolve_audio_cache_path(text)
         return None
 
-    def _tts_worker(self, text: str, lang: str, is_priority: bool, is_auto: bool, started_at: float) -> None:
+    def _tts_worker(
+        self,
+        text: str,
+        lang: str,
+        priority: str,
+        rank: int,
+        is_auto: bool,
+        started_at: float,
+        generation: int,
+    ) -> None:
         """
-        Speak one accepted request immediately in a background thread (no speech queue):
+        Speak one accepted request immediately in a background thread (single-slot preemption, no queue):
         1. Pre-generated natural WAV cache (`audio_cache/vi/*.wav`, HoaiMyNeural)
-        2. Lazy MD5 neural cache (Piper offline / edge-tts HoaiMyNeural w/ 2.5s timeout + circuit breaker)
+        2. Lazy MD5 neural cache (Piper offline / Google gTTS / edge-tts)
         3. Emergency fallback to `urgent_stop.wav` if a P0 phrase misses cache offline (avoids robotic voice)
         4. Last resort: `espeak-ng -v vi+f3`
         """
+        job: Optional[Tuple[str, str, str, int, bool, float, int]] = (
+            text, lang, priority, rank, is_auto, started_at, generation
+        )
         try:
-            volume = max(0, min(100, int(self.config_store.get("speaker_volume", 100))))
-            if volume == 0:
-                return
-            if self._emergency and not is_priority:
-                return
-            # Google TTS may take a while over the network. Old automatic guidance
-            # is unsafe to play after the obstacle/event that caused it has passed.
-            if is_auto and time.monotonic() - started_at > 3.0:
-                return
+            while job is not None:
+                cur_text, cur_lang, cur_priority, cur_rank, cur_auto, cur_started, cur_gen = job
+                is_priority = cur_rank >= 2 or cur_priority == "vlm"
+                try:
+                    volume = max(0, min(100, int(self.config_store.get("speaker_volume", 100))))
+                    if volume == 0:
+                        continue
+                    if self._ultrasonic_emergency_active and cur_rank < 3:
+                        continue
+                    with self._tts_state_lock:
+                        if cur_gen != self._tts_generation:
+                            continue
+                    # Drop stale routine guidance cues (> 3.0s) so camera alerts stay in sync.
+                    # Do NOT apply this 3.0s cutoff to priority (VLM) or emergency speech, because
+                    # synthesizing a brand-new Vietnamese VLM sentence over gTTS takes ~3–4s.
+                    if cur_auto and cur_rank < 2 and cur_priority != "vlm" and time.monotonic() - cur_started > 3.0:
+                        continue
 
-            wav_path = self._resolve_cache_wav(text)
-            lazy_backend = "none"
-            if wav_path is None and self._aplay_bin:
-                wav_path, lazy_backend = self._lazy_tts.lookup_cached(text)
-                if wav_path is None:
-                    wav_path, lazy_backend = self._lazy_tts.get_or_synthesize(text)
-                if wav_path is None and is_priority and ("dừng lại" in text.lower() or "cẩn thận" in text.lower()):
-                    wav_path = self._resolve_cache_wav("Dừng lại!")
-                    lazy_backend = "wav_cache_fallback"
-            proc = None
-            if wav_path is not None and self._aplay_bin:
-                try:
-                    wav_path = playback_wav(wav_path, volume)
-                except (OSError, ValueError, wave.Error):
-                    wav_path = None
-            with self._tts_proc_lock:
-                try:
-                    # Synthesis itself may have blocked on the network. Check again
-                    # immediately before starting playback so stale cues are dropped.
-                    if is_auto and time.monotonic() - started_at > 3.0:
-                        return
+                    wav_path = self._resolve_cache_wav(cur_text)
+                    lazy_backend = "none"
+                    if wav_path is None and self._aplay_bin:
+                        wav_path, lazy_backend = self._lazy_tts.lookup_cached(cur_text)
+                        if wav_path is None:
+                            wav_path, lazy_backend = self._lazy_tts.get_or_synthesize(cur_text)
+                        if (
+                            wav_path is None
+                            and cur_priority != "vlm"
+                            and is_priority
+                            and ("dừng lại" in cur_text.lower() or "cẩn thận" in cur_text.lower())
+                        ):
+                            wav_path = self._resolve_cache_wav("Dừng lại!")
+                            lazy_backend = "wav_cache_fallback"
+                    proc = None
                     if wav_path is not None and self._aplay_bin:
-                        cmd = [self._aplay_bin, "-q", str(wav_path)] if self._aplay_bin.endswith("aplay") else [self._aplay_bin, str(wav_path)]
-                        self._tts_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-                        self._last_tts_backend = lazy_backend if lazy_backend != "none" else "wav_cache"
-                        proc = self._tts_proc
-                    else:
-                        if not self._speaker_bin:
-                            self._speaker_bin = shutil.which("espeak-ng") or shutil.which("espeak")
-                        if self._speaker_bin:
-                            cfg_voice = str(self.config_store.get("tts_voice", "vi+f3") or "vi+f3")
-                            cfg_pitch = str(max(0, min(99, int(self.config_store.get("tts_pitch", 55)))))
-                            voice_arg = cfg_voice if (lang.lower().startswith("vi")) else lang
-                            self._tts_proc = subprocess.Popen(
-                                [self._speaker_bin, "-v", voice_arg, "-a", str(round(200 * volume / 100)), "-s", "180", "-p", cfg_pitch, text],
-                                stdout=subprocess.DEVNULL,
-                                stderr=subprocess.DEVNULL,
-                            )
-                            self._last_tts_backend = "espeak"
-                            proc = self._tts_proc
-                except Exception as exc:
-                    self._tts_proc = None
-                    self.events.log("AUDIO_TTS", "WARN", f"Lỗi phát loa ({exc}).")
-            if proc is not None:
-                try:
-                    proc.wait(timeout=12.0 if is_priority else 6.0)
-                except Exception:
-                    self._preempt_speech()
-                with self._tts_proc_lock:
-                    if self._tts_proc is proc:
-                        self._tts_proc = None
+                        try:
+                            wav_path = playback_wav(wav_path, volume)
+                        except (OSError, ValueError, wave.Error):
+                            wav_path = None
+                    with self._tts_proc_lock:
+                        try:
+                            # Synthesis may have blocked on the network: re-check emergency preemption,
+                            # generation cancellation, and routine guidance staleness right before playback.
+                            if self._ultrasonic_emergency_active and cur_rank < 3:
+                                continue
+                            with self._tts_state_lock:
+                                if cur_gen != self._tts_generation:
+                                    continue
+                            if cur_auto and cur_rank < 2 and cur_priority != "vlm" and time.monotonic() - cur_started > 3.0:
+                                continue
+                            if wav_path is not None and self._aplay_bin:
+                                cmd = [self._aplay_bin, "-q", str(wav_path)] if self._aplay_bin.endswith("aplay") else [self._aplay_bin, str(wav_path)]
+                                self._tts_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                                self._last_tts_backend = lazy_backend if lazy_backend != "none" else "wav_cache"
+                                proc = self._tts_proc
+                            else:
+                                if not self._speaker_bin:
+                                    self._speaker_bin = shutil.which("espeak-ng") or shutil.which("espeak")
+                                if self._speaker_bin:
+                                    cfg_voice = str(self.config_store.get("tts_voice", "vi+f3") or "vi+f3")
+                                    cfg_pitch = str(max(0, min(99, int(self.config_store.get("tts_pitch", 55)))))
+                                    voice_arg = cfg_voice if (cur_lang.lower().startswith("vi")) else cur_lang
+                                    self._tts_proc = subprocess.Popen(
+                                        [self._speaker_bin, "-v", voice_arg, "-a", str(round(200 * volume / 100)), "-s", "180", "-p", cfg_pitch, cur_text],
+                                        stdout=subprocess.DEVNULL,
+                                        stderr=subprocess.DEVNULL,
+                                    )
+                                    self._last_tts_backend = "espeak"
+                                    proc = self._tts_proc
+                        except Exception as exc:
+                            self._tts_proc = None
+                            self.events.log("AUDIO_TTS", "WARN", f"Lỗi phát loa ({exc}).")
+                    if proc is not None:
+                        try:
+                            proc.wait(timeout=15.0 if is_priority else 6.0)
+                        except Exception:
+                            self._preempt_speech()
+                        with self._tts_proc_lock:
+                            if self._tts_proc is proc:
+                                self._tts_proc = None
+                finally:
+                    with self._tts_state_lock:
+                        next_job = self._tts_pending
+                        self._tts_pending = None
+                        if next_job is not None:
+                            self._tts_current_rank = next_job[3]
+                        else:
+                            self._tts_current_rank = 0
+                    job = next_job
         finally:
+            with self._tts_state_lock:
+                self._tts_current_rank = 0
             self._tts_job_lock.release()
 
     def _allow_semantic_speech(self, label_vi: str, lane_vi: str, phrase: str, curr_dist: float, *, force_emergency: bool = False) -> bool:
@@ -1535,7 +1602,10 @@ class EdgePipelineEngine:
         if not clean:
             return {"ok": False, "message": "Nội dung TTS trống."}
         now = time.time()
-        is_prio = (priority in ("priority", "emergency"))
+        rank = self._speech_priority_rank(priority)
+        if self._ultrasonic_emergency_active and rank < 3:
+            self.events.log("AUDIO_TTS", "INFO", f"Bỏ qua TTS ưu tiên thấp hơn khi đang cảnh báo gần: \"{clean}\"")
+            return {"ok": False, "reason": "emergency_active", "text": clean, "priority": priority, "hardware_played": False}
         with self._state_lock:
             self._last_tts_id += 1
             self._last_tts_text = clean
@@ -1556,19 +1626,40 @@ class EdgePipelineEngine:
         )
         spoken = False
         if has_wav or has_lazy_neural or self._speaker_bin:
-            # Route automatic alerts to the hardware even when busy, so the
-            # dashboard does not replay a dropped cue later through browser TTS.
-            spoken = True
-            # No pending speech queue: if a sentence is already being spoken, drop
-            # this event instead of reading it late and out of sync with the camera.
-            if self._tts_job_lock.acquire(blocking=False):
-                self._tts_thread = threading.Thread(
-                    target=self._tts_worker,
-                    args=(clean, lang, is_prio, auto, time.monotonic()),
-                    name="TtsImmediate",
-                    daemon=True,
-                )
-                self._tts_thread.start()
+            should_preempt = False
+            with self._tts_state_lock:
+                if self._tts_job_lock.acquire(blocking=False):
+                    self._tts_generation += 1
+                    gen = self._tts_generation
+                    self._tts_current_rank = rank
+                    self._tts_pending = None
+                    self._tts_thread = threading.Thread(
+                        target=self._tts_worker,
+                        args=(clean, lang, priority, rank, auto, time.monotonic(), gen),
+                        name="TtsImmediate",
+                        daemon=True,
+                    )
+                    self._tts_thread.start()
+                    spoken = True
+                elif rank > self._tts_current_rank:
+                    if self._tts_pending is None or rank >= self._tts_pending[3]:
+                        self._tts_generation += 1
+                        gen = self._tts_generation
+                        self._tts_pending = (clean, lang, priority, rank, auto, time.monotonic(), gen)
+                        should_preempt = True
+                        spoken = True
+                elif self._tts_pending is None or (
+                    rank > self._tts_pending[3]
+                    or (priority == "vlm" and self._tts_pending[2] != "vlm")
+                ):
+                    # Keep VLM and routine speech queued behind the current utterance;
+                    # only a genuinely higher-priority alert may preempt it.
+                    self._tts_pending = (
+                        clean, lang, priority, rank, auto, time.monotonic(), self._tts_generation
+                    )
+                    spoken = True
+            if should_preempt:
+                self._preempt_speech()
         self._last_tts_hw_played = spoken
 
         if not auto:
@@ -1609,9 +1700,11 @@ class EdgePipelineEngine:
             interval = _soft_beep_interval(d)
             self._audio_mode = "emergency"
             self._beep_interval_s = interval
-            if self._motion_gate.should_beep(True, d) and (now - self._last_beep_ts >= interval):
-                self._last_beep_ts = now
-                self._play_local_beep()
+            if self._motion_gate.should_beep(True, d):
+                self._interrupt_non_emergency_speech()
+                if now - self._last_beep_ts >= interval:
+                    self._last_beep_ts = now
+                    self._play_local_beep()
             return
 
         self._beep_interval_s = 0.0
@@ -1844,6 +1937,13 @@ class EdgePipelineEngine:
                     if (self._last_valid_us_dist is not None and (now_s - self._last_valid_us_ts) <= 0.8)
                     else None
                 )
+                ultrasonic_emergency = (
+                    dmode != "camera_only"
+                    and held_us_dist is not None
+                    and 0 < held_us_dist < emg_thresh
+                )
+                with self._state_lock:
+                    self._ultrasonic_emergency_active = ultrasonic_emergency
 
                 # Prune stale EMA / Kalman caches
                 if len(self._track_dist_ema) > 80:
@@ -2149,7 +2249,11 @@ class EdgePipelineEngine:
                 with self._state_lock:
                     self._obstacles = obstacles
                     self._emergency = any_emg
-                    self._emergency_reason = emg_reason
+                    self._emergency_reason = (
+                        f"Cảnh báo siêu âm tức thời: vật cản {held_us_dist:.2f} m"
+                        if ultrasonic_emergency
+                        else emg_reason
+                    )
                 self.events.clear_warning("engine.loop")
 
                 # Update cached last known GPS fix for indoor SOS fallback and geofence alerts
@@ -2206,15 +2310,17 @@ class EdgePipelineEngine:
                     if fall_state_now not in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
                         if bool(self.config_store.get("tts_enabled", True)):
                             if cue.priority == "P0":
-                                sonar_emergency = us_for_fp is not None and 0 < us_for_fp < emg_thresh
+                                sonar_emergency = ultrasonic_emergency
                                 if sonar_emergency:
                                     d_emg = float(us_for_fp)
                                     allow_beep = self._motion_gate.should_beep(True, d_emg)
                                     self._audio_mode = "emergency" if allow_beep else "safe"
                                     self._beep_interval_s = _soft_beep_interval(d_emg) if allow_beep else 0.0
-                                    if allow_beep and time.time() - self._last_beep_ts >= self._beep_interval_s:
-                                        self._last_beep_ts = time.time()
-                                        self._play_local_beep()
+                                    if allow_beep:
+                                        self._interrupt_non_emergency_speech()
+                                        if time.time() - self._last_beep_ts >= self._beep_interval_s:
+                                            self._last_beep_ts = time.time()
+                                            self._play_local_beep()
                                 else:
                                     self._motion_gate.should_beep(False, None)
                                     self._audio_mode = "guidance"
@@ -2223,7 +2329,11 @@ class EdgePipelineEngine:
                                 lbl_vi = _vi_label(cue.top_class) if cue.top_class else "Vật cản"
                                 l_key = (cue.top_zone or "CENTER").lower()
                                 if self._motion_gate.should_speak(lbl_vi, l_key, d_emg) and cue.text:
-                                    self.speak_tts(cue.text, priority="emergency", auto=True)
+                                    self.speak_tts(
+                                        cue.text,
+                                        priority="emergency" if sonar_emergency else "vlm",
+                                        auto=True,
+                                    )
                             elif cue.priority in ("P1", "P2"):
                                 self._motion_gate.should_beep(False, None)
                                 self._audio_mode = "guidance"
