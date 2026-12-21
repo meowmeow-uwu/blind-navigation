@@ -35,3 +35,6 @@ Toàn bộ bộ công cụ phần mềm thực thi thực nghiệm nằm tại:
 - `evaluate_results.py`: Bộ tính toán chỉ số MOTA/IDF1 và xuất báo cáo Markdown.
 - `test_tracking_benchmark_pipeline.py`: Kiểm thử tự động toàn bộ luồng thực nghiệm.
 
+Báo cáo định lượng đã đo (59 kịch bản/run, `Edge ByteTrack`: MOTA `57.2%`, IDF1 `67.9%`, IDSW `89`, `233.4 FPS`):
+[`2_edge_device/experiments/tracking_benchmark/results/tracking_benchmark_report.md`](../../2_edge_device/experiments/tracking_benchmark/results/tracking_benchmark_report.md).
+

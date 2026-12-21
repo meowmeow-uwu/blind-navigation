@@ -17,3 +17,7 @@
    ```bash
    scp pi@<PI_IP>:~/pi_phase_a/benchmarks/pi/phase_a_pi_summary.csv ./
    ```
+
+## Status & Related Reports
+- **Phase A 320×320 summary (12 screening + 6 main configs on Pi 4B):** see `../../reports/final_benchmark_summary.md`.
+- **Phase B Section 15 comparison (3 final artifacts, baseline vs improved):** `../../scripts/benchmark_pi_phase_b.py` and `../../reports/improvement/pi_benchmark_comparison.json`.

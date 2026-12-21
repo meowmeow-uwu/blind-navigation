@@ -5,7 +5,7 @@
 [![uv](https://img.shields.io/badge/Package%20Manager-uv-brightgreen.svg)](https://astral.sh/uv)
 [![ONNX Runtime](https://img.shields.io/badge/Inference-ONNX%20%7C%20NCNN-orange.svg)](https://onnxruntime.ai/)
 [![Dataset](https://img.shields.io/badge/Dataset-ROD--Dataset%20(25%20Classes)-green.svg)](https://huggingface.co/datasets/Abtinzandi/Obstacle-Detection-Dataset-YOLO)
-[![Status](https://img.shields.io/badge/Model%20Dev-Completed%20Phase%20A%20%26%20ROD%20Pipeline-success.svg)]()
+[![Status](https://img.shields.io/badge/Model%20Dev-Phase%20A%20%26%20Phase%20B%20Benchmarked%20on%20Pi%204B-success.svg)]()
 
 ---
 
@@ -70,10 +70,11 @@ Thư mục `blind-navigation/` là một Git Repository độc lập quản lý 
 | Nhánh Git (Branch) | Phân hệ đảm nhiệm | Hiện trạng triển khai | Nội dung chính |
 | :--- | :--- | :---: | :--- |
 | **`feat/model-development`** | **Module 1: Model Development** | **🔬 Nhánh chuyên trách** | • Chứa pipeline và báo cáo phát triển model ROD; các artifact được liệt kê trong manifest không phải tất cả đều được commit trực tiếp vào repo. |
+| **`feat/kd-experiment`** | **Phase B: KD vs SAT & Pi 4B Benchmark** | **✅ Đã merge vào `dev_v2`** | • Hoàn tất ablation `E0`–`E3` (YOLO26n) và xác nhận `C1` (YOLO12n) trên `rod_clean_v1/test`.<br>• Đã gộp `pi_benchmark_comparison.json`, `pi_benchmark_raw/` và `scripts/benchmark_pi_phase_b.py` (protocol Mục 15) vào `dev_v2` qua merge commit `aaed0be`. |
 | **`feat/edge_device`** | **Module 2: Edge Device Runtime Engine** | **✅ Đã triển khai đầy đủ** | • Kiến trúc hướng đối tượng Dependency Injection (`PipelineRunner`).<br>• Bộ suy luận `YoloNcnnRunner` (SIMD NEON 4 luồng) & `YoloOnnxRunner`.<br>• Bám vết đa đối tượng `ByteTrackerWrapper`.<br>• Bộ máy ra quyết định: `PriorityScorer`, `TrackStateManager`, `NavigationPolicy`.<br>• Máy chủ âm thanh nền Web Audio qua HTTP (cổng 8080) và MediaSession API.<br>• Bộ công cụ `PipelineProfiler`, `StreamLoader`, `Visualizer`.<br>• Bộ unit tests toàn diện (`tests/test_decision.py`, `tests/test_onnx_runner.py`, v.v.). |
 | **`feature/fusion`** | **Mở rộng: Cảm biến Dung hợp** | **🔬 Nghiên cứu & Thực nghiệm** | • Thuật toán Kalman Filter dung hợp đa cảm biến ToF / Siêu âm (Ultrasonic) và Camera.<br>• Ước lượng khoảng cách vật cản dựa trên bounding box và cảm biến khoảng cách.<br>• Bộ đọc camera zero-latency (`FreshestCameraReader`). |
-| **`feat/tracking-experiments`** | **Tracking, fusion & báo cáo** | **🔬 Nhánh mở rộng** | • Bổ sung benchmark tracking, dữ liệu ground truth, fusion cảm biến và tài liệu/báo cáo dự án. |
-| **`dev_v2`**<br>*(Nhánh tích hợp hiện tại)* | **Tích hợp toàn hệ thống** | **🧩 Đã gộp các nhánh hiện có** | • Kết hợp model development, edge runtime, app web, fusion cảm biến và tracking experiments.<br>• Có model YOLOv8n `.pt`/`.onnx`/NCNN cùng các model NCNN YOLOv8n/s. |
+| **`feat/tracking-experiments`** | **Tracking, fusion & báo cáo** | **✅ Đã có log benchmark** | • Bổ sung benchmark tracking (`tracking_benchmark_report.md`), dữ liệu ground truth, fusion cảm biến và tài liệu/báo cáo dự án. |
+| **`dev_v2`**<br>*(Nhánh tích hợp hiện tại)* | **Tích hợp toàn hệ thống** | **✅ Đã hợp nhất đầy đủ** | • Kết hợp đầy đủ Module 1 (Phase A + Phase B `E0`–`E3`, `C0`–`C1`, `pi_benchmark_comparison.json`), Module 2 (Kalman Fusion, Free-Path Advisor, Fall Detector, MPU-6050/ToF/HC-SR04, ByteTrack 2-stage, Face Recognizer, VLM, TTS), `3_web_dashboard` (FastAPI + Frontend + Fine-tuning + SOS/VLM) và tracking benchmark. |
 | **`dev` / `main`** | **Các nhánh tích hợp trước** | **📚 Lịch sử phát triển** | • Giữ lại để đối chiếu lịch sử và các thay đổi tích hợp trước đó. |
 
 > [!NOTE]
@@ -126,13 +127,16 @@ blind-navigation/
 │   │   └── onnx_detector.py              # Detector suy luận qua ONNX Runtime (hỗ trợ NMS tự động)
 │   ├── 📁 reports/                       # Báo cáo thực nghiệm khoa học
 │   │   ├── phase_a_report.md             # Báo cáo nghiệm thu giai đoạn Phase A
-│   │   └── pipeline_run/                 # Báo cáo chi tiết pipeline ROD:
+│   │   ├── final_benchmark_summary.md    # Tổng hợp 12 cấu hình screening + 6 main ở 320×320 trên Pi 4B
+│   │   ├── improvement/                  # Phase B: KD vs SAT (E0-E3, C0-C1, native test, Pi benchmark)
+│   │   └── pipeline_run/                 # Báo cáo chi tiết pipeline ROD (640 & 320):
 │   │       ├── accuracy_reference_clean_test.json   # Độ chính xác 4 model trên clean test set
 │   │       ├── onnx_equivalence_report.json         # Kiểm định tương đương PyTorch <-> ONNX
 │   │       ├── ncnn_conversion_summary.json         # Tổng kết chuyển đổi NCNN FP32
+│   │       ├── ncnn_fp32_320_accuracy_report.json   # Độ chính xác native NCNN 320
 │   │       ├── int8_ptq_evaluation_report.json      # Báo cáo lượng tử hóa INT8 PTQ
 │   │       └── pareto_frontier_and_int8_report.json # Phân tích biên tối ưu Pareto Frontier
-│   ├── 📁 scripts/                       # 28 kịch bản tự động hóa từ A đến Z
+│   ├── 📁 scripts/                       # 38 file script tự động hóa (Phase A, Phase B & Pi benchmark)
 │   │   ├── execute_full_rod_pipeline.py  # Master pipeline chạy toàn bộ quy trình làm sạch, eval & export
 │   │   ├── convert_rod_labels.py         # Chuyển đổi nhãn polygon thành chuẩn YOLO bbox
 │   │   ├── create_rod_clean_dataset.py   # Khử rò rỉ và trùng lặp xuyên split
@@ -163,21 +167,29 @@ blind-navigation/
 │   └── README.md                         # Tài liệu chi tiết Module 1
 │
 ├── 📁 2_edge_device/                     # [MODULE 2] Phần mềm vận hành thời gian thực trên Raspberry Pi 4
+│   ├── 📁 core/                          # Kalman fusion, fusion engine, free-path advisor, baseline pipeline
 │   ├── 📁 modules/
-│   │   └── vision_local/                 # Bộ suy luận cục bộ thời gian thực
-│   │       ├── base_detector.py          # Abstract Base Class cho bộ nhận diện biên
-│   │       ├── yolo_ncnn_runner.py       # Bộ chạy YOLOv8 qua thư viện NCNN (4 luồng SIMD NEON)
-│   │       └── models/                   # Trọng số YOLOv8n PT/ONNX/NCNN và YOLOv8s NCNN
+│   │   ├── vision_local/                 # YoloOnnxRunner, YoloNcnnRunner, FaceRecognizer, FreshestCamera
+│   │   ├── vision_cloud/                 # Client gọi VLM đám mây / Ollama GPU
+│   │   ├── tracking/                     # ByteTracker 2-Stage IoU (ECCV 2022)
+│   │   ├── decision/                     # PriorityScorer, TrackStateManager, NavigationPolicy
+│   │   ├── audio/ & audio_tts/           # AudioManager, AsyncAudioBroker, Vietnamese labels & push client
+│   │   ├── safety/                       # FallDetector (4-stage FSM)
+│   │   ├── sensors/                      # Driver MPU-6050 (I2C), ToF VL53L1X, HC-SR04 (siêu âm)
+│   │   └── utils/                        # Profiler, StreamLoader, Visualizer
 │   ├── 📁 experiments/
-│   │   └── test_yolo_ncnn.py             # Script kiểm thử và benchmark trực tiếp với Camera OV5647/Webcam
-│   ├── 📁 core/                          # Pipeline và fusion cảm biến
-│   ├── 📁 modules/decision/              # Scoring rủi ro, trạng thái track, navigation policy
-│   ├── 📁 modules/utils/                 # Profiler, stream loader và visualizer
-│   └── main.py                           # Điểm khởi chạy thiết bị biên
+│   │   ├── tracking_benchmark/           # Bộ benchmark tracking độc lập (59 kịch bản/run đã đo)
+│   │   └── test_yolo_ncnn.py             # Script kiểm thử trực tiếp với Camera OV5647/Webcam
+│   ├── 📁 tests/                         # 12 bộ kiểm thử tự động
+│   └── main.py / pipeline_runner.py      # Điểm khởi chạy thiết bị biên
 │
-├── Ứng dụng giám sát người thân đã tách sang repo riêng: https://github.com/nck345/pbl6-web-app.git
-│   (Thiết bị Pi 4 chủ động đẩy telemetry/frame và nhận TTS/PTT qua WebSocket mà không cần clone mã nguồn web/app)
+├── 📁 3_web_dashboard/                   # [MODULE 3] Edge Web Dashboard (FastAPI + HTML/JS/CSS + WS/MJPEG)
+│   ├── 📁 backend/                       # app.py, engine.py, detectors.py, model_registry.py, tracker_manager.py,
+│   │                                     # training.py, tts_cache.py, hardware/ (camera, gps, ultrasonic, vlm_button, system_monitor)
+│   ├── 📁 frontend/                      # Giao diện điều khiển, radar, fine-tuning, SOS, VLM
+│   └── run.sh / README.md                # Khởi chạy trực tiếp trên Pi 4 hoặc PC
 │
+├── 📁 docs/                              # Tài liệu học thuật, lắp đặt phần cứng & SOP thực địa
 ├── patch_manifest.json                   # Báo cáo audit chuyển đổi 5,138 polygon sang YOLO bbox cho 24,326 file nhãn
 ├── rod_label_schema_audit.csv            # Bảng kiểm tra chi tiết từng file nhãn trong dataset ROD
 └── README.md                             # Tài liệu tổng quan này
@@ -231,9 +243,10 @@ Bốn mô hình kiến trúc YOLO tiên tiến nhất được kiểm thử trê
    - Kích thước chi tiết: YOLO26n (2.77 MB), YOLO9t (2.65 MB), YOLO12n (3.10 MB), YOLOv8n (3.19 MB).
 3. **Chuyển đổi NCNN FP32:**
    - Chuyển đổi thành công 4 mô hình sang định dạng NCNN (`.param` và `.bin`) tại `weights/ncnn/`, sẵn sàng tận dụng tập lệnh tăng tốc phần cứng ARM NEON SIMD 4 lõi trên Raspberry Pi 4.
-4. **Đóng gói bộ kiểm thử Raspberry Pi:**
-   - Tạo gói độc lập `artifacts/pi_phase_a.tar.gz` (38.4 MB) chứa toàn bộ weights, script thu thập nhiệt độ CPU, throttling và benchmark tự động.
-   - Trạng thái Raspberry Pi: Ghi nhận **Pending** và tách biệt độc lập với dữ liệu máy trạm, đảm bảo tính trung thực khoa học trước khi triển khai trên bo mạch thật.
+4. **Đóng gói & Benchmark thực tế trên Raspberry Pi 4B:**
+   - Gói triển khai standalone `artifacts/pi_phase_a.tar.gz` (38.4 MB) và `pi_deployment_package/`.
+   - **Phase A (320×320 screening & main trên Pi 4B):** Đã hoàn tất 12 cấu hình screening (30 warmup, 300 runs × 3) và 6 cấu hình main (50 warmup, 1,000 runs × 3), lưu tại `1_model_development/reports/final_benchmark_summary.md`. Nổi bật: `YOLO26n NCNN FP32` (`p50 = 84.289 ms`, `Danger Recall = 80.342%`), `YOLO26n ONNX INT8` (`p50 = 100.174 ms`, `2.770 MB`, `Danger Recall = 79.260%`).
+   - **Phase B (KD vs Safety-Aware Training & Pi 4B Mục 15):** Toàn bộ ablation `E0`–`E3`, xác nhận `C1` (YOLO12n), `pi_benchmark_comparison.json` và bảng benchmark phần cứng 3 artifact cuối đều đã có trên `dev_v2` và được tổng hợp tại [`1_model_development/README.md`](1_model_development/README.md).
 
 ---
 
@@ -255,12 +268,17 @@ Nhánh `dev_v2` giữ lại các thành phần edge runtime:
 
 ---
 
-## 🌐 7. Chi tiết Module 3: Web Dashboard Giám sát từ xa
+## 🌐 7. Chi tiết Module 3: Edge Web Dashboard (`3_web_dashboard/`)
 
-Module 3 được thiết kế nhằm phục vụ người thân hoặc người bảo trợ từ xa:
-- **`backend/`:** Dịch vụ Node.js / FastAPI lắng nghe bản tin Telemetry từ Raspberry Pi qua giao thức nhẹ MQTT (trạng thái pin, nhiệt độ SoC, tọa độ GPS, nhật ký cảnh báo nguy hiểm).
-- **`frontend/`:** Bảng điều khiển web (React/Vue) trực quan hóa thông số hệ thống, vẽ radar phân làn 3 làn ảo mô phỏng góc nhìn thời gian thực của người khiếm thị.
-- **`docker-compose.yml`:** Cấu hình khởi tạo trọn gói một lệnh cho Eclipse Mosquitto MQTT Broker, Backend API Server và Frontend Web Client.
+Module 3 được triển khai ngay trong `3_web_dashboard/` nhằm phục vụ demo, giám sát và điều khiển trực tiếp trên Raspberry Pi 4 hoặc PC (xem chi tiết tại [`3_web_dashboard/README.md`](3_web_dashboard/README.md)):
+- **`backend/` (FastAPI + Uvicorn):**
+  - Tự động phát hiện model từ `1_model_development/weights/` và `2_edge_device/modules/vision_local/models/` (NCNN FP32, ONNX FP32/INT8).
+  - Hot-swap model & tracker (`edge_bytetrack`, `sort`, `deepsort`, `raw_yolo`) ngay khi đang chạy.
+  - Quản lý phần cứng chịu lỗi (`hardware/`: camera, HC-SR04, GPS, nút bấm VLM, giám sát CPU/RAM/nhiệt độ).
+  - Tích hợp **SOS phát hiện té ngã**, **Cloud/Ollama VLM mô tả cảnh**, **Lazy TTS tiếng Việt**, **Geofence** và **Fine-tuning nền** (`training.py`, `requirements-training.txt`).
+  - Streaming thời gian thực qua MJPEG (`/api/video_feed`) và WebSocket (`/ws/telemetry`).
+- **`frontend/` (HTML/CSS/JS tĩnh):** Bảng điều khiển trực quan (video live, telemetry, đổi model/tracker, giả lập kịch bản, fine-tuning).
+- *(Ngoài ra, bản web/app giám sát từ xa của người thân cũng hỗ trợ tích hợp tách repo qua outbound push/WebSocket.)*
 
 ---
 
@@ -335,12 +353,26 @@ cd blind-navigation/2_edge_device
 python experiments/test_yolo_ncnn.py
 ```
 
-### 9.6. Chạy Runtime Pipeline trên `dev_v2`
-Chạy vòng lặp ByteTrack + phân làn + âm thanh nền:
+### 9.6. Chạy Runtime Pipeline hoặc Web Dashboard trên `dev_v2`
 ```bash
-cd 2_edge_device
-python main.py --source 0  # Chạy với Webcam/Camera
+# 1) Runtime CLI (ByteTrack + phân làn + âm thanh):
+cd blind-navigation/2_edge_device
+python main.py --source 0
+
+# 2) Edge Web Dashboard (FastAPI, cổng 8080):
+cd blind-navigation/3_web_dashboard
+./run.sh
 ```
+
+### 9.7. Kết quả thực nghiệm Tracking Benchmark (59 lượt kịch bản)
+Trích xuất trực tiếp từ [`2_edge_device/experiments/tracking_benchmark/results/tracking_benchmark_report.md`](2_edge_device/experiments/tracking_benchmark/results/tracking_benchmark_report.md):
+
+| Tracker | MOTA (%) | IDF1 (%) | IDSW | FPS | Latency (ms/frame) | Nói lặp (lần/phút) |
+| :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| `raw_yolo` | -16.0% | 1.0% | 10447 | 233.2 | 4.3 | 5.1 |
+| `sort` | 48.9% | 60.4% | 124 | 232.4 | 4.3 | 2.2 |
+| `deepsort` *(Sobel+HSV fallback)* | 49.5% | 61.1% | 106 | 228.8 | 4.4 | 2.0 |
+| **`edge_bytetrack` (PBL6)** | **57.2%** | **67.9%** | **89** | **233.4** | **4.3** | **1.9** |
 
 ---
 
@@ -350,3 +382,4 @@ Dự án được xây dựng và duy trì bởi nhóm nghiên cứu Đồ án P
 
 - **Bản quyền mã nguồn:** [MIT License](https://opensource.org/licenses/MIT)
 - **Tập dữ liệu ROD-Dataset:** Tuân thủ giấy phép phân phối học thuật theo nghiên cứu của Abtin Zandi et al. (arXiv:2611.00681).
+

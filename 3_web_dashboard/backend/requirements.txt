@@ -1,11 +1,13 @@
 # Dependencies cho BlindNav Edge Web Dashboard (Raspberry Pi 4 & PC)
 fastapi>=0.110.0
 uvicorn[standard]>=0.27.0
+python-multipart>=0.0.9
 pydantic>=2.5.0
 numpy>=1.22.0
 opencv-python-headless>=4.6.0
 PyYAML>=6.0
 psutil>=5.9.0
+gTTS>=2.5,<3
 
 # Optional hardware & AI runtimes (thiếu vẫn chạy bình thường kèm cảnh báo):
 # ncnn>=1.0.20230517        # Khuyến nghị cho Raspberry Pi 4 ARM NEON

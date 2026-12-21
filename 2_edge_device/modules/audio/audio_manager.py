@@ -35,22 +35,35 @@ from socketserver import ThreadingMixIn
 
 IS_MAC = platform.system() == "Darwin"
 
-# Tạo sẵn file âm thanh beep ngắn 50ms cho loa máy
-BEEP_WAV_PATH = "/tmp/pbl6_short_beep.wav"
+# Soft gentle beep (Task 2): 700 Hz sine, 130 ms, 15 ms fade-in/out, amp=6500 (~20% full-scale)
+BEEP_WAV_PATH = "/tmp/blind_nav_beep_soft.wav"
+_OLD_BEEP_WAV_PATHS = ("/tmp/pbl6_short_beep.wav", "/tmp/pbl6_beep_v2.wav")
 
 
 def _create_local_beep_wav():
-    """Tạo file wav tiếng bíp 50ms (tần số 1400Hz) chuẩn PCM 16-bit."""
+    """Tạo file wav tiếng bíp trầm êm 130ms (700Hz sine, amp=6500, fade 15ms) chuẩn PCM 16-bit."""
+    for old in _OLD_BEEP_WAV_PATHS:
+        try:
+            if os.path.exists(old):
+                os.remove(old)
+        except Exception:
+            pass
     try:
-        sample_rate = 22050
-        duration = 0.05
+        sample_rate = 16000
+        duration = 0.130
         n_samples = int(sample_rate * duration)
+        fade = max(1, int(sample_rate * 0.015))
         with wave.open(BEEP_WAV_PATH, "wb") as f:
             f.setnchannels(1)
             f.setsampwidth(2)
             f.setframerate(sample_rate)
             for i in range(n_samples):
-                val = int(28000.0 * math.sin(2.0 * math.pi * 1400.0 * (i / sample_rate)))
+                env = 1.0
+                if i < fade:
+                    env = i / float(fade)
+                elif i >= n_samples - fade:
+                    env = (n_samples - 1 - i) / float(fade)
+                val = int(6500.0 * env * math.sin(2.0 * math.pi * 700.0 * (i / sample_rate)))
                 f.writeframes(struct.pack("<h", val))
     except Exception:
         pass
@@ -58,27 +71,35 @@ def _create_local_beep_wav():
 
 _create_local_beep_wav()
 
-# Bảng dịch 1-2 từ khoá ngắn gọn cho người khiếm thị
-LABEL_SHORT_VI = {
-    "person": "Người",
-    "chair": "Ghế",
-    "dining table": "Bàn",
-    "table": "Bàn",
-    "stairs": "Cầu thang",
-    "door": "Cửa",
-    "pole": "Cột",
-    "bottle": "Chai nước",
-    "backpack": "Ba lô",
-    "bicycle": "Xe đạp",
-    "motorcycle": "Xe máy",
-    "car": "Ô tô",
-    "couch": "Ghế dài",
-    "bed": "Giường",
-    "tv": "Màn hình",
-    "laptop": "Máy tính",
-    "potted plant": "Chậu cây",
-    "vật cản": "Vật cản"
-}
+try:
+    from .vi_labels import (
+        CLASS_VI_MAP as LABEL_SHORT_VI,
+        normalize_label_vi,
+        resolve_audio_cache_path,
+    )
+except Exception:
+    normalize_label_vi = None
+    resolve_audio_cache_path = None
+    # Fallback dict (100% lowercase)
+    LABEL_SHORT_VI = {
+        "person": "Người",
+        "chair": "Ghế",
+        "dining table": "Bàn",
+        "table": "Bàn",
+        "stairs": "Cầu thang",
+        "door": "Cửa",
+        "pole": "Cột điện",
+        "electrical pole": "Cột điện",
+        "backpack": "Ba lô",
+        "bicycle": "Xe đạp",
+        "bike": "Xe đạp",
+        "motorcycle": "Xe máy",
+        "car": "Ô tô",
+        "couch": "Ghế dài",
+        "bed": "Giường",
+        "potted plant": "Chậu cây",
+        "vật cản": "Vật cản",
+    }
 
 LANE_SHORT_VI = {
     "center": "trước mặt",
@@ -182,6 +203,7 @@ HTML_PAGE = """<!DOCTYPE html>
                 u.lang = 'vi-VN';
                 u.rate = 1.05;
                 u.volume = 1.0; // Đặt âm lượng tối đa (100%) trên trình duyệt
+                u.volume = 1.0; // Đặt âm lượng tối đa (100%) trên trình duyệt
                 // Giữ reference toàn cục tránh Garbage Collector giải phóng sớm trên Chrome
                 activeUtterance = u;
                 u.onend = () => { activeUtterance = null; };
@@ -282,6 +304,14 @@ class VoiceRequestHandler(SimpleHTTPRequestHandler):
             self.end_headers()
             payload = self.manager_instance.get_telemetry()
             self.wfile.write(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
+        elif parsed.path == '/telemetry':
+            self.send_response(200)
+            self.send_header('Content-type', 'application/json')
+            self.send_header('Cache-Control', 'no-cache, no-store, must-revalidate')
+            self.send_header('Access-Control-Allow-Origin', '*')
+            self.end_headers()
+            payload = self.manager_instance.get_telemetry()
+            self.wfile.write(json.dumps(payload, ensure_ascii=False).encode('utf-8'))
         elif parsed.path == '/set_dist':
             query = parse_qs(parsed.query)
             if 'val' in query and self.manager_instance.dist_callback:
@@ -346,6 +376,27 @@ class VoiceRequestHandler(SimpleHTTPRequestHandler):
         else:
             self.send_error(404)
 
+    def do_POST(self):
+        parsed = urlparse(self.path)
+        if parsed.path == '/tts':
+            try:
+                length = int(self.headers.get('Content-Length', '0'))
+                raw = self.rfile.read(length) if length > 0 else b'{}'
+                obj = json.loads(raw.decode('utf-8'))
+                txt = str(obj.get('text', '')).strip()
+                ok = self.manager_instance.speak_priority(txt) if txt else False
+                self.send_response(200 if ok else 400)
+                self.send_header('Content-type', 'application/json')
+                self.send_header('Access-Control-Allow-Origin', '*')
+                self.end_headers()
+                self.wfile.write(json.dumps({"ok": ok, "text": txt}, ensure_ascii=False).encode('utf-8'))
+            except Exception as e:
+                self.send_response(400)
+                self.end_headers()
+                self.wfile.write(json.dumps({"ok": False, "error": str(e)}).encode('utf-8'))
+        else:
+            self.send_error(404)
+
 
 class ReusableThreadingHTTPServer(ThreadingMixIn, HTTPServer):
     """Máy chủ HTTP đa luồng (Multi-threaded) chống nghẽn luồng video feed."""
@@ -359,9 +410,15 @@ class AudioManager:
     """
 
     def __init__(self, port: int = 8080, guidance_cooldown_s: float = 2.5, enable_local_audio: bool = True, volume: int = 200):
+    def __init__(self, port: int = 8080, guidance_cooldown_s: float = 2.5, enable_local_audio: bool = True, volume: int = 200):
         self.port = port
         self.guidance_cooldown_s = guidance_cooldown_s
         self.enable_local_audio = enable_local_audio
+        # Biên độ âm lượng giọng đọc (espeak-ng: 0 đến 200, mặc định 200 = cực đại)
+        self.volume = max(0, min(200, volume))
+
+        # Tự động kích hoạt âm lượng ALSA hệ thống lên 100% nếu chạy trên Linux / Pi 4
+        self._boost_system_volume()
         # Biên độ âm lượng giọng đọc (espeak-ng: 0 đến 200, mặc định 200 = cực đại)
         self.volume = max(0, min(200, volume))
 
@@ -376,6 +433,10 @@ class AudioManager:
         self.speech_rate = 185
         self.speaker_volume = 100
         self.beep_enabled = True
+        self.speech_language = "vi"
+        self.speech_rate = 185
+        self.speaker_volume = 100
+        self.beep_enabled = True
 
         # Quản lý giọng nói dẫn hướng (Yêu cầu 3 & 5: Đọc 1 lần theo Track ID)
         self.announced_track_ids: Set[int] = set()
@@ -386,16 +447,24 @@ class AudioManager:
         # Tiến trình âm thanh cục bộ đang chạy
         self._current_proc: Optional[subprocess.Popen] = None
         self._current_is_priority: bool = False
+        self._current_is_priority: bool = False
         self._proc_lock = threading.Lock()
+        self._ptt_active: bool = False
+        self._ptt_proc: Optional[subprocess.Popen] = None
+        self._ptt_lock = threading.Lock()
+        self._priority_until: float = 0.0
         self._ptt_active: bool = False
         self._ptt_proc: Optional[subprocess.Popen] = None
         self._ptt_lock = threading.Lock()
         self._priority_until: float = 0.0
 
         # Web Streaming Frame & Telemetry
+        # Web Streaming Frame & Telemetry
         self._current_jpeg = None
         self._frame_id = 0
         self._frame_lock = threading.Lock()
+        self._telemetry_lock = threading.Lock()
+        self._telemetry = {}
         self._telemetry_lock = threading.Lock()
         self._telemetry = {}
         self.dist_callback = None
@@ -471,6 +540,17 @@ class AudioManager:
                 return dict(self._telemetry)
         return {"alert": self.get_alert_state()}
 
+    def update_telemetry(self, payload: dict):
+        """Lưu trạng thái telemetry mới nhất để phục vụ HTTP GET /telemetry."""
+        with self._telemetry_lock:
+            self._telemetry = dict(payload)
+
+    def get_telemetry(self) -> dict:
+        with self._telemetry_lock:
+            if self._telemetry:
+                return dict(self._telemetry)
+        return {"alert": self.get_alert_state()}
+
     # =========================================================================
     # YÊU CẦU 5: PHẢN HỒI PHÂN TẦNG (KHẨN CẤP vs DẪN HƯỚNG)
     # =========================================================================
@@ -478,6 +558,7 @@ class AudioManager:
     def trigger_emergency(self, distance_m: float):
         """
         KÊNH KHẨN CẤP (< 1.0m) (Yêu cầu 1 & 5):
+        - Ngắt ngay lập tức câu nói dẫn hướng đang nói (nhưng không ngắt giọng người thân/PTT).
         - Ngắt ngay lập tức câu nói dẫn hướng đang nói (nhưng không ngắt giọng người thân/PTT).
         - Phát tiếng bíp với tần số & nhịp tăng dần theo cự ly gần.
         """
@@ -487,14 +568,16 @@ class AudioManager:
         # 1. Ngắt câu dẫn hướng tự động (nhưng giữ lời nhắc/thoại từ người thân)
         if not self._current_is_priority:
             self._preempt_speech()
+        # 1. Ngắt câu dẫn hướng tự động (nhưng giữ lời nhắc/thoại từ người thân)
+        if not self._current_is_priority:
+            self._preempt_speech()
 
         # Khi đang phát giọng người thân (PTT hoặc lời nhắc web), tạm nhường loa để nghe rõ tiếng
         if self._ptt_active or self._current_is_priority or (time.time() < self._priority_until):
             return
 
-        # 2. Tính toán chu kỳ bíp tỉ lệ với khoảng cách (gần = bíp dồn dập)
-        # 0.1m -> 0.15s; 0.9m -> 0.50s
-        interval = max(0.12, min(0.55, 0.12 + distance_m * 0.40))
+        # 2. Spaced-out gentle beep interval (Task 2): 0.2m->0.65s | 0.5m->0.95s | 0.9m->1.35s
+        interval = max(0.60, min(1.50, 0.45 + distance_m * 1.0))
         now = time.time()
 
         if now - self.last_beep_time >= interval:
@@ -531,9 +614,17 @@ class AudioManager:
             if self._current_proc and self._current_proc.poll() is None:
                 return False
 
-        # Định dạng câu nói 1-2 từ khoá cực kỳ súc tích
-        obj_name = LABEL_SHORT_VI.get(class_name, class_name)
-        lane_name = LANE_SHORT_VI.get(lane, "trước mặt")
+        # Định dạng câu nói 1-2 từ khoá cực kỳ súc tích (whitelist + không bao giờ đọc tiếng Anh)
+        if normalize_label_vi is not None:
+            obj_name = normalize_label_vi(class_name)
+            if obj_name is None:
+                return False
+        else:
+            key = (class_name or "").strip().lower()
+            obj_name = LABEL_SHORT_VI.get(key)
+            if not obj_name:
+                return False
+        lane_name = LANE_SHORT_VI.get((lane or "").strip().lower(), "trước mặt")
         speech_text = f"{obj_name} {lane_name}"
 
         # Đánh dấu đã đọc và dọn dẹp bộ nhớ nếu lưu trữ quá nhiều
@@ -548,6 +639,31 @@ class AudioManager:
 
         # Đưa vào hàng đợi phát âm thanh tuần tự
         try:
+            self._speech_queue.put_nowait((speech_text, False))
+            return True
+        except queue.Full:
+            return False
+
+    def speak_priority(self, text: str) -> bool:
+        """Phát ngay lời nhắc thoại ưu tiên từ người thân (Web Dashboard)."""
+        msg = (text or "").strip()
+        if not msg:
+            return False
+        self._priority_until = time.time() + 4.0
+        self.last_voice_time = time.time()
+        self.guidance_id += 1
+        self.current_guidance_text = msg
+        print(f"📢 [NGƯỜI THÂN NHẮC]: '{msg}'")
+
+        # Ngắt câu dẫn hướng cũ & làm trống hàng đợi để phát ngay lời nhắc mới
+        self._preempt_speech()
+        while True:
+            try:
+                self._speech_queue.get_nowait()
+            except queue.Empty:
+                break
+        try:
+            self._speech_queue.put_nowait((msg, True))
             self._speech_queue.put_nowait((speech_text, False))
             return True
         except queue.Full:
@@ -633,12 +749,69 @@ class AudioManager:
                 except Exception:
                     pass
 
+    def start_ptt(self):
+        """Mở luồng phát âm thanh trực tiếp (PCM16 16kHz) khi người thân nhấn giữ micro."""
+        self._ptt_active = True
+        self._preempt_speech()
+        if not self.enable_local_audio or not shutil.which("aplay"):
+            return
+        with self._ptt_lock:
+            if self._ptt_proc is not None and self._ptt_proc.poll() is None:
+                return
+            try:
+                self._ptt_proc = subprocess.Popen(
+                    ["aplay", "-q", "-r", "16000", "-f", "S16_LE", "-c", "1", "-t", "raw"],
+                    stdin=subprocess.PIPE,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                )
+            except Exception:
+                self._ptt_proc = None
+
+    def feed_ptt_pcm(self, raw_pcm: bytes):
+        """Đưa các gói PCM16 từ Web Dashboard ra loa Raspberry Pi."""
+        if not self.enable_local_audio or not raw_pcm:
+            return
+        with self._ptt_lock:
+            proc = self._ptt_proc
+        if proc is None or proc.poll() is not None:
+            self.start_ptt()
+            with self._ptt_lock:
+                proc = self._ptt_proc
+        if proc is not None and proc.stdin is not None:
+            try:
+                proc.stdin.write(raw_pcm)
+                proc.stdin.flush()
+            except Exception:
+                self.stop_ptt()
+
+    def stop_ptt(self):
+        """Đóng luồng âm thanh Push-to-Talk."""
+        self._ptt_active = False
+        with self._ptt_lock:
+            proc = self._ptt_proc
+            self._ptt_proc = None
+        if proc is not None:
+            try:
+                if proc.stdin:
+                    proc.stdin.close()
+            except Exception:
+                pass
+            try:
+                proc.wait(timeout=0.5)
+            except Exception:
+                try:
+                    proc.terminate()
+                except Exception:
+                    pass
+
     # =========================================================================
     # QUẢN LÝ TIẾN TRÌNH ÂM THANH CỤC BỘ (ZERO OVERLAPPING GUARANTEE)
     # =========================================================================
 
     def _play_local_beep(self):
         """Phát 1 tiếng bíp cục bộ trên máy tính/Raspberry Pi."""
+        if not self.enable_local_audio or not self.beep_enabled:
         if not self.enable_local_audio or not self.beep_enabled:
             return
 
@@ -720,6 +893,67 @@ class AudioManager:
             except Exception:
                 pass
 
+    def _boost_system_volume(self):
+        """Tự động kích hoạt âm lượng ALSA lên 100% trên Raspberry Pi / Linux."""
+        if not (platform.system() == "Linux") or not shutil.which("amixer"):
+            return
+
+        def _worker():
+            controls = ["Master", "Headphone", "PCM", "Speaker"]
+            for ctrl in controls:
+                try:
+                    subprocess.run(["amixer", "sset", ctrl, "100%", "unmute"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                except Exception:
+                    pass
+            # Quét card rời (ví dụ USB Audio tại card 1, 2)
+            for card_idx in [1, 2]:
+                for ctrl in controls:
+                    try:
+                        subprocess.run(["amixer", "-c", str(card_idx), "sset", ctrl, "100%", "unmute"],
+                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                    except Exception:
+                        pass
+        threading.Thread(target=_worker, daemon=True, name="AlsaBoostWorker").start()
+
+    def set_system_volume(self, volume_pct: int):
+        """Áp dụng mức âm lượng loa thật trên Raspberry Pi qua PipeWire (wpctl) hoặc ALSA (amixer)."""
+        pct = max(0, min(100, int(volume_pct)))
+        self.speaker_volume = pct
+        if not self.enable_local_audio:
+            return
+        try:
+            if shutil.which("wpctl"):
+                subprocess.run(["wpctl", "set-mute", "@DEFAULT_AUDIO_SINK@", "0"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+                subprocess.run(["wpctl", "set-volume", "@DEFAULT_AUDIO_SINK@", f"{pct / 100.0:.2f}"],
+                               stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+            elif shutil.which("amixer"):
+                for ctrl in ("PCM", "Headphone", "Master"):
+                    subprocess.run(["amixer", "sset", ctrl, f"{pct}%", "unmute"],
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False)
+        except Exception:
+            pass
+
+    def apply_audio_config(self, audio_cfg: dict):
+        """Cập nhật thông số âm thanh từ Web Dashboard hoặc config.yaml."""
+        if not isinstance(audio_cfg, dict):
+            return
+        if "language" in audio_cfg:
+            self.speech_language = str(audio_cfg["language"] or "vi")
+        if "rate" in audio_cfg:
+            try:
+                self.speech_rate = max(100, min(260, int(audio_cfg["rate"])))
+            except Exception:
+                pass
+        if "beep_enabled" in audio_cfg:
+            self.beep_enabled = bool(audio_cfg["beep_enabled"])
+        if "speaker_volume" in audio_cfg:
+            try:
+                self.set_system_volume(int(audio_cfg["speaker_volume"]))
+            except Exception:
+                pass
+
     def _preempt_speech(self):
         """Ngắt ngay tiến trình nói khi có sự kiện khẩn cấp."""
         with self._proc_lock:
@@ -730,11 +964,13 @@ class AudioManager:
                     pass
                 self._current_proc = None
             self._current_is_priority = False
+            self._current_is_priority = False
 
     def _speech_worker(self):
         """Luồng chuyên trách phát âm thanh duy nhất để không bao giờ bị đè tiếng."""
         while self.is_running:
             try:
+                item = self._speech_queue.get(timeout=0.2)
                 item = self._speech_queue.get(timeout=0.2)
             except queue.Empty:
                 continue
@@ -748,35 +984,66 @@ class AudioManager:
                 continue
             if self.is_emergency and not is_priority:
                 continue  # Bỏ qua dẫn hướng tự động khi đang khẩn cấp
+            if isinstance(item, tuple):
+                text, is_priority = item
+            else:
+                text, is_priority = item, False
 
+            if not self.enable_local_audio or self._ptt_active:
+                continue
+            if self.is_emergency and not is_priority:
+                continue  # Bỏ qua dẫn hướng tự động khi đang khẩn cấp
+
+            proc = None
             proc = None
             with self._proc_lock:
                 self._current_is_priority = is_priority
                 try:
-                    if IS_MAC:
+                    cached_wav = (
+                        resolve_audio_cache_path(text)
+                        if (getattr(self, "use_wav_cache", True) and resolve_audio_cache_path is not None)
+                        else None
+                    )
+                    if cached_wav is not None and shutil.which("aplay"):
+                        self._current_proc = subprocess.Popen(
+                            ["aplay", "-q", str(cached_wav)],
+                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                        )
+                    elif IS_MAC:
                         self._current_proc = subprocess.Popen(
                             ["say", "-v", "Linh", text],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                     elif shutil.which("espeak-ng"):
+                        voice_arg = "vi+f3" if str(self.speech_language).lower().startswith("vi") else self.speech_language
                         self._current_proc = subprocess.Popen(
-                            ["espeak-ng", "-v", self.speech_language, "-a", str(self.volume), "-s", str(self.speech_rate), text],
+                            ["espeak-ng", "-v", voice_arg, "-a", "200", "-s", "165", "-p", "55", text],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                     elif shutil.which("espeak"):
+                        voice_arg = "vi+f3" if str(self.speech_language).lower().startswith("vi") else self.speech_language
                         self._current_proc = subprocess.Popen(
-                            ["espeak", "-v", self.speech_language, "-a", str(self.volume), "-s", str(self.speech_rate), text],
+                            ["espeak", "-v", voice_arg, "-a", "200", "-s", "165", "-p", "55", text],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
                         )
                 except Exception:
                     self._current_proc = None
                 proc = self._current_proc
+                proc = self._current_proc
 
+            if proc:
             if proc:
                 try:
                     proc.wait(timeout=4.0)
+                    proc.wait(timeout=4.0)
                 except Exception:
                     self._preempt_speech()
+            with self._proc_lock:
+                if self._current_proc is proc:
+                    self._current_proc = None
+                self._current_is_priority = False
+                if is_priority:
+                    self._priority_until = 0.0
             with self._proc_lock:
                 if self._current_proc is proc:
                     self._current_proc = None
@@ -787,7 +1054,7 @@ class AudioManager:
     def get_alert_state(self) -> dict:
         """Đóng gói trạng thái gửi cho Web Dashboard."""
         if self.is_emergency:
-            interval = max(0.12, min(0.55, 0.12 + self.emergency_distance * 0.40))
+            interval = max(0.60, min(1.50, 0.45 + self.emergency_distance * 1.0))
             return {
                 "mode": "emergency",
                 "text": "DỪNG LẠI!",
@@ -808,6 +1075,7 @@ class AudioManager:
 
     def stop(self):
         self.is_running = False
+        self.stop_ptt()
         self.stop_ptt()
         self._preempt_speech()
         if self.server:

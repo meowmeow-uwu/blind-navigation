@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="vi" data-theme="dark">
+<html lang="vi" data-theme="light">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="/static/styles.css?v=6.0">
+<link rel="stylesheet" href="/static/styles.css?v=6.8">
 </head>
 <body>
 <canvas id="bg-canvas"></canvas>
@@ -31,6 +31,10 @@
 			<button class="tab act" data-tab="live">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
 				Tổng quan &amp; AI
+			</button>
+			<button class="tab" data-tab="train">
+				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M5 17v3h14v-3"/></svg>
+				Fine-tuning Model
 			</button>
 			<button class="tab" data-tab="map">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-5.6-7-11a7 7 0 1 1 14 0c0 5.4-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg>
@@ -84,7 +88,7 @@
 				<span class="met">CPU <strong id="h_cpu">--</strong></span>
 				<span class="met">TEMP <strong id="h_tmp">--</strong></span>
 				<button class="pill-btn on" id="b_bg" type="button"><span class="pill-dot"></span><span id="t_bg">Nền 3D</span></button>
-				<button class="pill-btn" id="b_thm" type="button"><span id="t_thm">Chế độ Sáng</span></button>
+				<button class="pill-btn" id="b_thm" type="button"><span id="t_thm">Chế độ Tối</span></button>
 			</div>
 		</header>
 
@@ -185,6 +189,7 @@
 										<option value="video">Video mẫu</option>
 										<option value="standby">Standby</option>
 									</select>
+									<button class="btn sm pri" id="b_vlm_toggle" type="button" title="Bấm để bật mô tả VLM cực ngắn; bấm lần nữa để tắt">Mô tả VLM</button>
 									<button class="btn sm" id="b_snp" type="button">Chụp ảnh</button>
 									<button class="btn sm" id="b_ful" type="button">Toàn màn hình</button>
 								</div>
@@ -212,6 +217,10 @@
 									<span class="tag inf" id="fp_ttc">TTC: ∞</span>
 								</div>
 							</div>
+							<div class="fp-meta" id="vlm_bar" style="margin-top:8px;padding:7px 10px;border-radius:8px;background:var(--srf-in);display:flex;align-items:center;gap:8px">
+								<span class="tag" id="vlm_state">VLM: TẮT</span>
+								<span id="vlm_txt" style="font-size:12.5px;color:var(--tx);flex:1">Bấm nút "Mô tả VLM" để phân tích cảnh ngắn gọn (qwen2.5vl:3b).</span>
+							</div>
 							<div class="scn_b">
 								<span class="lbl">Test kịch bản nhanh (khi thiếu cảm biến):</span>
 								<button class="btn xs" data-scn="normal">Bình thường</button>
@@ -232,6 +241,9 @@
 								</div>
 							</div>
 							<div class="mut mb" id="tts_last" style="font-family:var(--mono);font-size:11.5px">Câu cảnh báo gần nhất: --</div>
+							<label class="fld">Âm lượng loa <span id="speaker_volume_value">100%</span>
+								<input id="speaker_volume" type="range" min="0" max="100" value="100">
+							</label>
 							<div class="tts_r">
 								<input type="text" id="i_tts" placeholder="Nhập lời nhắc phát ra loa (VD: Dừng lại có xe máy phía trước)">
 								<button class="btn pri" id="b_tts" type="button">Phát TTS</button>
@@ -288,6 +300,68 @@
 							<div class="rad_w"><canvas id="c_min" width="360" height="175"></canvas></div>
 							<div class="mut" id="m_crd" style="font-family:var(--mono);font-size:11px">GPS: --, --</div>
 						</div>
+					</div>
+				</div>
+			</section>
+
+			<section class="pg" id="p_train">
+				<div class="cfg_top">
+					<div>
+						<h2 class="h2">Fine-tuning YOLO từ Dashboard</h2>
+						<p class="mut">Chọn một hoặc nhiều ảnh. Checkpoint đã chọn sẽ tự tạo nhãn vật thể rồi fine-tune trên các ảnh đó.</p>
+					</div>
+				</div>
+				<div class="grd_2">
+					<div class="crd">
+						<div class="c_tt mb">Cấu hình huấn luyện</div>
+						<div class="train-form">
+							<label class="fld">Ảnh huấn luyện
+								<input id="train_images" type="file" accept="image/jpeg,image/png,image/webp,image/bmp" multiple required>
+							</label>
+							<div class="mut" id="train_image_summary">Có thể chọn tối đa 200 ảnh JPG, PNG, BMP hoặc WebP. Nhãn được tạo tự động từ model đã chọn.</div>
+						<div class="mut">Class hiện có được checkpoint tự gán nhãn. Class mới được YOLO-World tự tìm bounding box.</div>
+							<label class="fld">Checkpoint PyTorch (.pt)
+								<select id="train_model"><option value="">Đang tải model...</option></select>
+							</label>
+							<label class="fld">Class mới (mỗi dòng một tên, tùy chọn)
+								<textarea id="train_new_classes" rows="3" placeholder="Ví dụ: bậc thềm"></textarea>
+							</label>
+							<label class="fld">Mô tả tiếng Anh cho từng class (cùng thứ tự, tùy chọn)
+								<textarea id="train_text_prompts" rows="3" placeholder="Ví dụ: stair step"></textarea>
+							</label>
+							<div class="mut">YOLO-World tự tạo nhãn từ mô tả. Nếu để trống, hệ thống dùng tên class. Nên dùng mô tả tiếng Anh và nhiều ảnh rõ vật thể.</div>
+							<div class="train-options">
+								<label class="fld">Epoch<input id="train_epochs" type="number" min="1" max="300" value="50"></label>
+								<label class="fld">Kích thước ảnh
+									<select id="train_imgsz"><option value="320">320 (nhẹ hơn)</option><option value="640">640</option></select>
+								</label>
+							</div>
+							<div class="mut" id="train_runtime_note">Đang kiểm tra môi trường huấn luyện...</div>
+							<button class="btn pri" id="b_start_training" type="button" disabled>Bắt đầu fine-tuning</button>
+						</div>
+					</div>
+					<div class="crd">
+						<div class="c_hd">
+							<div class="c_tt">Tiến trình</div>
+							<span class="tag" id="train_state">Chưa chạy</span>
+						</div>
+						<div id="train_job_message" class="mut">Chọn dataset, class và model để bắt đầu.</div>
+						<div class="train-progress"><div id="train_progress_bar"></div></div>
+						<div class="train-stats" id="train_job_stats"></div>
+						<div class="mut" id="train_activation"></div>
+						<div id="train_review_panel" hidden>
+							<p class="mut">Kiểm tra bounding box tự động trên từng ảnh trước khi train.</p>
+							<div class="mut" id="train_review_classes"></div>
+							<img id="train_review_image" alt="Ảnh gán nhãn tự động" style="max-width:100%;height:auto">
+							<div class="train-options">
+								<button class="btn" id="train_review_prev" type="button">Ảnh trước</button>
+								<span id="train_review_index"></span>
+								<button class="btn" id="train_review_next" type="button">Ảnh sau</button>
+							</div>
+							<button class="btn pri" id="train_review_approve" type="button">Xác nhận huấn luyện</button>
+							<button class="btn" id="train_review_cancel" type="button">Hủy</button>
+						</div>
+						<pre class="train-log" id="train_job_logs">Log fine-tuning sẽ hiển thị tại đây.</pre>
 					</div>
 				</div>
 			</section>
@@ -437,6 +511,21 @@
 							<label class="fld">GPS Baudrate<select id="cfg_gps_baud"><option value="9600">9600 (NEO-6M/7M/8M)</option><option value="38400">38400</option><option value="115200">115200</option><option value="4800">4800</option></select></label>
 						</div>
 					</div>
+					<div class="crd" style="grid-column:1 / -1">
+						<div class="c_tt mb">3. Ngưỡng Cảnh báo Té ngã (MPU-6050 4 giai đoạn — áp dụng ngay)</div>
+						<div class="frm_g">
+							<label class="fld">Rơi tự do FREE_FALL |a| &lt; (g)<input type="number" step="0.05" id="cfg_fall_ff_g" min="0.05" max="0.95"></label>
+							<label class="fld">Thời gian rơi tối thiểu (ms)<input type="number" step="10" id="cfg_fall_ff_ms" min="20" max="500"></label>
+							<label class="fld">Va chạm sau rơi tự do |a| &gt; (g)<input type="number" step="0.1" id="cfg_fall_imp_g" min="1.2" max="8.0"></label>
+							<label class="fld">Va chạm cực mạnh (bỏ qua rơi) |a| &gt; (g)<input type="number" step="0.1" id="cfg_fall_strong_g" min="1.5" max="8.0"></label>
+							<label class="fld">Góc nghiêng thay đổi Δθ &gt; (°)<input type="number" step="5" id="cfg_fall_tilt" min="15" max="120"></label>
+							<label class="fld">Bất động xác nhận té ngã (giây)<input type="number" step="0.1" id="cfg_fall_still_s" min="0.2" max="10"></label>
+							<label class="fld">Sai số gia tốc bất động ||a|-1g| &lt; (g)<input type="number" step="0.05" id="cfg_fall_still_g" min="0.05" max="1.0"></label>
+							<label class="fld">Ngưỡng con quay bất động |g| &lt; (°/s)<input type="number" step="5" id="cfg_fall_still_gyro" min="5" max="120"></label>
+							<label class="fld">Đếm ngược trước khi SOS (giây)<input type="number" step="1" id="cfg_fall_countdown" min="2" max="60"></label>
+							<label class="fld">Ngưỡng lắc đầu hủy SOS |gz| &gt; (°/s)<input type="number" step="5" id="cfg_fall_cancel_gyro" min="40" max="300"></label>
+						</div>
+					</div>
 				</form>
 			</section>
 		</main>
@@ -466,6 +555,6 @@
 
 <div id="toast-box"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="/static/app.js?v=6.0"></script>
+<script src="/static/app.js?v=6.8"></script>
 </body>
 </html>

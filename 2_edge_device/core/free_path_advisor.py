@@ -68,8 +68,41 @@ IGNORED_CLASSES = {"road", "building", "pedestrian crosswalk", "traffic sign", "
 ZONE_VI = {"LEFT": "bên trái", "CENTER": "trước mặt", "RIGHT": "bên phải"}
 
 
+try:
+    from modules.audio.vi_labels import normalize_label_vi as _shared_normalize_label_vi
+except Exception:
+    _shared_normalize_label_vi = None
+
+
 def vi_name(class_name: str) -> str:
-    return VI_OBJECT_NAMES.get((class_name or "").strip().lower(), class_name or "vật cản")
+    if _shared_normalize_label_vi is not None:
+        res = _shared_normalize_label_vi(class_name)
+        return res.lower() if res is not None else "vật cản"
+    return VI_OBJECT_NAMES.get((class_name or "").strip().lower(), "vật cản")
+
+
+def format_approach_phrase(
+    class_name: str,
+    zone: str,
+    distance_m: Optional[float],
+    *,
+    ultrasonic_measured: bool = False,
+) -> str:
+    """Say what obstacle is where; include distance only for a sonar measurement."""
+    direction = {"LEFT": "bên trái", "CENTER": "phía trước", "RIGHT": "bên phải"}.get(
+        (zone or "").upper(), "phía trước"
+    )
+    phrase = f"Có {vi_name(class_name)} {direction}"
+    if ultrasonic_measured and distance_m is not None and math.isfinite(float(distance_m)) and float(distance_m) > 0:
+        distance = f"cách {float(distance_m):.1f}".replace(".", ",") + " mét"
+        phrase += f", {distance}"
+    return phrase + "."
+
+
+def is_whitelisted_obstacle(class_name: str) -> bool:
+    if _shared_normalize_label_vi is not None:
+        return _shared_normalize_label_vi(class_name) is not None
+    return (class_name or "").strip().lower() not in IGNORED_CLASSES
 
 
 def map_corridor_zone(
@@ -146,17 +179,24 @@ class FreePathAdvisor:
         self.p1_center_max_m = float(cfg.get("p1_center_max_m", 2.5))
         self.ttc_warn_sec = float(cfg.get("ttc_warn_sec", 3.5))
         self.p2_side_max_m = float(cfg.get("p2_side_max_m", 2.0))
-        self.track_cooldown_s = float(cfg.get("track_cooldown_s", 4.0))
-        self.p2_cooldown_s = float(cfg.get("p2_cooldown_s", 5.0))
+        self.track_cooldown_s = float(cfg.get("track_cooldown_s", 8.0))
+        self.p2_cooldown_s = float(cfg.get("p2_cooldown_s", 10.0))
+        self.semantic_cooldown_s = float(cfg.get("semantic_cooldown_s", 10.0))
+        self.phrase_cooldown_s = float(cfg.get("phrase_cooldown_s", 8.0))
         self.redistance_delta_m = float(cfg.get("redistance_delta_m", 0.5))
 
         # Track ID -> (last_time_monotonic, last_distance_m, last_priority)
         self._history: Dict[int, Tuple[float, float, str]] = {}
+        # Global Track-ID-independent semantic cooldown: (label_vi, zone) -> (last_ts, last_dist)
+        self._semantic_history: Dict[Tuple[str, str], Tuple[float, float]] = {}
+        self._phrase_history: Dict[str, float] = {}
         self._last_p0_time: float = -100.0
         self._last_untracked_time: float = -100.0
 
     def reset(self) -> None:
         self._history.clear()
+        self._semantic_history.clear()
+        self._phrase_history.clear()
         self._last_p0_time = -100.0
         self._last_untracked_time = -100.0
 
@@ -227,6 +267,8 @@ class FreePathAdvisor:
             cls_name = str(_get_field(raw, "class_name", "vật cản"))
             if cls_name.strip().lower() in IGNORED_CLASSES:
                 continue
+            if not is_whitelisted_obstacle(cls_name):
+                continue
 
             bbox = _get_field(raw, "bbox", None)
             zone = _get_field(raw, "zone", None)
@@ -263,6 +305,9 @@ class FreePathAdvisor:
                 "class_name": cls_name,
                 "zone": zone,
                 "distance_m": dist_val,
+                "ultrasonic_measured": str(_get_field(raw, "source", "")).lower() in {
+                    "ultrasonic_only", "ultrasonic_recalled", "fused_us+cam", "us_hold"
+                },
                 "ttc_sec": ttc,
             }
 
@@ -287,6 +332,7 @@ class FreePathAdvisor:
                 "class_name": "vật cản",
                 "zone": "CENTER",
                 "distance_m": float(us_distance_m),
+                "ultrasonic_measured": True,
                 "ttc_sec": math.inf,
             }))
 
@@ -311,13 +357,11 @@ class FreePathAdvisor:
             ranked_p0.sort(key=lambda x: (x[0], x[1]))
             top = ranked_p0[0][2]
             d = top["distance_m"]
-            obj_vi = vi_name(top["class_name"])
-            is_ttc_urgent = math.isfinite(top["ttc_sec"]) and top["ttc_sec"] < self.ttc_urgent_sec
-            if is_ttc_urgent:
-                text = f"Cẩn thận! {obj_vi.capitalize()} lao tới {ZONE_VI.get(top['zone'], 'trước mặt')}!"
-            else:
-                text = f"Dừng lại! Có {obj_vi} {d:.1f} mét!" if d is not None else f"Dừng lại! Có {obj_vi} rất gần!"
-            beep_iv = max(0.12, min(0.45, 0.12 + (d if d is not None else 0.5) * 0.35))
+            text = format_approach_phrase(
+                top["class_name"], top["zone"], d,
+                ultrasonic_measured=top["ultrasonic_measured"],
+            )
+            beep_iv = max(0.60, min(1.50, 0.45 + (d if d is not None else 0.5) * 1.0))
             speak = self._can_announce(top["track_id"], d if d is not None else 0.5, "P0", ts)
             return NavigationCue(
                 priority="P0",
@@ -340,16 +384,10 @@ class FreePathAdvisor:
             ranked_p1.sort(key=lambda x: (x[0], x[1]))
             top = ranked_p1[0][2]
             d = top["distance_m"]
-            obj_vi = vi_name(top["class_name"])
-            d_txt = f" {d:.1f} mét" if d is not None else ""
-            if free_dir == "RIGHT":
-                text = f"Trước mặt có {obj_vi}{d_txt}, bên phải trống."
-            elif free_dir == "LEFT":
-                text = f"Trước mặt có {obj_vi}{d_txt}, bên trái trống."
-            elif free_dir == "STOP_OR_SLOW":
-                text = f"Trước mặt có {obj_vi}{d_txt}, hai bên hẹp, đi chậm."
-            else:
-                text = f"Chú ý {obj_vi} {ZONE_VI.get(top['zone'], 'trước mặt')}{d_txt}."
+            text = format_approach_phrase(
+                top["class_name"], top["zone"], d,
+                ultrasonic_measured=top["ultrasonic_measured"],
+            )
             speak = self._can_announce(top["track_id"], d if d is not None else 1.5, "P1", ts)
             return NavigationCue(
                 priority="P1",
@@ -372,10 +410,10 @@ class FreePathAdvisor:
             ranked_p2.sort(key=lambda x: (x[1], x[0]))
             top = ranked_p2[0][2]
             d = top["distance_m"]
-            obj_vi = vi_name(top["class_name"])
-            side = ZONE_VI.get(top["zone"], "bên cạnh").capitalize()
-            d_txt = f" {d:.1f} mét" if d is not None else ""
-            text = f"{side} có {obj_vi}{d_txt}."
+            text = format_approach_phrase(
+                top["class_name"], top["zone"], d,
+                ultrasonic_measured=top["ultrasonic_measured"],
+            )
             speak = self._can_announce(top["track_id"], d if d is not None else 2.0, "P2", ts)
             return NavigationCue(
                 priority="P2",

@@ -65,3 +65,16 @@ python3 test_tracking_benchmark_pipeline.py
 ```
 *(Tự động sinh dữ liệu kiểm thử, chạy 4 tracker, kiểm tra 15 cột log CSV và xác nhận các chỉ số MOTA/IDF1).*
 
+---
+
+## 4. Kết Quả Thực Nghiệm Hiện Có (59 kịch bản/run)
+
+Trích xuất từ báo cáo tự động [`results/tracking_benchmark_report.md`](results/tracking_benchmark_report.md):
+
+| Thuật toán Tracker | Thành phần Re-ID | MOTA (%) | IDF1 (%) | ID Switches (IDSW) | FPS thực tế | Latency (ms/frame) | Tỷ lệ nói lặp (lần/phút) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Raw YOLO (Không tracker)** | Không | -16.0% | 1.0% | 10447 | 233.2 FPS | 4.3 ms | 5.1 lần/phút |
+| **SORT (Bewley et al., 2016)** | Không | 48.9% | 60.4% | 124 | 232.4 FPS | 4.3 ms | 2.2 lần/phút |
+| **DeepSORT (Wojke et al., 2017)** | Sobel+HSV_Fallback (Chưa nạp ONNX CNN) | 49.5% | 61.1% | 106 | 228.8 FPS | 4.4 ms | 2.0 lần/phút |
+| **Edge ByteTrack (PBL6)** | Không (2-Stage IoU) | **57.2%** | **67.9%** | **89** | **233.4 FPS** | **4.3 ms** | **1.9 lần/phút** |
+

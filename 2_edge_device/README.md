@@ -48,29 +48,56 @@ flowchart TD
 ```text
 2_edge_device/
 ├── configs/                             # File tham số cấu hình hệ thống
-│   ├── default_config.yaml              # Cấu hình ngưỡng model, tracker, camera, policy
-│   └── class_weights.yaml               # Bảng trọng số nguy hại cho 80 lớp COCO
+│   ├── class_weights.yaml               # Bảng trọng số nguy hại cho các lớp vật thể
+│   ├── config.yaml                      # Cấu hình runtime mở rộng (fusion, sensors, audio)
+│   └── default_config.yaml              # Cấu hình ngưỡng model, tracker, camera, policy
 │
-├── core/                                # Không gian mở rộng logic lõi phần cứng (ToF/IMU)
+├── core/                                # Lõi dung hợp cảm biến & ra quyết định thời gian thực
+│   ├── baseline_pipeline.py             # Pipeline cơ sở (baseline) để đối sánh
+│   ├── kalman_fusion.py                 # Bộ lọc Kalman 2 trạng thái [d, ḋ], TTC & online scale calibration
+│   ├── fusion_engine.py                 # Engine hợp nhất Camera + cảm biến khoảng cách
+│   └── free_path_advisor.py             # Chỉ lối đi trống 3 vùng (LEFT/CENTER/RIGHT) & ưu tiên P0/P1/P2
 │
 ├── modules/                             # Các khối chức năng độc lập (Modular Architecture)
 │   ├── vision_local/                    # Nhận diện & Bám vết cục bộ (Real-time Vision)
 │   │   ├── base_detector.py             # Lớp trừu tượng BaseDetector
-│   │   ├── yolo_onnx_runner.py          # Bộ suy luận YOLOv8 bằng ONNX Runtime đa luồng
-│   │   ├── yolo_ncnn_runner.py          # Bộ suy luận YOLOv8 bằng NCNN FP16 tối ưu ARM
-│   │   ├── tracker.py                   # Bộ bám vết ByteTrackerWrapper (Supervision 0.30+)
-│   │   └── models/                      # Trọng số mô hình (.onnx, .bin, .param, .pt)
+│   │   ├── onnx_detector.py             # Wrapper ONNX dùng chung
+│   │   ├── yolo_onnx_runner.py          # Bộ suy luận YOLO bằng ONNX Runtime đa luồng
+│   │   ├── yolo_ncnn_runner.py          # Bộ suy luận YOLO bằng NCNN tối ưu ARM NEON
+│   │   ├── tracker.py                   # Bộ bám vết ByteTrackerWrapper (Supervision)
+│   │   ├── face_recognizer.py           # Nhận diện khuôn mặt bất đồng bộ (AsyncFaceRecognizer)
+│   │   ├── freshest_camera.py           # Bộ đọc camera zero-latency
+│   │   ├── synthetic_camera.py          # Camera giả lập cho kiểm thử offline
+│   │   └── models/                      # Trọng số mô hình cục bộ (.onnx, .bin, .param, .pt)
+│   │
+│   ├── tracking/                        # Bám vết nhẹ tự cài đặt chuẩn ByteTrack
+│   │   └── byte_tracker.py              # ByteTrack 2-Stage IoU Association (ECCV 2022) + chống nói lặp
 │   │
 │   ├── decision/                        # Bộ não quyết định & Điều hướng an toàn
 │   │   ├── priority_scorer.py           # Tính điểm rủi ro kết hợp Class + Position + Size
 │   │   ├── track_state_manager.py       # Quản lý Cooldown, Preemption và Auto-eviction theo Track
 │   │   └── navigation_policy.py         # Phân làn 3 vùng (Trái - Giữa - Phải) & sinh lệnh tiếng Việt
 │   │
-│   ├── audio/                           # Bộ phát thanh âm thanh độ trễ thấp
-│   │   └── audio_broker.py              # AsyncAudioBroker: HTTP server + espeak-ng + MediaSession
+│   ├── audio/                           # Bộ phát thanh âm thanh độ trễ thấp & đồng bộ dashboard
+│   │   ├── audio_broker.py              # AsyncAudioBroker: HTTP server + espeak-ng + MediaSession
+│   │   ├── audio_manager.py             # Quản lý hàng đợi TTS & phát âm thanh ưu tiên
+│   │   ├── dashboard_audio_client.py    # Client nhận/phát âm thanh từ dashboard
+│   │   ├── edge_push_client.py          # Client đẩy telemetry/frame ra ngoài
+│   │   └── vi_labels.py                 # Ánh xạ nhãn vật cản sang tiếng Việt
+│   │
+│   ├── audio_tts/                       # Bridge tương thích tới AudioManager cốt lõi
+│   │   └── audio_manager.py
+│   │
+│   ├── safety/                          # An toàn & cảnh báo khẩn cấp
+│   │   └── fall_detector.py             # Máy trạng thái phát hiện té ngã 4 bước (4-Stage Fall FSM)
+│   │
+│   ├── sensors/                         # Driver cảm biến phần cứng (có chế độ giả lập khi thiếu thiết bị)
+│   │   ├── mpu6050_driver.py            # Driver IMU GY-521 (MPU-6050) qua I2C1 (50 Hz, complementary filter)
+│   │   ├── tof_vl53l1x.py               # Driver cảm biến laser ToF VL53L1X
+│   │   └── ultrasonic_hcsr04.py         # Driver siêu âm HC-SR04 bất đồng bộ đa luồng (30-50 Hz)
 │   │
 │   ├── vision_cloud/                    # Trợ lý ngôn ngữ thị giác đám mây (On-demand)
-│   │   └── vision_cloud_runner.py       # Client gọi Qwen-VL / LLaVA / Gemini qua API
+│   │   └── vision_cloud_runner.py       # Client gọi Qwen-VL / LLaVA / Gemini / Ollama GPU qua API
 │   │
 │   └── utils/                           # Các công cụ hỗ trợ
 │       ├── profiler.py                  # Đo đạc latency 5 công đoạn và vẽ HUD
@@ -78,17 +105,28 @@ flowchart TD
 │       └── visualizer.py                # Vẽ BBox, highlight Top-1, banner cảnh báo
 │
 ├── experiments/                         # Các kịch bản thử nghiệm độc lập
+│   ├── tracking_benchmark/              # Suite benchmark 4 tracker (59 kịch bản/run đã có báo cáo)
 │   ├── exp_onnx_tracker_pipeline.py     # Thử nghiệm trọn vẹn pipeline ONNX + Tracker
-│   ├── exp_yolo_phone_alert.py          # Thử nghiệm phát âm thanh sang điện thoại qua Web
 │   ├── export_onnx.py                   # Script xuất ONNX từ file PyTorch
-│   └── local_voice_server.py            # Server giọng nói độc lập
+│   └── test_yolo_ncnn.py                # Script kiểm thử NCNN trực tiếp với Camera
 │
-├── tests/                               # Bộ Unit Test tự động
+├── tests/                               # 12 bộ Unit Test tự động
+│   ├── test_audio_queue.py              # Kiểm thử hàng đợi âm thanh
+│   ├── test_baseline.py                 # Kiểm thử baseline pipeline
 │   ├── test_decision.py                 # Kiểm thử Scorer, State Manager và Policy
+│   ├── test_detector_output.py          # Kiểm thử schema output detector
+│   ├── test_edge_bridge.py              # Kiểm thử bridge edge <-> dashboard
+│   ├── test_fix_audio.py                # Kiểm thử hồi quy audio
 │   ├── test_onnx_runner.py              # Kiểm thử Output Shape và NMS của ONNX Runner
 │   ├── test_pipeline_runner.py          # Kiểm thử vòng lặp PipelineRunner
-│   └── test_tracker_and_profiler.py     # Kiểm thử ByteTrack và Profiler
+│   ├── test_task1_features.py           # Kiểm thử free-path advisor & fall detection
+│   ├── test_task3_features.py           # Kiểm thử các tính năng mở rộng
+│   ├── test_tracker_and_profiler.py     # Kiểm thử ByteTrack và Profiler
+│   └── test_tracker_twostage.py         # Kiểm thử ByteTrack 2-Stage
 │
+├── deployment_config.yaml               # Cấu hình triển khai model tốt nhất
+├── best_model_inference.py              # Script suy luận model tốt nhất
+├── integration_soak_test.py             # Soak test tích hợp
 ├── pipeline_runner.py                   # Lớp thực thi Pipeline chuẩn Dependency Injection
 └── main.py                              # Điểm khởi chạy chính thức với CLI arguments
 ```
@@ -260,4 +298,22 @@ python tests/test_tracker_and_profiler.py
 
 # Kiểm thử chu trình PipelineRunner
 python tests/test_pipeline_runner.py
+
+# Hoặc chạy toàn bộ 12 file test bằng pytest:
+pytest tests/ -v
 ```
+
+---
+
+## 📊 8. Kết quả Benchmark Object Tracking (59 kịch bản/run)
+
+Trích xuất từ [`experiments/tracking_benchmark/results/tracking_benchmark_report.md`](experiments/tracking_benchmark/results/tracking_benchmark_report.md):
+
+| Thuật toán Tracker | Re-ID | MOTA (%) | IDF1 (%) | IDSW | FPS thực tế | Latency (ms/frame) | Nói lặp (lần/phút) |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :---: |
+| **Raw YOLO** | Không | -16.0% | 1.0% | 10447 | 233.2 FPS | 4.3 ms | 5.1 |
+| **SORT** | Không | 48.9% | 60.4% | 124 | 232.4 FPS | 4.3 ms | 2.2 |
+| **DeepSORT** | Sobel+HSV Fallback *(chưa nạp ONNX CNN)* | 49.5% | 61.1% | 106 | 228.8 FPS | 4.4 ms | 2.0 |
+| **Edge ByteTrack (PBL6)** | Không (2-Stage IoU) | **57.2%** | **67.9%** | **89** | **233.4 FPS** | **4.3 ms** | **1.9** |
+
+Chi tiết phương pháp luận và tái lập nằm tại [`experiments/tracking_benchmark/README.md`](experiments/tracking_benchmark/README.md).

@@ -10,20 +10,26 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 import time
+import uuid
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from .config import FRONTEND_DIR
+from .config import FRONTEND_DIR, MODEL_DEV_DIR
 from .engine import EdgePipelineEngine
 from .exceptions import EdgeAppError
+from .model_registry import check_runtime_available
+from .training import (MAX_UPLOAD_BYTES, MAX_UPLOAD_IMAGES, SUPPORTED_IMAGE_SUFFIXES,
+                       TrainingManager, parse_new_annotations, parse_text_prompts)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -32,6 +38,7 @@ logging.basicConfig(
 logger = logging.getLogger("blindnav.api")
 
 engine = EdgePipelineEngine()
+training_manager = TrainingManager(engine.registry, lambda model_id: engine.select_model(model_id))
 
 
 # ------------------------------------------------------------------
@@ -41,6 +48,10 @@ class SelectModelRequest(BaseModel):
     model_id: str = Field(..., min_length=1)
     conf_threshold: Optional[float] = Field(None, ge=0.05, le=0.95)
     nms_threshold: Optional[float] = Field(None, ge=0.10, le=0.95)
+
+
+class TrainingReviewRequest(BaseModel):
+    approved: bool
 
 
 class SelectTrackerRequest(BaseModel):
@@ -72,6 +83,10 @@ class SosSimulateRequest(BaseModel):
     action: str = Field("fall", pattern="^(fall|trigger|head_shake)$")
 
 
+class VlmDescribeRequest(BaseModel):
+    action: str = Field("describe", pattern="^(describe|toggle|start|stop)$")
+
+
 class SettingsUpdateRequest(BaseModel):
     device_name: Optional[str] = None
     conf_threshold: Optional[float] = Field(None, ge=0.05, le=0.95)
@@ -88,6 +103,22 @@ class SettingsUpdateRequest(BaseModel):
     home_lat: Optional[float] = None
     home_lng: Optional[float] = None
     geofence_radius_m: Optional[float] = Field(None, ge=10.0, le=10000.0)
+    geofence_repeat_s: Optional[float] = Field(None, ge=10.0, le=300.0)
+    fall_free_fall_g: Optional[float] = Field(None, ge=0.05, le=0.95)
+    fall_free_fall_ms: Optional[int] = Field(None, ge=20, le=500)
+    fall_impact_g: Optional[float] = Field(None, ge=1.2, le=8.0)
+    fall_strong_impact_g: Optional[float] = Field(None, ge=1.5, le=8.0)
+    fall_tilt_change_deg: Optional[float] = Field(None, ge=15.0, le=120.0)
+    fall_still_acc_tol_g: Optional[float] = Field(None, ge=0.05, le=1.0)
+    fall_still_gyro_dps: Optional[float] = Field(None, ge=5.0, le=120.0)
+    fall_still_confirm_s: Optional[float] = Field(None, ge=0.2, le=10.0)
+    fall_sos_countdown_s: Optional[float] = Field(None, ge=2.0, le=60.0)
+    fall_cancel_gyro_dps: Optional[float] = Field(None, ge=40.0, le=300.0)
+    vlm_url: Optional[str] = None
+    vlm_model: Optional[str] = None
+    vlm_max_size: Optional[int] = Field(None, ge=384, le=448)
+    vlm_timeout_s: Optional[float] = Field(None, ge=2.0, le=30.0)
+    vlm_button_pin: Optional[int] = Field(None, ge=2, le=27)
     language: Optional[str] = None
     speaker_volume: Optional[int] = Field(None, ge=0, le=100)
     target_stream_fps: Optional[int] = Field(None, ge=2, le=25)
@@ -222,6 +253,130 @@ async def select_model(req: SelectModelRequest):
     return {"ok": True, "active": info, "message": f"Đã chuyển sang model: {info['name']}"}
 
 
+@app.get("/api/training/models")
+async def training_models():
+    models = await asyncio.to_thread(training_manager.list_models)
+    return {
+        "ok": True,
+        "training_available": check_runtime_available("pytorch"),
+        "models": models,
+    }
+
+
+@app.post("/api/training/jobs", status_code=202)
+async def create_training_job(
+    images: List[UploadFile] = File(...),
+    model_id: str = Form(..., min_length=1),
+    epochs: int = Form(50, ge=1, le=300),
+    imgsz: int = Form(320),
+    new_classes: str = Form("[]"),
+    annotations: str = Form("[]"),
+    text_prompts: str = Form("[]"),
+):
+    if not check_runtime_available("pytorch"):
+        raise HTTPException(
+            status_code=503,
+            detail="Máy chủ chưa cài Ultralytics/PyTorch nên chưa thể fine-tuning.",
+        )
+    if imgsz not in {320, 640}:
+        raise HTTPException(status_code=422, detail="imgsz chỉ hỗ trợ 320 hoặc 640.")
+    if not images:
+        raise HTTPException(status_code=422, detail="Tải lên ít nhất một ảnh.")
+    if len(images) > MAX_UPLOAD_IMAGES:
+        raise HTTPException(status_code=413, detail=f"Mỗi lần tải tối đa {MAX_UPLOAD_IMAGES} ảnh.")
+
+    await asyncio.to_thread(engine.registry.refresh)
+    spec = engine.registry.get(model_id)
+    if spec is None or spec.runtime != "pytorch":
+        raise HTTPException(status_code=400, detail="Chọn một model PyTorch (.pt) để fine-tuning.")
+    if not spec.available or not Path(spec.path).is_file():
+        raise HTTPException(status_code=503, detail=f"Model {spec.name} không sẵn sàng trên máy chủ.")
+    if not spec.classes:
+        raise HTTPException(status_code=503, detail=f"Model {spec.name} thiếu thông tin class để tự gán nhãn.")
+    try:
+        added_names, manual_boxes = parse_new_annotations(
+            new_classes, annotations, list(spec.classes), len(images), allow_unlabeled=True)
+        prompts = parse_text_prompts(text_prompts, added_names)
+        if manual_boxes:
+            prompts = []
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+    upload_dir = MODEL_DEV_DIR / "datasets" / "dashboard_uploads" / "incoming" / uuid.uuid4().hex
+    upload_dir.mkdir(parents=True, exist_ok=True)
+    image_paths: List[Path] = []
+    total_size = 0
+    submitted = False
+    try:
+        for index, image in enumerate(images):
+            suffix = Path(image.filename or "").suffix.lower()
+            if suffix not in SUPPORTED_IMAGE_SUFFIXES:
+                raise HTTPException(status_code=415, detail="Chỉ nhận ảnh JPG, PNG, BMP hoặc WebP.")
+            image_path = upload_dir / f"image_{index:04d}{suffix}"
+            image_size = 0
+            with image_path.open("wb") as target:
+                while chunk := await image.read(1024 * 1024):
+                    image_size += len(chunk)
+                    total_size += len(chunk)
+                    if total_size > MAX_UPLOAD_BYTES:
+                        raise HTTPException(status_code=413, detail="Tổng dung lượng ảnh vượt quá 2 GiB.")
+                    target.write(chunk)
+            if image_size == 0:
+                raise HTTPException(status_code=400, detail=f"Ảnh {image.filename or index + 1} bị rỗng.")
+            image_paths.append(image_path)
+        try:
+            job = training_manager.start(
+                image_paths=image_paths,
+                model_id=spec.id,
+                model_path=Path(spec.path),
+                model_name=spec.name,
+                model_family=spec.family,
+                class_names=list(spec.classes) + added_names,
+                existing_count=len(spec.classes),
+                manual_boxes=manual_boxes,
+                text_prompts=prompts,
+                epochs=epochs,
+                imgsz=imgsz,
+            )
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        submitted = True
+        return {"ok": True, "job": job}
+    finally:
+        for image in images:
+            await image.close()
+        if not submitted:
+            shutil.rmtree(upload_dir, ignore_errors=True)
+
+
+@app.get("/api/training/jobs")
+async def list_training_jobs():
+    return {"ok": True, "jobs": training_manager.list_jobs()}
+
+
+@app.get("/api/training/jobs/{job_id}")
+async def get_training_job(job_id: str):
+    job = training_manager.get(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ fine-tuning.")
+    return {"ok": True, "job": job}
+
+
+@app.get("/api/training/jobs/{job_id}/preview/{index}")
+async def training_preview(job_id: str, index: int):
+    image = await asyncio.to_thread(training_manager.preview, job_id, index)
+    if image is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy ảnh xem nhãn.")
+    return Response(content=image, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/training/jobs/{job_id}/review")
+async def review_training(job_id: str, req: TrainingReviewRequest):
+    if not training_manager.review(job_id, req.approved):
+        raise HTTPException(status_code=409, detail="Tác vụ không chờ xác nhận nhãn.")
+    return {"ok": True}
+
+
 @app.get("/api/trackers")
 async def list_trackers():
     active = engine.tracker.get_active_info()
@@ -251,6 +406,7 @@ async def hardware_status():
             if engine._mpu is not None
             else {"name": "IMU MPU-6050 (GY-521)", "status": "warning", "available": False, "simulated": True}
         ),
+        "vlm_button": engine.vlm_button.get_status(),
         "system": engine.sys_mon.get_metrics(),
         "warnings": engine.events.get_warnings(),
     }
@@ -272,6 +428,17 @@ async def sos_simulate(req: SosSimulateRequest):
         return engine.simulate_sos(req.action)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.get("/api/vlm/status")
+async def vlm_status():
+    return {"ok": True, "vlm": engine.get_vlm_status()}
+
+
+@app.post("/api/vlm/describe")
+async def vlm_describe(req: Optional[VlmDescribeRequest] = None):
+    act = req.action if req is not None else "describe"
+    return engine.trigger_vlm_describe(action=act)
 
 
 @app.get("/api/sos/latest_image")

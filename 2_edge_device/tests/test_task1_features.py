@@ -37,7 +37,8 @@ def test_tc02_free_path_p1_and_cooldown():
     assert cue1.priority == "P1"
     assert cue1.free_direction == "RIGHT"
     assert cue1.should_speak is True
-    assert "người" in cue1.text.lower() and "1.2" in cue1.text and "phải trống" in cue1.text
+    assert "bạn đang đến gần người" in cue1.text.lower()
+    assert "cách 1,2 mét" in cue1.text.lower() and "phải trống" in cue1.text.lower()
 
     # Same stationary obstacle within 4s -> suppressed
     cue2 = adv.advise(obs, frame_width=640, us_distance_m=1.2, now=12.0)
@@ -60,7 +61,9 @@ def test_tc03_ttc_p0_priority():
     assert cue.beep_pattern == "rapid"
     assert cue.top_track_id == 10
     assert cue.top_ttc_sec == 1.2
-    assert "lao tới" in cue.text.lower()
+    assert "bạn đang đến gần ô tô" in cue.text.lower()
+    assert "cách 2,4 mét" in cue.text.lower()
+    assert "lao tới" not in cue.text.lower()
 
 
 def test_all_three_zones_blocked_and_p2():
@@ -77,7 +80,9 @@ def test_all_three_zones_blocked_and_p2():
     adv.reset()
     side = [{"track_id": 5, "class_name": "car", "bbox": [10, 100, 120, 300], "distance_m": 1.5}]
     cue_p2 = adv.advise(side, frame_width=640, now=1.0)
-    assert cue_p2.priority == "P2" and "bên trái" in cue_p2.text.lower()
+    assert cue_p2.priority == "P2"
+    assert "bạn đang đến gần ô tô bên trái" in cue_p2.text.lower()
+    assert "cách 1,5 mét" in cue_p2.text.lower()
 
 
 def test_tc04_fall_fsm_full_sequence_and_sos():

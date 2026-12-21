@@ -6,11 +6,13 @@ const Titles = {
 	hw: "Phần cứng & Cảnh báo",
 	log: "Nhật ký hệ thống",
 	cfg: "Cài đặt hệ thống",
+	train: "Fine-tuning Model",
 };
 
 const St = {
 	tab: "live",
-	theme: "dark",
+	theme: "light",
+	speakerVolume: 1,
 	bg: true,
 	lockMap: true,
 	ws: null,
@@ -22,10 +24,15 @@ const St = {
 	lastLogFetch: 0,
 	lastAlertFetch: 0,
 	browserVoice: false,
+	selectedViVoice: null,
 	lastSpokenTtsId: 0,
 	lastBeepMs: 0,
 	audioCtx: null,
 	mapLayer: "g_road",
+	trainingJobId: null,
+	trainingPollTimer: null,
+	trainingCanTrain: false,
+	trainingActive: false,
 };
 
 const MapRef = { osm: null, tile: null, usr: null, trl: null, hom: null };
@@ -46,37 +53,65 @@ function ensureAudioCtx() {
 	}
 }
 
-function playEmergencyBeep(freq = 1350, duration = 0.09) {
-	if (!St.browserVoice) return;
+function pickAndCacheViVoice() {
+	if (!("speechSynthesis" in window)) return null;
+	if (St.selectedViVoice) return St.selectedViVoice;
+	const voices = window.speechSynthesis.getVoices() || [];
+	const viVoices = voices.filter((v) => (v.lang || "").toLowerCase().startsWith("vi"));
+	if (!viVoices.length) return null;
+	// Prefer Google's Vietnamese voice when the browser exposes it.
+	const preferred =
+		viVoices.find((v) => /google/i.test(v.name || "")) ||
+		viVoices.find((v) => /hoaimy|hoài my/i.test(v.name || "")) ||
+		viVoices[0];
+	St.selectedViVoice = preferred;
+	return preferred;
+}
+
+if (typeof window !== "undefined" && "speechSynthesis" in window) {
+	window.speechSynthesis.onvoiceschanged = () => {
+		if (!St.selectedViVoice) pickAndCacheViVoice();
+	};
+}
+
+function playEmergencyBeep(freq = 700, duration = 0.13) {
+	if (!St.browserVoice || St.speakerVolume <= 0) return;
 	try {
 		ensureAudioCtx();
 		if (!St.audioCtx) return;
-		const osc = St.audioCtx.createOscillator();
-		const gain = St.audioCtx.createGain();
-		osc.type = "square";
-		osc.frequency.value = freq;
-		gain.gain.value = 0.12;
+		const ctx = St.audioCtx;
+		const now = ctx.currentTime;
+		const osc = ctx.createOscillator();
+		const gain = ctx.createGain();
+		osc.type = "sine";
+		osc.frequency.setValueAtTime(freq, now);
+		gain.gain.setValueAtTime(0.0001, now);
+		gain.gain.linearRampToValueAtTime(0.08 * St.speakerVolume, now + 0.015);
+		gain.gain.exponentialRampToValueAtTime(0.0001, now + duration);
 		osc.connect(gain);
-		gain.connect(St.audioCtx.destination);
-		osc.start();
-		setTimeout(() => { osc.stop(); osc.disconnect(); }, duration * 1000);
+		gain.connect(ctx.destination);
+		osc.start(now);
+		osc.stop(now + duration + 0.01);
 	} catch (_) {}
 }
 
 function speakBrowser(text, priority = "normal") {
 	if (!text) return;
-	if (priority === "emergency") playEmergencyBeep();
+	if (priority === "emergency") playEmergencyBeep(700, 0.13);
 	if (!St.browserVoice || !("speechSynthesis" in window)) return;
 	try {
+		const viVoice = pickAndCacheViVoice();
+		// Strictly skip speaking if browser has no Vietnamese voice (never fallback to English!)
+		if (!viVoice) return;
 		if (priority === "emergency" || window.speechSynthesis.speaking) {
 			window.speechSynthesis.cancel();
 		}
 		const utt = new SpeechSynthesisUtterance(text);
-		utt.lang = "vi-VN";
-		utt.rate = priority === "emergency" ? 1.15 : 1.02;
-		const voices = window.speechSynthesis.getVoices() || [];
-		const viVoice = voices.find((v) => (v.lang || "").toLowerCase().startsWith("vi"));
-		if (viVoice) utt.voice = viVoice;
+		utt.lang = viVoice.lang || "vi-VN";
+		utt.rate = priority === "emergency" ? 1.16 : 1.10;
+		utt.pitch = 1.0;
+		utt.volume = St.speakerVolume;
+		utt.voice = viVoice;
 		window.speechSynthesis.speak(utt);
 	} catch (_) {}
 }
@@ -296,6 +331,7 @@ async function loadSettings() {
 	try {
 		const res = await apiFetch("/api/settings");
 		const s = res.settings || {};
+		setSpeakerVolume(s.speaker_volume ?? 100);
 		el("cfg_dev_name").value = s.device_name || "";
 		el("cfg_fps").value = s.target_stream_fps ?? 12;
 		el("cfg_jpg").value = s.jpeg_quality ?? 72;
@@ -310,7 +346,24 @@ async function loadSettings() {
 		el("cfg_tts_cd").value = s.tts_cooldown_s ?? 2.8;
 		el("cfg_gps_port").value = s.gps_port ?? "auto";
 		el("cfg_gps_baud").value = String(s.gps_baudrate ?? 9600);
+		el("cfg_fall_ff_g").value = s.fall_free_fall_g ?? 0.45;
+		el("cfg_fall_ff_ms").value = s.fall_free_fall_ms ?? 60;
+		el("cfg_fall_imp_g").value = s.fall_impact_g ?? 2.5;
+		el("cfg_fall_strong_g").value = s.fall_strong_impact_g ?? 3.2;
+		el("cfg_fall_tilt").value = s.fall_tilt_change_deg ?? 55;
+		el("cfg_fall_still_s").value = s.fall_still_confirm_s ?? 2.5;
+		el("cfg_fall_still_g").value = s.fall_still_acc_tol_g ?? 0.25;
+		el("cfg_fall_still_gyro").value = s.fall_still_gyro_dps ?? 25;
+		el("cfg_fall_countdown").value = s.fall_sos_countdown_s ?? 10;
+		el("cfg_fall_cancel_gyro").value = s.fall_cancel_gyro_dps ?? 110;
 	} catch (_) {}
+}
+
+function setSpeakerVolume(value) {
+	const volume = Math.max(0, Math.min(100, Number(value) || 0));
+	St.speakerVolume = volume / 100;
+	el("speaker_volume").value = String(volume);
+	el("speaker_volume_value").textContent = `${volume}%`;
 }
 
 async function saveSettings() {
@@ -329,6 +382,16 @@ async function saveSettings() {
 		tts_cooldown_s: parseFloat(el("cfg_tts_cd").value),
 		gps_port: el("cfg_gps_port").value.trim() || "auto",
 		gps_baudrate: parseInt(el("cfg_gps_baud").value, 10),
+		fall_free_fall_g: parseFloat(el("cfg_fall_ff_g").value),
+		fall_free_fall_ms: parseInt(el("cfg_fall_ff_ms").value, 10),
+		fall_impact_g: parseFloat(el("cfg_fall_imp_g").value),
+		fall_strong_impact_g: parseFloat(el("cfg_fall_strong_g").value),
+		fall_tilt_change_deg: parseFloat(el("cfg_fall_tilt").value),
+		fall_still_confirm_s: parseFloat(el("cfg_fall_still_s").value),
+		fall_still_acc_tol_g: parseFloat(el("cfg_fall_still_g").value),
+		fall_still_gyro_dps: parseFloat(el("cfg_fall_still_gyro").value),
+		fall_sos_countdown_s: parseFloat(el("cfg_fall_countdown").value),
+		fall_cancel_gyro_dps: parseFloat(el("cfg_fall_cancel_gyro").value),
 	};
 	try {
 		await apiFetch("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
@@ -473,25 +536,36 @@ function updateUI(d) {
 	drawRadar(obs);
 	updateGpsUI(g, d.geofence_breach);
 
-	// Auto voice guidance sync (3-tier edge_device policy: Emergency=BEEP only, Guidance=1-2 words once/track, Safe=silent)
+	// Auto voice guidance sync (Task 2: single audio output — never double-speak if Pi speaker already played!)
 	const tts = d.tts || {};
+	const hasNewTtsId = Boolean(tts.last_id && tts.last_id !== St.lastSpokenTtsId);
+	const isUrgentVoice = (tts.last_priority === "emergency" || tts.last_priority === "priority");
 	if (tts.mode === "emergency") {
 		el("p_st").textContent = "KHẨN CẤP (BÍP)";
 		el("p_st").className = "tag dng";
-		el("tts_last").textContent = `Chế độ khẩn cấp (<1m): phát tiếng BÍP dồn dập (${fmt(tts.beep_interval_s, 2)}s) — tắt câu nói dài`;
-		try { window.speechSynthesis?.cancel(); } catch (_) {}
-		const nowMs = Date.now();
-		const ivMs = Math.max(150, (tts.beep_interval_s || 0.3) * 1000);
-		if (St.browserVoice && nowMs - St.lastBeepMs >= ivMs) {
-			St.lastBeepMs = nowMs;
-			playEmergencyBeep(1450, 0.07);
+		el("tts_last").textContent = `Chế độ khẩn cấp (<0.8m): bíp trầm 700Hz (${fmt(tts.beep_interval_s, 2)}s/lần) — tự tắt sau 3s nếu đứng yên`;
+		if (hasNewTtsId && St.lastSpokenTtsId !== 0 && isUrgentVoice && tts.last_text && !tts.hardware_played) {
+			// Ensure Fall SOS / GPS Geofence voice alerts still speak on browser fallback even during obstacle emergency
+			speakBrowser(tts.last_text, tts.last_priority);
+		}
+		if (hasNewTtsId) St.lastSpokenTtsId = tts.last_id;
+		if (!tts.hardware_played && !tts.beep_hardware_played) {
+			if (!isUrgentVoice) {
+				try { window.speechSynthesis?.cancel(); } catch (_) {}
+			}
+			const nowMs = Date.now();
+			const ivMs = Math.max(600, (tts.beep_interval_s || 0.85) * 1000);
+			if (St.browserVoice && nowMs - St.lastBeepMs >= ivMs) {
+				St.lastBeepMs = nowMs;
+				playEmergencyBeep(700, 0.13);
+			}
 		}
 	} else {
 		if (tts.last_text) {
-			el("tts_last").textContent = `Dẫn hướng gần nhất (Silent Tracking): "${tts.last_text}"`;
+			el("tts_last").textContent = `Dẫn hướng gần nhất (${tts.hardware_played ? "Loa Pi" : "Trình duyệt"}): "${tts.last_text}"`;
 		}
 		if (tts.last_id && tts.last_id !== St.lastSpokenTtsId) {
-			if (St.lastSpokenTtsId !== 0 && tts.last_text) {
+			if (St.lastSpokenTtsId !== 0 && tts.last_text && !tts.hardware_played) {
 				el("p_st").textContent = "Đang đọc";
 				el("p_st").className = "tag inf";
 				speakBrowser(tts.last_text, tts.last_priority || "normal");
@@ -502,7 +576,7 @@ function updateUI(d) {
 			}
 			St.lastSpokenTtsId = tts.last_id;
 		} else {
-			el("p_st").textContent = St.browserVoice ? "Loa web: BẬT" : "Sẵn sàng";
+			el("p_st").textContent = tts.hardware_played ? "Loa Pi: Đang dùng" : (St.browserVoice ? "Loa web: BẬT" : "Sẵn sàng");
 			el("p_st").className = "tag ok";
 		}
 	}
@@ -527,6 +601,38 @@ function updateUI(d) {
 	el("fp_dir").textContent = dirTxt;
 	el("fp_dir").className = `tag ${dirCls}`;
 	const prio = fp.priority || "NONE";
+
+	// On-demand VLM Scene Description (qwen2.5vl:3b toggle button & status line)
+	const vlm = d.vlm || {};
+	const vlmBtn = el("b_vlm_toggle");
+	const vlmSt = el("vlm_state");
+	const vlmTxt = el("vlm_txt");
+	if (vlmBtn && vlmSt && vlmTxt) {
+		if (vlm.running || vlm.active) {
+			vlmBtn.textContent = "Tắt VLM";
+			vlmBtn.className = "btn sm dng";
+			vlmSt.textContent = "VLM: ĐANG MÔ TẢ...";
+			vlmSt.className = "tag inf";
+		} else {
+			vlmBtn.textContent = "Mô tả VLM";
+			vlmBtn.className = "btn sm pri";
+			if (vlm.last_fallback) {
+				vlmSt.textContent = "VLM: FALLBACK";
+				vlmSt.className = "tag wrn";
+			} else if (vlm.last_text) {
+				vlmSt.textContent = `VLM: ${fmt(vlm.last_latency_s, 1)}s`;
+				vlmSt.className = "tag ok";
+			} else {
+				vlmSt.textContent = "VLM: TẮT";
+				vlmSt.className = "tag";
+			}
+		}
+		if (vlm.last_text) {
+			vlmTxt.textContent = vlm.last_text;
+		} else if (vlm.last_error) {
+			vlmTxt.textContent = `Lỗi VLM: ${vlm.last_error}`;
+		}
+	}
 	el("fp_prio").textContent = `Mức: ${prio}`;
 	el("fp_prio").className = `tag ${prio === "P0" ? "dng" : (prio === "P1" ? "wrn" : (prio === "P2" ? "inf" : ""))}`;
 	el("fp_ttc").textContent = (fp.top_ttc_sec != null && Number.isFinite(fp.top_ttc_sec)) ? `TTC: ${fmt(fp.top_ttc_sec, 1)}s` : "TTC: ∞";
@@ -745,6 +851,160 @@ async function fetchAlerts() {
 	} catch (_) {}
 }
 
+async function loadTrainingModels() {
+	const select = el("train_model");
+	try {
+		const res = await apiFetch("/api/training/models");
+		const firstAvailable = res.models.find((model) => model.available);
+		select.innerHTML = res.models.length
+			? res.models.map((model) => `<option value="${esc(model.id)}" ${model.available ? "" : "disabled"} ${model.id === firstAvailable?.id ? "selected" : ""}>${esc(model.name)}${model.available ? "" : " (runtime chưa sẵn sàng)"}</option>`).join("")
+			: `<option value="">Không tìm thấy checkpoint PyTorch (.pt)</option>`;
+		el("train_runtime_note").textContent = res.training_available
+			? "Ultralytics/PyTorch sẵn sàng. Tác vụ chạy nền; model live hiện tại chỉ đổi sau khi train thành công."
+			: "Máy chủ chưa có Ultralytics/PyTorch. Hãy cài dependencies huấn luyện trên backend trước khi bắt đầu.";
+		St.trainingCanTrain = res.training_available && res.models.some((model) => model.available);
+		el("b_start_training").disabled = !St.trainingCanTrain || St.trainingActive;
+	} catch (err) {
+		select.innerHTML = `<option value="">Lỗi tải model: ${esc(err.message)}</option>`;
+		el("train_runtime_note").textContent = "Không tải được danh sách model: " + err.message;
+		St.trainingCanTrain = false;
+		St.trainingActive = false;
+		el("b_start_training").disabled = true;
+	}
+}
+
+const trainingReview = { id: null, index: 0, count: 0 };
+
+function showTrainingPreview() {
+	const { id, index, count } = trainingReview;
+	if (!id || !count) return;
+	el("train_review_image").src = apiUrl(`/api/training/jobs/${encodeURIComponent(id)}/preview/${index}`);
+	el("train_review_index").textContent = `${index + 1} / ${count}`;
+	el("train_review_prev").disabled = index === 0;
+	el("train_review_next").disabled = index === count - 1;
+}
+
+async function submitTrainingReview(approved) {
+	if (!trainingReview.id) return;
+	try {
+		await apiFetch(`/api/training/jobs/${encodeURIComponent(trainingReview.id)}/review`, {
+			method: "POST", body: JSON.stringify({ approved }),
+		});
+		el("train_review_panel").hidden = true;
+		trainingReview.id = null;
+		await pollTrainingJob();
+	} catch (err) { toast(err.message, "err"); }
+}
+
+function renderTrainingJob(job) {
+	if (!job) return;
+	St.trainingJobId = job.id;
+	const labels = {
+		queued: "Đang chờ",
+		extracting: "Tự gán nhãn ảnh",
+		awaiting_review: "Chờ kiểm tra nhãn",
+		training: "Đang huấn luyện",
+		completed: "Hoàn tất",
+		failed: "Thất bại",
+	};
+	const state = el("train_state");
+	state.textContent = labels[job.status] || job.status;
+	state.className = "tag " + (job.status === "completed" ? "ok" : (job.status === "failed" ? "dng" : "inf"));
+	St.trainingActive = ["queued", "extracting", "awaiting_review", "training"].includes(job.status);
+	el("train_review_panel").hidden = job.status !== "awaiting_review";
+	if (job.status === "awaiting_review" && trainingReview.id !== job.id) {
+		Object.assign(trainingReview, { id: job.id, index: 0, count: job.image_count });
+		el("train_review_classes").textContent = (job.class_names || []).map((name, index) => `${index}: ${name}`).join(" · ");
+		showTrainingPreview();
+	} else if (job.status !== "awaiting_review") {
+		trainingReview.id = null;
+		el("train_review_image").removeAttribute("src");
+	}
+	el("b_start_training").disabled = !St.trainingCanTrain || St.trainingActive;
+	el("train_job_message").textContent = job.error
+		? `${job.message} ${job.error}`
+		: job.message;
+	el("train_progress_bar").style.width = `${Math.max(0, Math.min(100, job.progress || 0))}%`;
+	const metrics = Object.entries(job.metrics || {}).map(([key, value]) => `${key}: ${fmt(value, 4)}`);
+	const stats = [
+		`Tiến độ: ${job.progress || 0}%`,
+		`Epoch: ${job.epoch || 0}/${job.epochs}`,
+		`Model gốc: ${job.model_name}`,
+		...metrics,
+	];
+	if (job.trained_model_id) stats.push(`Model mới: ${job.trained_model_id}`);
+	el("train_job_stats").innerHTML = stats.map((item) => `<span class="train-stat">${esc(item)}</span>`).join("");
+	el("train_activation").textContent = job.activation === "activated"
+		? "Model mới đã được nạp vào pipeline live."
+		: job.activation === "failed"
+			? `Đã lưu model mới nhưng không thể chuyển model live: ${job.activation_error}`
+			: "";
+	el("train_job_logs").textContent = (job.logs || []).join("\n") || "Chưa có log.";
+	if (job.status === "completed") {
+		loadModelsAndTrackers();
+	}
+}
+
+async function pollTrainingJob() {
+	try {
+		const job = St.trainingJobId
+			? await apiFetch(`/api/training/jobs/${encodeURIComponent(St.trainingJobId)}`).then((item) => item.job)
+			: (await apiFetch("/api/training/jobs")).jobs?.[0];
+		if (!job) return;
+		renderTrainingJob(job);
+		if (["queued", "extracting", "awaiting_review", "training"].includes(job.status)) {
+			if (!St.trainingPollTimer) St.trainingPollTimer = setInterval(pollTrainingJob, 2000);
+		} else if (St.trainingPollTimer) {
+			clearInterval(St.trainingPollTimer);
+			St.trainingPollTimer = null;
+		}
+	} catch (err) {
+		el("train_job_message").textContent = `Không đọc được tiến trình: ${err.message}`;
+	}
+}
+
+function newTrainingClasses() {
+	return el("train_new_classes").value.split(/\r?\n/).map((name) => name.trim()).filter(Boolean);
+}
+
+async function startTraining() {
+	const files = Array.from(el("train_images").files || []);
+	if (!files.length) return toast("Hãy chọn ít nhất một ảnh.", "wrn");
+	const names = newTrainingClasses();
+	const prompts = el("train_text_prompts").value.split(/\r?\n/).map((name) => name.trim()).filter(Boolean);
+	if (prompts.length && prompts.length !== names.length) {
+		return toast("Số mô tả phải bằng số class mới.", "wrn");
+	}
+	const button = el("b_start_training");
+	button.disabled = true;
+	button.textContent = "Đang tải ảnh...";
+	const form = new FormData();
+	files.forEach((file) => form.append("images", file, file.name));
+	form.append("model_id", el("train_model").value);
+	form.append("epochs", el("train_epochs").value);
+	form.append("imgsz", el("train_imgsz").value);
+	form.append("new_classes", JSON.stringify(names));
+	form.append("text_prompts", JSON.stringify(prompts));
+	try {
+		const response = await fetch(apiUrl("/api/training/jobs"), { method: "POST", body: form });
+		const data = await response.json();
+		if (!response.ok || data.ok === false) {
+			throw new Error(data.error || data.detail || `HTTP ${response.status}`);
+		}
+		St.trainingJobId = data.job.id;
+		renderTrainingJob(data.job);
+		toast(`Đã nhận ${files.length} ảnh. Fine-tuning chạy nền.`, "ok");
+		if (St.trainingPollTimer) clearInterval(St.trainingPollTimer);
+		St.trainingPollTimer = setInterval(pollTrainingJob, 2000);
+	} catch (err) {
+		el("train_job_message").textContent = `Không thể bắt đầu fine-tuning: ${err.message}`;
+		toast(err.message, "err");
+	} finally {
+		button.disabled = !St.trainingCanTrain || St.trainingActive;
+		button.textContent = "Bắt đầu fine-tuning";
+	}
+}
+
 /* ===== WEBSOCKET + FALLBACK POLLING ===== */
 function connectWS() {
 	const wsHost = API_BASE ? new URL(API_BASE).host : location.host;
@@ -802,6 +1062,10 @@ function setTab(t) {
 	if (t === "log") fetchLogs();
 	if (t === "alr") fetchAlerts();
 	if (t === "cfg") loadSettings();
+	if (t === "train") {
+		loadTrainingModels();
+		pollTrainingJob();
+	}
 }
 
 function init() {
@@ -835,6 +1099,18 @@ function init() {
 		document.documentElement.setAttribute("data-theme", St.theme);
 		el("t_thm").textContent = St.theme === "dark" ? "Chế độ Sáng" : "Chế độ Tối";
 	});
+	el("speaker_volume").addEventListener("input", (event) => setSpeakerVolume(event.target.value));
+	el("speaker_volume").addEventListener("change", async (event) => {
+		try {
+			await apiFetch("/api/settings", {
+				method: "PUT", body: JSON.stringify({ speaker_volume: Number(event.target.value) }),
+			});
+			toast("Đã lưu âm lượng loa.", "ok");
+		} catch (err) {
+			toast("Không lưu được âm lượng: " + err.message, "err");
+			await loadSettings();
+		}
+	});
 	el("sel_map_layer").addEventListener("change", (e) => setMapLayer(e.target.value));
 
 	// AI controls
@@ -854,6 +1130,27 @@ function init() {
 			toast("Đã cập nhật ngưỡng Confidence / NMS!", "ok");
 		} catch (err) { toast(err.message, "err"); }
 	});
+
+	// Fine-tuning controls must be wired during startup, not after saving AI thresholds.
+	el("train_review_prev").addEventListener("click", () => {
+		if (trainingReview.index > 0) { trainingReview.index--; showTrainingPreview(); }
+	});
+	el("train_review_next").addEventListener("click", () => {
+		if (trainingReview.index + 1 < trainingReview.count) { trainingReview.index++; showTrainingPreview(); }
+	});
+	el("train_review_approve").addEventListener("click", () => submitTrainingReview(true));
+	el("train_review_cancel").addEventListener("click", () => submitTrainingReview(false));
+	el("train_images").addEventListener("change", (event) => {
+		const files = Array.from(event.target.files || []);
+		if (!files.length) {
+			el("train_image_summary").textContent = "Có thể chọn tối đa 200 ảnh JPG, PNG, BMP hoặc WebP. Nhãn được tạo tự động từ model đã chọn.";
+			return;
+		}
+		const preview = files.slice(0, 4).map((file) => file.name).join(", ");
+		const suffix = files.length > 4 ? ` và ${files.length - 4} ảnh khác` : "";
+		el("train_image_summary").textContent = `Đã chọn ${files.length} ảnh: ${preview}${suffix}`;
+	});
+	el("b_start_training").addEventListener("click", startTraining);
 
 	// Camera actions
 	el("sel_cam_mode").addEventListener("change", async (e) => {
@@ -918,6 +1215,26 @@ function init() {
 		} catch (err) { toast(err.message, "err"); }
 	});
 
+	// On-demand VLM Toggle Button (click once to run ultra-short description, click again to stop/cancel)
+	el("b_vlm_toggle").addEventListener("click", async () => {
+		try {
+			const res = await apiFetch("/api/vlm/describe", {
+				method: "POST",
+				body: JSON.stringify({ action: "toggle" }),
+			});
+			if (res.action === "stopped") {
+				try { window.speechSynthesis?.cancel(); } catch (_) {}
+				toast("Đã tắt VLM.", "wrn");
+			} else if (res.action === "started") {
+				toast("Đang mô tả cảnh bằng qwen2.5vl:3b...", "ok");
+			} else if (res.message) {
+				toast(res.message, res.ok ? "ok" : "wrn");
+			}
+		} catch (err) {
+			toast("Lỗi VLM: " + err.message, "err");
+		}
+	});
+
 	// TTS + Browser Audio
 	const updateVoiceBtn = () => {
 		const btn = el("b_voice_tog");
@@ -950,7 +1267,9 @@ function init() {
 		if (!txt.trim()) return;
 		try {
 			const res = await apiFetch("/api/tts", { method: "POST", body: JSON.stringify({ text: txt }) });
-			speakBrowser(txt, "normal");
+			if (!res.hardware_played) {
+				speakBrowser(txt, "normal");
+			}
 			toast(res.hardware_played ? `Đã phát loa Pi: "${txt}"` : `Đã phát lên trình duyệt: "${txt}"`, "ok");
 		} catch (err) { toast(err.message, "err"); }
 	};

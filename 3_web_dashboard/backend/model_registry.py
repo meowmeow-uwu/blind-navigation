@@ -14,8 +14,10 @@ Quét tất cả các nguồn model thực tế:
 
 from __future__ import annotations
 
+import json
 import logging
 import re
+import threading
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Dict, List, Optional
@@ -141,6 +143,7 @@ GROUP_ORDER = {
     "COCO-80 (NCNN / ONNX)": 4,
     "ROD Paper (NCNN / ONNX)": 5,
     "PyTorch (.pt)": 6,
+    "Fine-tuned trên Dashboard": 7,
 }
 
 
@@ -148,10 +151,15 @@ class ModelRegistry:
     """Quét đầy đủ tất cả model NCNN / ONNX / PyTorch trong workspace."""
 
     def __init__(self) -> None:
+        self._lock = threading.RLock()
         self._models: Dict[str, ModelSpec] = {}
         self.refresh()
 
     def refresh(self) -> None:
+        with self._lock:
+            self._refresh_unlocked()
+
+    def _refresh_unlocked(self) -> None:
         models: Dict[str, ModelSpec] = {}
         seen_real_paths = set()
         has_ncnn = check_runtime_available("ncnn")
@@ -475,28 +483,67 @@ class ModelRegistry:
                 note=note + ("" if has_pt else " (cần ultralytics)"),
             ))
 
+        dashboard_runs = MODEL_DEV_DIR / "runs" / "dashboard_finetuning"
+        if dashboard_runs.exists():
+            for run_dir in sorted(dashboard_runs.iterdir()):
+                checkpoint = run_dir / "weights" / "best.pt"
+                metadata_path = run_dir / "training_metadata.json"
+                if not checkpoint.is_file() or not metadata_path.is_file():
+                    continue
+                try:
+                    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                    if not isinstance(metadata, dict):
+                        raise ValueError("metadata must be a JSON object")
+                    classes = metadata.get("class_names")
+                    if not isinstance(classes, list) or not classes or not all(isinstance(item, str) for item in classes):
+                        raise ValueError("class_names must be a non-empty list of strings")
+                    family = str(metadata.get("model_family") or "YOLO")
+                    imgsz = int(metadata.get("imgsz", 320))
+                except (OSError, ValueError, TypeError) as exc:
+                    logger.warning("Could not read dashboard model metadata in %s: %s", run_dir, exc)
+                    continue
+                register(ModelSpec(
+                    id=_slugify(f"pt_dashboard_finetuned_{run_dir.name}"),
+                    name=str(metadata.get("model_name") or f"{family} · Fine-tuned · Dashboard"),
+                    family=family,
+                    runtime="pytorch",
+                    precision="fp32",
+                    dataset=f"Custom-{len(classes)}",
+                    imgsz=imgsz,
+                    num_classes=len(classes),
+                    classes=classes,
+                    path=str(checkpoint),
+                    group="Fine-tuned trên Dashboard",
+                    size_mb=_file_mb(checkpoint),
+                    available=has_pt,
+                    note=f"Fine-tuned từ dashboard · {len(classes)} class",
+                ))
+
         self._models = models
 
     def list_models(self) -> List[Dict]:
-        items = sorted(
-            self._models.values(),
-            key=lambda m: (
-                not m.available,
-                GROUP_ORDER.get(m.group, 99),
-                not m.recommended,
-                m.imgsz,
-                m.name,
-            ),
-        )
-        return [m.to_public_dict() for m in items]
+        with self._lock:
+            items = sorted(
+                self._models.values(),
+                key=lambda m: (
+                    not m.available,
+                    GROUP_ORDER.get(m.group, 99),
+                    not m.recommended,
+                    m.imgsz,
+                    m.name,
+                ),
+            )
+            return [m.to_public_dict() for m in items]
 
     def get(self, model_id: str) -> Optional[ModelSpec]:
-        return self._models.get(model_id)
+        with self._lock:
+            return self._models.get(model_id)
 
     def pick_default(self, preferred_id: str = "") -> Optional[ModelSpec]:
-        if preferred_id and preferred_id in self._models and self._models[preferred_id].available:
-            return self._models[preferred_id]
-        candidates = [m for m in self._models.values() if m.available]
+        with self._lock:
+            if preferred_id and preferred_id in self._models and self._models[preferred_id].available:
+                return self._models[preferred_id]
+            candidates = [m for m in self._models.values() if m.available]
         if not candidates:
             return None
         for pred in (
