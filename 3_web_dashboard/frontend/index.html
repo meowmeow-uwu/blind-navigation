@@ -316,21 +316,17 @@
 								<input id="train_images" type="file" accept="image/jpeg,image/png,image/webp,image/bmp" multiple required>
 							</label>
 							<div class="mut" id="train_image_summary">Có thể chọn tối đa 200 ảnh JPG, PNG, BMP hoặc WebP. Nhãn được tạo tự động từ model đã chọn.</div>
-							<div class="mut">Class hiện có được tự gán nhãn. Với class mới, hãy vẽ bounding box trên ảnh bên dưới.</div>
+						<div class="mut">Class hiện có được checkpoint tự gán nhãn. Class mới được YOLO-World tự tìm bounding box.</div>
 							<label class="fld">Checkpoint PyTorch (.pt)
 								<select id="train_model"><option value="">Đang tải model...</option></select>
 							</label>
 							<label class="fld">Class mới (mỗi dòng một tên, tùy chọn)
 								<textarea id="train_new_classes" rows="3" placeholder="Ví dụ: bậc thềm"></textarea>
 							</label>
-							<div id="train_annotation_panel" hidden>
-								<label class="fld">Ảnh cần gán nhãn<select id="train_annotation_image"></select></label>
-								<label class="fld">Class đang vẽ<select id="train_annotation_class"></select></label>
-								<p class="mut">Kéo chuột hoặc ngón tay quanh vật thể. Vẽ từng vật thể thuộc class mới trên mỗi ảnh.</p>
-								<canvas id="train_annotation_canvas" style="display:block;max-width:100%;height:auto;touch-action:none;cursor:crosshair"></canvas>
-								<button class="btn" id="train_undo_box" type="button">Xóa box cuối trên ảnh</button>
-								<div class="mut" id="train_box_summary"></div>
-							</div>
+							<label class="fld">Mô tả tiếng Anh cho từng class (cùng thứ tự, tùy chọn)
+								<textarea id="train_text_prompts" rows="3" placeholder="Ví dụ: stair step"></textarea>
+							</label>
+							<div class="mut">YOLO-World tự tạo nhãn từ mô tả. Nếu để trống, hệ thống dùng tên class. Nên dùng mô tả tiếng Anh và nhiều ảnh rõ vật thể.</div>
 							<div class="train-options">
 								<label class="fld">Epoch<input id="train_epochs" type="number" min="1" max="300" value="50"></label>
 								<label class="fld">Kích thước ảnh
@@ -350,6 +346,18 @@
 						<div class="train-progress"><div id="train_progress_bar"></div></div>
 						<div class="train-stats" id="train_job_stats"></div>
 						<div class="mut" id="train_activation"></div>
+						<div id="train_review_panel" hidden>
+							<p class="mut">Kiểm tra bounding box tự động trên từng ảnh trước khi train.</p>
+							<div class="mut" id="train_review_classes"></div>
+							<img id="train_review_image" alt="Ảnh gán nhãn tự động" style="max-width:100%;height:auto">
+							<div class="train-options">
+								<button class="btn" id="train_review_prev" type="button">Ảnh trước</button>
+								<span id="train_review_index"></span>
+								<button class="btn" id="train_review_next" type="button">Ảnh sau</button>
+							</div>
+							<button class="btn pri" id="train_review_approve" type="button">Xác nhận huấn luyện</button>
+							<button class="btn" id="train_review_cancel" type="button">Hủy</button>
+						</div>
 						<pre class="train-log" id="train_job_logs">Log fine-tuning sẽ hiển thị tại đây.</pre>
 					</div>
 				</div>

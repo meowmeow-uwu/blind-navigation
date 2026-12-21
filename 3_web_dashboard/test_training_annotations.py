@@ -4,7 +4,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-from backend.training import _build_auto_labeled_dataset, parse_new_annotations
+from backend.training import _build_auto_labeled_dataset, parse_new_annotations, parse_text_prompts
 
 
 class Values:
@@ -22,6 +22,13 @@ class Values:
 
 
 class AnnotationTests(unittest.TestCase):
+    def test_auto_class_prompts(self):
+        self.assertEqual(parse_new_annotations('["bậc thềm"]', '[]', ["person"], 1,
+                                               allow_unlabeled=True), (["bậc thềm"], []))
+        self.assertEqual(parse_text_prompts('["stair step"]', ["bậc thềm"]), ["stair step"])
+        with self.assertRaises(ValueError):
+            parse_text_prompts('["stairs"]', ["a", "b"])
+
     def test_validation(self):
         boxes = [{"image": 0, "class": 0, "xywh": [0.5, 0.5, 0.2, 0.2]}]
         self.assertEqual(parse_new_annotations('["step"]', json.dumps(boxes), ["person"], 1),
@@ -52,6 +59,32 @@ class AnnotationTests(unittest.TestCase):
             rows = (yaml_path.parent / "labels/train/image_0000.txt").read_text().splitlines()
             self.assertEqual(count, 2)
             self.assertEqual([row.split()[0] for row in rows], ["0", "1"])
+
+    def test_world_predictions_append_new_classes(self):
+        def detector(ids, coords):
+            boxes = SimpleNamespace(cls=Values(ids), xywhn=Values(coords))
+            class Boxes:
+                cls = boxes.cls
+                xywhn = boxes.xywhn
+
+                def __len__(self):
+                    return len(ids)
+            return SimpleNamespace(predict=lambda **kwargs: [SimpleNamespace(boxes=Boxes())])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            image = root / "source.jpg"
+            image.write_bytes(b"test")
+            base = detector([0], [[0.2, 0.2, 0.1, 0.1]])
+            world = detector([0], [[0.6, 0.6, 0.2, 0.2]])
+            data, count = _build_auto_labeled_dataset(
+                [image], root / "dataset", base, ["person", "stairs"], 320, 1, world_model=world)
+            rows = (data.parent / "labels/train/image_0000.txt").read_text().splitlines()
+            self.assertEqual(count, 2)
+            self.assertEqual([row.split()[0] for row in rows], ["0", "1"])
+            with self.assertRaisesRegex(ValueError, "không tìm thấy class"):
+                _build_auto_labeled_dataset([image], root / "missing", base, ["person", "stairs"],
+                                            320, 1, world_model=detector([], []))
 
 
 if __name__ == "__main__":

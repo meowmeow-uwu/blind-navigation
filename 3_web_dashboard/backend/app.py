@@ -28,7 +28,8 @@ from .config import FRONTEND_DIR, MODEL_DEV_DIR
 from .engine import EdgePipelineEngine
 from .exceptions import EdgeAppError
 from .model_registry import check_runtime_available
-from .training import MAX_UPLOAD_BYTES, MAX_UPLOAD_IMAGES, SUPPORTED_IMAGE_SUFFIXES, TrainingManager, parse_new_annotations
+from .training import (MAX_UPLOAD_BYTES, MAX_UPLOAD_IMAGES, SUPPORTED_IMAGE_SUFFIXES,
+                       TrainingManager, parse_new_annotations, parse_text_prompts)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -47,6 +48,10 @@ class SelectModelRequest(BaseModel):
     model_id: str = Field(..., min_length=1)
     conf_threshold: Optional[float] = Field(None, ge=0.05, le=0.95)
     nms_threshold: Optional[float] = Field(None, ge=0.10, le=0.95)
+
+
+class TrainingReviewRequest(BaseModel):
+    approved: bool
 
 
 class SelectTrackerRequest(BaseModel):
@@ -266,6 +271,7 @@ async def create_training_job(
     imgsz: int = Form(320),
     new_classes: str = Form("[]"),
     annotations: str = Form("[]"),
+    text_prompts: str = Form("[]"),
 ):
     if not check_runtime_available("pytorch"):
         raise HTTPException(
@@ -288,7 +294,11 @@ async def create_training_job(
     if not spec.classes:
         raise HTTPException(status_code=503, detail=f"Model {spec.name} thiếu thông tin class để tự gán nhãn.")
     try:
-        added_names, manual_boxes = parse_new_annotations(new_classes, annotations, list(spec.classes), len(images))
+        added_names, manual_boxes = parse_new_annotations(
+            new_classes, annotations, list(spec.classes), len(images), allow_unlabeled=True)
+        prompts = parse_text_prompts(text_prompts, added_names)
+        if manual_boxes:
+            prompts = []
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
@@ -324,6 +334,7 @@ async def create_training_job(
                 class_names=list(spec.classes) + added_names,
                 existing_count=len(spec.classes),
                 manual_boxes=manual_boxes,
+                text_prompts=prompts,
                 epochs=epochs,
                 imgsz=imgsz,
             )
@@ -349,6 +360,21 @@ async def get_training_job(job_id: str):
     if job is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ fine-tuning.")
     return {"ok": True, "job": job}
+
+
+@app.get("/api/training/jobs/{job_id}/preview/{index}")
+async def training_preview(job_id: str, index: int):
+    image = await asyncio.to_thread(training_manager.preview, job_id, index)
+    if image is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy ảnh xem nhãn.")
+    return Response(content=image, media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@app.post("/api/training/jobs/{job_id}/review")
+async def review_training(job_id: str, req: TrainingReviewRequest):
+    if not training_manager.review(job_id, req.approved):
+        raise HTTPException(status_code=409, detail="Tác vụ không chờ xác nhận nhãn.")
+    return {"ok": True}
 
 
 @app.get("/api/trackers")

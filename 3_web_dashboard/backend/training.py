@@ -44,7 +44,8 @@ def parse_class_names(value: str) -> List[str]:
     return names
 
 
-def parse_new_annotations(names_json: str, boxes_json: str, existing: List[str], image_count: int):
+def parse_new_annotations(names_json: str, boxes_json: str, existing: List[str], image_count: int,
+                          allow_unlabeled: bool = False):
     """Validate new class names and normalized boxes indexed by upload order."""
     try:
         names = json.loads(names_json)
@@ -74,9 +75,24 @@ def parse_new_annotations(names_json: str, boxes_json: str, existing: List[str],
         if w <= 0 or h <= 0 or x - w / 2 < -1e-6 or y - h / 2 < -1e-6 or x + w / 2 > 1.000001 or y + h / 2 > 1.000001:
             raise ValueError("Bounding box phải nằm trong ảnh.")
         seen.add(c)
-    if len(seen) != len(names):
+    if len(seen) != len(names) and (boxes or not allow_unlabeled):
         raise ValueError("Mỗi class mới cần ít nhất một bounding box được vẽ trên ảnh.")
     return names, boxes
+
+
+def parse_text_prompts(value: str, names: List[str]) -> List[str]:
+    try:
+        prompts = json.loads(value)
+    except ValueError as exc:
+        raise ValueError("Mô tả class không hợp lệ.") from exc
+    if prompts == []:
+        return list(names)
+    if (not isinstance(prompts, list) or len(prompts) != len(names)
+            or not all(isinstance(p, str) and 0 < len(p.strip()) <= 200 for p in prompts)):
+        raise ValueError("Nhập một mô tả tiếng Anh cho mỗi class mới.")
+    if len({p.strip().casefold() for p in prompts}) != len(prompts):
+        raise ValueError("Mô tả cho các class mới phải khác nhau.")
+    return [p.strip() for p in prompts]
 
 
 def _box_iou(a, b) -> float:
@@ -97,6 +113,7 @@ def _build_auto_labeled_dataset(
     imgsz: int,
     existing_count: Optional[int] = None,
     manual_boxes: Optional[List[Dict[str, Any]]] = None,
+    world_model: Any = None,
 ) -> tuple[Path, int]:
     """Create a small YOLO dataset by pseudo-labeling images with the selected model."""
     if not image_paths:
@@ -120,8 +137,22 @@ def _build_auto_labeled_dataset(
         val_indexes = set(range(4, len(image_paths), 5))
 
     total_boxes = 0
+    world_counts = {}
     for index, source_path in enumerate(image_paths):
         image_boxes = [box for box in manual_boxes or [] if box["image"] == index]
+        if world_model is not None:
+            world_results = world_model.predict(source=str(source_path), imgsz=max(640, imgsz), conf=0.25,
+                                                verbose=False, save=False)
+            if not world_results:
+                raise ValueError(f"YOLO-World không đọc được ảnh: {source_path.name}")
+            world_boxes = world_results[0].boxes
+            if world_boxes is not None and len(world_boxes):
+                for cls, coords in zip(world_boxes.cls.detach().cpu().tolist(),
+                                       world_boxes.xywhn.detach().cpu().tolist()):
+                    cls = int(cls)
+                    if existing_count is not None and 0 <= cls < len(class_names) - existing_count:
+                        image_boxes.append({"class": cls, "xywh": coords})
+                        world_counts[cls] = world_counts.get(cls, 0) + 1
         results = model.predict(
             source=str(source_path),
             imgsz=imgsz,
@@ -160,6 +191,11 @@ def _build_auto_labeled_dataset(
             shutil.copy2(source_path, val_images / image_name)
             (val_labels / label_name).write_text(label_text, encoding="utf-8")
 
+    if world_model is not None and existing_count is not None:
+        missing = [name for i, name in enumerate(class_names[existing_count:]) if not world_counts.get(i)]
+        if missing:
+            raise ValueError("YOLO-World không tìm thấy class: " + ", ".join(missing)
+                             + ". Hãy thử ảnh rõ hơn hoặc mô tả tiếng Anh khác.")
     if total_boxes == 0:
         raise ValueError(
             "Model không tìm thấy vật thể nào trong ảnh. Hãy chọn ảnh có vật thể thuộc class của checkpoint."
@@ -286,6 +322,7 @@ class TrainingManager:
         self.activate_model = activate_model
         self._lock = threading.RLock()
         self._jobs: Dict[str, Dict[str, Any]] = {}
+        self._reviews: Dict[str, threading.Event] = {}
         self._active_job_id: Optional[str] = None
         self._executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="blindnav-training")
         self._upload_root = MODEL_DEV_DIR / "datasets" / "dashboard_uploads"
@@ -320,11 +357,12 @@ class TrainingManager:
         imgsz: int,
         existing_count: Optional[int] = None,
         manual_boxes: Optional[List[Dict[str, Any]]] = None,
+        text_prompts: Optional[List[str]] = None,
     ) -> Dict[str, Any]:
         with self._lock:
             if self._active_job_id:
                 active = self._jobs.get(self._active_job_id, {})
-                if active.get("status") in {"queued", "extracting", "training"}:
+                if active.get("status") in {"queued", "extracting", "awaiting_review", "training"}:
                     raise RuntimeError("Đang có một tác vụ fine-tuning chạy. Hãy đợi tác vụ đó hoàn tất.")
 
             job_id = uuid.uuid4().hex[:12]
@@ -339,6 +377,7 @@ class TrainingManager:
                 "model_id": model_id,
                 "model_name": model_name,
                 "class_names": class_names,
+                "existing_count": existing_count,
                 "image_count": len(image_paths),
                 "created_at": now,
                 "updated_at": now,
@@ -362,6 +401,7 @@ class TrainingManager:
                 imgsz,
                 existing_count,
                 manual_boxes,
+                text_prompts,
             )
             return copy.deepcopy(job)
 
@@ -375,6 +415,49 @@ class TrainingManager:
             return [copy.deepcopy(job) for job in sorted(
                 self._jobs.values(), key=lambda item: item["created_at"], reverse=True
             )[:20]]
+
+    def review(self, job_id: str, approved: bool) -> bool:
+        with self._lock:
+            event = self._reviews.get(job_id)
+            if event is None or event.is_set():
+                return False
+            self._jobs[job_id]["review_approved"] = approved
+            event.set()
+            return True
+
+    def preview(self, job_id: str, index: int) -> Optional[bytes]:
+        with self._lock:
+            job = self._jobs.get(job_id)
+            if not job or job["status"] != "awaiting_review" or not 0 <= index < job["image_count"]:
+                return None
+            names = list(job["class_names"])
+        import cv2
+        import numpy as np
+
+        root = self._upload_root / job_id
+        paths = list((root / "images" / "train").glob(f"image_{index:04d}.*"))
+        if not paths:
+            return None
+        try:
+            image = cv2.imdecode(np.fromfile(str(paths[0]), dtype=np.uint8), cv2.IMREAD_COLOR)
+            if image is None:
+                return None
+            height, width = image.shape[:2]
+            label_path = root / "labels" / "train" / f"image_{index:04d}.txt"
+            for line in label_path.read_text(encoding="utf-8").splitlines():
+                cls, x, y, w, h = map(float, line.split())
+                x1, y1 = int((x - w / 2) * width), int((y - h / 2) * height)
+                x2, y2 = int((x + w / 2) * width), int((y + h / 2) * height)
+                cv2.rectangle(image, (x1, y1), (x2, y2), (70, 220, 80), 2)
+                # OpenCV's built-in font supports ASCII; class IDs remain visible for Unicode names.
+                name = names[int(cls)] if 0 <= int(cls) < len(names) else str(int(cls))
+                label = f"{int(cls)} {name.encode('ascii', 'ignore').decode()}"
+                cv2.putText(image, label, (x1, max(15, y1 - 4)), cv2.FONT_HERSHEY_SIMPLEX,
+                            0.55, (70, 220, 80), 2)
+            ok, encoded = cv2.imencode(".jpg", image)
+            return encoded.tobytes() if ok else None
+        except (OSError, ValueError, cv2.error):
+            return None
 
     def _update(self, job_id: str, **fields: Any) -> None:
         with self._lock:
@@ -400,6 +483,7 @@ class TrainingManager:
         imgsz: int,
         existing_count: Optional[int] = None,
         manual_boxes: Optional[List[Dict[str, Any]]] = None,
+        text_prompts: Optional[List[str]] = None,
     ) -> None:
         dataset_dir = self._upload_root / job_id
         run_dir = self._run_root / job_id
@@ -408,9 +492,18 @@ class TrainingManager:
             self._log(job_id, f"Tự gán nhãn {len(image_paths)} ảnh bằng checkpoint {model_path.name}.")
 
             import torch
-            from ultralytics import YOLO
+            from ultralytics import YOLO, YOLOWorld
 
             model = YOLO(str(model_path))
+            world_model = None
+            if text_prompts:
+                weights = Path(os.environ.get(
+                    "BLINDNAV_YOLO_WORLD_WEIGHTS", str(MODEL_DEV_DIR / "weights" / "yolov8s-worldv2.pt")
+                ))
+                weights.parent.mkdir(parents=True, exist_ok=True)
+                self._log(job_id, "Đang nạp YOLO-World để tự tìm class mới.")
+                world_model = YOLOWorld(str(weights))
+                world_model.set_classes(text_prompts)
             data_yaml, box_count = _build_auto_labeled_dataset(
                 image_paths=image_paths,
                 destination=dataset_dir,
@@ -419,8 +512,29 @@ class TrainingManager:
                 imgsz=imgsz,
                 existing_count=existing_count,
                 manual_boxes=manual_boxes,
+                world_model=world_model,
             )
+            del world_model
+            if text_prompts:
+                import gc
+                gc.collect()
+                if torch.cuda.is_available():
+                    torch.cuda.empty_cache()
             self._log(job_id, f"Tạo được {box_count} nhãn vật thể trên {len(image_paths)} ảnh.")
+            if text_prompts:
+                event = threading.Event()
+                with self._lock:
+                    self._reviews[job_id] = event
+                    self._update(job_id, status="awaiting_review",
+                                 message="Kiểm tra nhãn tự động rồi xác nhận để huấn luyện.")
+                try:
+                    if not event.wait(timeout=1800):
+                        raise RuntimeError("Hết 30 phút chờ xác nhận nhãn.")
+                    if not self.get(job_id).get("review_approved"):
+                        raise RuntimeError("Đã hủy huấn luyện sau khi xem nhãn.")
+                finally:
+                    with self._lock:
+                        self._reviews.pop(job_id, None)
             self._update(job_id, status="training", message="Đang fine-tuning model.")
             self._log(job_id, f"Bắt đầu fine-tuning với {len(class_names)} class.")
             batch_size = 4 if torch.cuda.is_available() else 2

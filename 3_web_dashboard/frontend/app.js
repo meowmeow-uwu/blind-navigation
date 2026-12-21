@@ -864,12 +864,36 @@ async function loadTrainingModels() {
 	}
 }
 
+const trainingReview = { id: null, index: 0, count: 0 };
+
+function showTrainingPreview() {
+	const { id, index, count } = trainingReview;
+	if (!id || !count) return;
+	el("train_review_image").src = apiUrl(`/api/training/jobs/${encodeURIComponent(id)}/preview/${index}`);
+	el("train_review_index").textContent = `${index + 1} / ${count}`;
+	el("train_review_prev").disabled = index === 0;
+	el("train_review_next").disabled = index === count - 1;
+}
+
+async function submitTrainingReview(approved) {
+	if (!trainingReview.id) return;
+	try {
+		await apiFetch(`/api/training/jobs/${encodeURIComponent(trainingReview.id)}/review`, {
+			method: "POST", body: JSON.stringify({ approved }),
+		});
+		el("train_review_panel").hidden = true;
+		trainingReview.id = null;
+		await pollTrainingJob();
+	} catch (err) { toast(err.message, "err"); }
+}
+
 function renderTrainingJob(job) {
 	if (!job) return;
 	St.trainingJobId = job.id;
 	const labels = {
 		queued: "Đang chờ",
 		extracting: "Tự gán nhãn ảnh",
+		awaiting_review: "Chờ kiểm tra nhãn",
 		training: "Đang huấn luyện",
 		completed: "Hoàn tất",
 		failed: "Thất bại",
@@ -877,7 +901,16 @@ function renderTrainingJob(job) {
 	const state = el("train_state");
 	state.textContent = labels[job.status] || job.status;
 	state.className = "tag " + (job.status === "completed" ? "ok" : (job.status === "failed" ? "dng" : "inf"));
-	St.trainingActive = ["queued", "extracting", "training"].includes(job.status);
+	St.trainingActive = ["queued", "extracting", "awaiting_review", "training"].includes(job.status);
+	el("train_review_panel").hidden = job.status !== "awaiting_review";
+	if (job.status === "awaiting_review" && trainingReview.id !== job.id) {
+		Object.assign(trainingReview, { id: job.id, index: 0, count: job.image_count });
+		el("train_review_classes").textContent = (job.class_names || []).map((name, index) => `${index}: ${name}`).join(" · ");
+		showTrainingPreview();
+	} else if (job.status !== "awaiting_review") {
+		trainingReview.id = null;
+		el("train_review_image").removeAttribute("src");
+	}
 	el("b_start_training").disabled = !St.trainingCanTrain || St.trainingActive;
 	el("train_job_message").textContent = job.error
 		? `${job.message} ${job.error}`
@@ -910,7 +943,7 @@ async function pollTrainingJob() {
 			: (await apiFetch("/api/training/jobs")).jobs?.[0];
 		if (!job) return;
 		renderTrainingJob(job);
-		if (["queued", "extracting", "training"].includes(job.status)) {
+		if (["queued", "extracting", "awaiting_review", "training"].includes(job.status)) {
 			if (!St.trainingPollTimer) St.trainingPollTimer = setInterval(pollTrainingJob, 2000);
 		} else if (St.trainingPollTimer) {
 			clearInterval(St.trainingPollTimer);
@@ -921,131 +954,17 @@ async function pollTrainingJob() {
 	}
 }
 
-const annotationState = { boxes: [], image: null, drag: null, loadId: 0 };
-
 function newTrainingClasses() {
 	return el("train_new_classes").value.split(/\r?\n/).map((name) => name.trim()).filter(Boolean);
-}
-
-function drawTrainingAnnotations() {
-	const canvas = el("train_annotation_canvas");
-	const ctx = canvas.getContext("2d");
-	const image = annotationState.image;
-	if (!image) return;
-	ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
-	const index = Number(el("train_annotation_image").value);
-	const draw = (xywh, name) => {
-		const [x, y, w, h] = xywh;
-		const left = (x - w / 2) * canvas.width, top = (y - h / 2) * canvas.height;
-		ctx.strokeStyle = "#00ef88";
-		ctx.lineWidth = Math.max(2, canvas.width / 300);
-		ctx.strokeRect(left, top, w * canvas.width, h * canvas.height);
-		ctx.font = `${Math.max(14, canvas.width / 45)}px sans-serif`;
-		ctx.fillStyle = "#00ef88";
-		ctx.fillText(name, left + 3, Math.max(16, top - 3));
-	};
-	annotationState.boxes.filter((box) => box.image === index).forEach((box) => draw(box.xywh, box.name));
-	if (annotationState.drag) {
-		const { start, end, name } = annotationState.drag;
-		draw([ (start[0]+end[0])/2, (start[1]+end[1])/2, Math.abs(end[0]-start[0]), Math.abs(end[1]-start[1]) ], name);
-	}
-}
-
-function updateAnnotationSummary() {
-	el("train_box_summary").textContent = `Đã vẽ ${annotationState.boxes.length} box trên tất cả ảnh.`;
-}
-
-function loadAnnotationImage() {
-	const file = Array.from(el("train_images").files || [])[Number(el("train_annotation_image").value)];
-	const loadId = ++annotationState.loadId;
-	annotationState.image = null;
-	annotationState.drag = null;
-	if (!file) return;
-	const url = URL.createObjectURL(file);
-	const image = new Image();
-	image.onload = () => {
-		URL.revokeObjectURL(url);
-		if (loadId !== annotationState.loadId) return;
-		annotationState.image = image;
-		const canvas = el("train_annotation_canvas");
-		const scale = Math.min(1, 1000 / image.naturalWidth, 800 / image.naturalHeight);
-		canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
-		canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
-		drawTrainingAnnotations();
-	};
-	image.onerror = () => { URL.revokeObjectURL(url); toast("Không đọc được ảnh để gán nhãn.", "err"); };
-	image.src = url;
-}
-
-function refreshAnnotationControls() {
-	const names = newTrainingClasses();
-	const files = Array.from(el("train_images").files || []);
-	el("train_annotation_panel").hidden = !names.length || !files.length;
-	const select = el("train_annotation_class");
-	const previous = select.value;
-	select.replaceChildren(...names.map((name) => new Option(name, name)));
-	if (names.includes(previous)) select.value = previous;
-	annotationState.boxes = annotationState.boxes.filter((box) => names.includes(box.name));
-	updateAnnotationSummary();
-	drawTrainingAnnotations();
-}
-
-function initTrainingAnnotations() {
-	const canvas = el("train_annotation_canvas");
-	const position = (event) => {
-		const rect = canvas.getBoundingClientRect();
-		return [Math.max(0, Math.min(1, (event.clientX - rect.left) / rect.width)),
-			Math.max(0, Math.min(1, (event.clientY - rect.top) / rect.height))];
-	};
-	el("train_new_classes").addEventListener("input", refreshAnnotationControls);
-	el("train_annotation_image").addEventListener("change", loadAnnotationImage);
-	el("train_images").addEventListener("change", () => {
-		annotationState.boxes = [];
-		el("train_annotation_image").replaceChildren(...Array.from(el("train_images").files || []).map(
-			(file, index) => new Option(`${index + 1}. ${file.name}`, String(index))));
-		refreshAnnotationControls();
-		loadAnnotationImage();
-	});
-	canvas.addEventListener("pointerdown", (event) => {
-		if (!annotationState.image || !el("train_annotation_class").value || event.button !== 0) return;
-		const start = position(event);
-		annotationState.drag = { start, end: start, name: el("train_annotation_class").value };
-		canvas.setPointerCapture(event.pointerId);
-	});
-	canvas.addEventListener("pointermove", (event) => {
-		if (!annotationState.drag) return;
-		annotationState.drag.end = position(event);
-		drawTrainingAnnotations();
-	});
-	canvas.addEventListener("pointerup", (event) => {
-		if (!annotationState.drag) return;
-		const { start, name } = annotationState.drag;
-		const end = position(event);
-		const w = Math.abs(end[0] - start[0]), h = Math.abs(end[1] - start[1]);
-		if (w > 0.002 && h > 0.002) annotationState.boxes.push({
-			image: Number(el("train_annotation_image").value), name,
-			xywh: [(start[0]+end[0])/2, (start[1]+end[1])/2, w, h],
-		});
-		annotationState.drag = null;
-		updateAnnotationSummary();
-		drawTrainingAnnotations();
-	});
-	canvas.addEventListener("pointercancel", () => { annotationState.drag = null; drawTrainingAnnotations(); });
-	el("train_undo_box").addEventListener("click", () => {
-		const index = Number(el("train_annotation_image").value);
-		const last = annotationState.boxes.findLastIndex((box) => box.image === index);
-		if (last >= 0) annotationState.boxes.splice(last, 1);
-		updateAnnotationSummary();
-		drawTrainingAnnotations();
-	});
 }
 
 async function startTraining() {
 	const files = Array.from(el("train_images").files || []);
 	if (!files.length) return toast("Hãy chọn ít nhất một ảnh.", "wrn");
 	const names = newTrainingClasses();
-	if (names.some((name) => !annotationState.boxes.some((box) => box.name === name))) {
-		return toast("Mỗi class mới cần ít nhất một box trên ảnh.", "wrn");
+	const prompts = el("train_text_prompts").value.split(/\r?\n/).map((name) => name.trim()).filter(Boolean);
+	if (prompts.length && prompts.length !== names.length) {
+		return toast("Số mô tả phải bằng số class mới.", "wrn");
 	}
 	const button = el("b_start_training");
 	button.disabled = true;
@@ -1056,9 +975,7 @@ async function startTraining() {
 	form.append("epochs", el("train_epochs").value);
 	form.append("imgsz", el("train_imgsz").value);
 	form.append("new_classes", JSON.stringify(names));
-	form.append("annotations", JSON.stringify(annotationState.boxes.map((box) => ({
-		image: box.image, class: names.indexOf(box.name), xywh: box.xywh,
-	}))));
+	form.append("text_prompts", JSON.stringify(prompts));
 	try {
 		const response = await fetch(apiUrl("/api/training/jobs"), { method: "POST", body: form });
 		const data = await response.json();
@@ -1194,7 +1111,14 @@ function init() {
 	});
 
 	// Fine-tuning controls must be wired during startup, not after saving AI thresholds.
-	initTrainingAnnotations();
+	el("train_review_prev").addEventListener("click", () => {
+		if (trainingReview.index > 0) { trainingReview.index--; showTrainingPreview(); }
+	});
+	el("train_review_next").addEventListener("click", () => {
+		if (trainingReview.index + 1 < trainingReview.count) { trainingReview.index++; showTrainingPreview(); }
+	});
+	el("train_review_approve").addEventListener("click", () => submitTrainingReview(true));
+	el("train_review_cancel").addEventListener("click", () => submitTrainingReview(false));
 	el("train_images").addEventListener("change", (event) => {
 		const files = Array.from(event.target.files || []);
 		if (!files.length) {

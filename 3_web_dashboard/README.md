@@ -46,7 +46,9 @@ Fine-tuning cần PyTorch/Ultralytics và nên chạy trên PC/GPU có đủ b�
 pip install -r backend/requirements-training.txt
 ```
 
-Trong tab **Fine-tuning Model**, chọn tối đa 200 ảnh JPG/PNG/BMP/WebP (tổng dung lượng tối đa 2 GiB). Checkpoint PyTorch đã chọn tự tạo nhãn YOLO cho các ảnh; danh sách class được lấy từ checkpoint nên không cần chuẩn bị ZIP, file nhãn hay nhập class. Ảnh cần có vật thể mà model đã chọn nhận diện được. Nhãn tự động có thể sai hoặc bỏ sót vật thể, và cách này không thêm được class mới ngoài các class của checkpoint. Hỗ trợ `imgsz` 320 hoặc 640, tối đa 300 epoch.
+Trong tab **Fine-tuning Model**, chọn tối đa 200 ảnh JPG/PNG/BMP/WebP (tổng dung lượng tối đa 2 GiB) và checkpoint PyTorch. Nhập mỗi class mới trên một dòng. Có thể nhập thêm mô tả tiếng Anh theo cùng thứ tự, ví dụ `stair step`. YOLO-World tự tạo bounding box cho class mới và checkpoint tự gán nhãn class cũ. Kiểm tra ảnh xem trước rồi xác nhận huấn luyện hoặc hủy. Nếu YOLO-World không tìm thấy một class, hãy thử ảnh rõ hơn hoặc đổi mô tả. Nhãn tự động có thể sai hoặc bỏ sót.
+
+Lần đầu dùng class mới cần Internet để tải trọng số YOLO-World và các phụ thuộc liên quan. Có thể đặt biến môi trường `BLINDNAV_YOLO_WORLD_WEIGHTS` trỏ tới file `yolov8s-worldv2.pt` có sẵn. Nên dùng PC có GPU. Hỗ trợ `imgsz` 320 hoặc 640, tối đa 300 epoch.
 
 Checkpoint `best.pt` và metadata được lưu tại `1_model_development/runs/dashboard_finetuning/`. Model mới sẽ xuất hiện trong registry và dashboard tự thử hot-swap sang model đó; nếu nạp model thất bại, checkpoint vẫn được giữ nguyên và trạng thái lỗi hiển thị trên trang tiến trình. Ảnh tải lên và dataset tạm có nhãn tự động sẽ được xóa sau khi tác vụ kết thúc.
 
