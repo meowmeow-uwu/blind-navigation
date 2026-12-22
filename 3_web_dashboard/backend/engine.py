@@ -577,6 +577,8 @@ class EdgePipelineEngine:
             max_age=cfg["tracker_max_age"],
             min_hits=cfg["tracker_min_hits"],
             iou_threshold=cfg["tracker_iou_threshold"],
+            high_thresh=float(cfg.get("tracker_high_thresh", 0.25)),
+            low_thresh=float(cfg.get("tracker_low_thresh", 0.15)),
         )
 
         self._running = False
@@ -1258,7 +1260,22 @@ class EdgePipelineEngine:
             self.tracker.reset()
 
         self.events.clear_warning("ai.model")
-        self.events.log("AI_YOLO", "INFO", f"Đã nạp model: {spec.name} (runtime={spec.runtime}, imgsz={spec.imgsz})")
+        num_cls = len(spec.classes or [])
+        dataset_tag = "ROD-25" if num_cls == 25 else (f"COCO-{num_cls}" if num_cls == 80 else f"{num_cls}-cls")
+        is_target_kdsat = (spec.id == "ncnn_yolo26n_kdsat_320_fp32")
+        self.events.log(
+            "AI_YOLO",
+            "INFO" if is_target_kdsat else "WARN",
+            (
+                f"Đã nạp model: {spec.id} ({spec.name} | runtime={spec.runtime} | imgsz={spec.imgsz} | "
+                f"dataset={dataset_tag}, {num_cls} lớp | conf={conf_thresh:.2f}, nms={nms_thresh:.2f})"
+            ),
+        )
+        if not is_target_kdsat or num_cls != 25:
+            logger.warning(
+                "[MODEL CHECK] Đang chạy '%s' (%s, %d lớp) thay vì mặc định 'ncnn_yolo26n_kdsat_320_fp32' (ROD-25)!",
+                spec.id, dataset_tag, num_cls,
+            )
         return self.get_active_model_info()
 
     def select_model(

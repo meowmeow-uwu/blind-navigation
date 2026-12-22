@@ -102,13 +102,16 @@ DEFAULT_CLASS_DANGER_WEIGHTS: Dict[str, float] = {
     "default": 0.50,
 }
 
-# Per-class confidence thresholds (Task 3 - Section 2.2):
-# - Lower for dangerous / small classes to boost Recall
+# Per-class confidence thresholds — FULL 25/25 ROD-25 classes + COCO aliases
+# (Task Fix Stable - Phase 1):
+# - Lower for dangerous / small / vehicle classes to maximize Recall
 # - Higher for noisy / easily-confused background classes to reduce False Positives
 DEFAULT_PER_CLASS_CONF: Dict[str, float] = {
     "person": 0.20,
     "car": 0.20,
     "motorcycle": 0.20,
+    "truck": 0.20,
+    "bus": 0.20,
     "stairs": 0.18,
     "manhole": 0.18,
     "electrical pole": 0.22,
@@ -117,29 +120,37 @@ DEFAULT_PER_CLASS_CONF: Dict[str, float] = {
     "bicycle": 0.22,
     "dog": 0.22,
     "guard rail": 0.22,
+    "traffic cone": 0.25,
+    "electrical box": 0.25,
+    "traffic sign": 0.28,
+    "fire hydrant": 0.28,
+    "teraffic barrel": 0.28,
+    "bicycle rack": 0.28,
+    "pedestrian crosswalk": 0.32,
+    "bench": 0.35,
+    "chair": 0.36,
     "dustbin": 0.38,
     "tree": 0.40,
-    "chair": 0.36,
     "plant pot": 0.40,
     "potted plant": 0.40,
     "road": 0.45,
     "building": 0.45,
-    "bench": 0.35,
-    "pedestrian crosswalk": 0.32,
 }
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "device_name": os.getenv("BLINDNAV_DEVICE_NAME", "BlindNav-Pi4-01"),
     "model_id": os.getenv("BLINDNAV_MODEL_ID", "ncnn_yolo26n_kdsat_320_fp32"),
     "tracker_id": os.getenv("BLINDNAV_TRACKER_ID", "edge_bytetrack"),
-    "conf_threshold": 0.30,
+    "conf_threshold": 0.25,
     "per_class_conf_enabled": True,
     "per_class_conf": dict(DEFAULT_PER_CLASS_CONF),
-    "nms_threshold": 0.45,
+    "nms_threshold": 0.55,
     "num_threads": 4,
     "tracker_max_age": 22,
-    "tracker_min_hits": 3,
+    "tracker_min_hits": 2,
     "tracker_iou_threshold": 0.25,
+    "tracker_high_thresh": 0.25,
+    "tracker_low_thresh": 0.15,
     "camera_device_id": int(os.getenv("BLINDNAV_CAMERA_ID", "0")),
     "camera_width": 640,
     "camera_height": 480,

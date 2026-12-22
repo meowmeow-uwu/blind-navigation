@@ -468,8 +468,8 @@ class EdgeByteTrackWrapper(BaseBenchmarkTracker):
                  max_age: int = 12,
                  min_hits: int = 2,
                  iou_threshold: float = 0.25,
-                 high_thresh: float = 0.45,
-                 low_thresh: float = 0.20):
+                 high_thresh: float = 0.25,
+                 low_thresh: float = 0.15):
         self.tracker = LightweightTracker(
             max_age=max_age,
             min_hits=min_hits,
@@ -500,5 +500,5 @@ def create_tracker(tracker_name: str, onnx_reid_path: Optional[str] = None) -> B
     elif key == "deepsort":
         return DeepSORTTracker(max_age=12, min_hits=2, iou_threshold=0.25, conf_thresh=0.45, onnx_reid_path=onnx_reid_path)
     elif key == "edge_bytetrack":
-        return EdgeByteTrackWrapper(max_age=12, min_hits=2, iou_threshold=0.25, high_thresh=0.45, low_thresh=0.20)
+        return EdgeByteTrackWrapper(max_age=12, min_hits=2, iou_threshold=0.25, high_thresh=0.25, low_thresh=0.15)
     raise ValueError(f"Tracker không hợp lệ: {tracker_name}")

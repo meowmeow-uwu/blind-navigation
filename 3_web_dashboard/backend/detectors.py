@@ -50,6 +50,44 @@ def _resolve_class_conf(class_name: str, default_conf: float, per_class_conf: Op
     return float(per_class_conf.get(str(class_name).strip().lower(), default_conf))
 
 
+def _class_aware_nms(
+    boxes: List[List[float]],
+    scores: List[float],
+    class_ids: List[int],
+    score_thresh: float,
+    nms_thresh: float,
+) -> List[int]:
+    """
+    Class-aware NMS (NMSBoxesBatched, with per-class NMSBoxes fallback):
+    Prevents overlapping objects of different classes (e.g., person in front of car/chair)
+    from suppressing each other.
+    """
+    if not boxes:
+        return []
+    if hasattr(cv2.dnn, "NMSBoxesBatched"):
+        idxs = cv2.dnn.NMSBoxesBatched(
+            boxes,
+            scores,
+            [int(c) for c in class_ids],
+            float(score_thresh),
+            float(nms_thresh),
+        )
+        return np.array(idxs).flatten().tolist() if len(idxs) > 0 else []
+
+    kept: List[int] = []
+    unique_cls = sorted({int(c) for c in class_ids})
+    for cid in unique_cls:
+        sub_idx = [i for i, c in enumerate(class_ids) if int(c) == cid]
+        sub_boxes = [boxes[i] for i in sub_idx]
+        sub_scores = [scores[i] for i in sub_idx]
+        res = cv2.dnn.NMSBoxes(sub_boxes, sub_scores, float(score_thresh), float(nms_thresh))
+        if len(res) > 0:
+            for r in np.array(res).flatten():
+                kept.append(sub_idx[int(r)])
+    kept.sort(key=lambda i: scores[i], reverse=True)
+    return kept
+
+
 def _effective_conf_floor(default_conf: float, per_class_conf: Optional[Dict[str, float]]) -> float:
     if not per_class_conf:
         return float(default_conf)
@@ -189,12 +227,18 @@ def _decode_standard_yolo(
     y2 = np.clip(y2, 0, img_h)
 
     nms_boxes = np.column_stack([x1, y1, x2 - x1, y2 - y1]).tolist()
-    indices = cv2.dnn.NMSBoxes(nms_boxes, fs.tolist(), float(floor_conf), float(nms_thresh))
+    indices = _class_aware_nms(
+        nms_boxes,
+        fs.tolist(),
+        [int(c) for c in fc],
+        float(floor_conf),
+        float(nms_thresh),
+    )
     if len(indices) == 0:
         return []
 
     results = []
-    for idx in np.array(indices).flatten():
+    for idx in indices:
         bx1, by1, bx2, by2 = int(round(x1[idx])), int(round(y1[idx])), int(round(x2[idx])), int(round(y2[idx]))
         if bx2 <= bx1 or by2 <= by1:
             continue
@@ -338,8 +382,10 @@ class UniversalNcnnDetector(BaseEdgeDetector):
             net = ncnn.Net()
             net.opt.use_vulkan_compute = False
             net.opt.num_threads = max(1, int(num_threads))
-            net.opt.use_fp16_packed = True
-            net.opt.use_fp16_storage = True
+            # Match FP32 benchmark accuracy (evaluate_ncnn_320.py) — disable FP16 packing/storage
+            net.opt.use_fp16_packed = False
+            net.opt.use_fp16_storage = False
+            net.opt.use_fp16_arithmetic = False
             net.opt.use_packing_layout = True
             net.load_param(spec.param_path)
             net.load_model(spec.bin_path)
@@ -394,10 +440,10 @@ class UniversalNcnnDetector(BaseEdgeDetector):
         confs = max_scores[mask].tolist()
         cids = np.argmax(cls_scores[mask], axis=1).tolist()
 
-        indices = cv2.dnn.NMSBoxes(boxes, confs, floor_conf, self.nms_thresh)
+        indices = _class_aware_nms(boxes, confs, cids, floor_conf, self.nms_thresh)
         results: List[Dict[str, Any]] = []
         if len(indices) > 0:
-            for i in np.array(indices).flatten():
+            for i in indices:
                 cid = int(cids[i])
                 cname = COCO_CLASSES[cid] if 0 <= cid < len(COCO_CLASSES) else f"class_{cid}"
                 cval = float(confs[i])

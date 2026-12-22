@@ -114,11 +114,15 @@ class TrackerManager:
         max_age: int = 15,
         min_hits: int = 2,
         iou_threshold: float = 0.25,
+        high_thresh: float = 0.25,
+        low_thresh: float = 0.15,
     ):
         self.tracker_id = tracker_id
         self.max_age = max_age
         self.min_hits = min_hits
         self.iou_threshold = iou_threshold
+        self.high_thresh = float(high_thresh)
+        self.low_thresh = float(low_thresh)
         self.last_tracking_ms: float = 0.0
         self.backend_note: str = ""
         # Temporal Class Voting (Task 3 - Section 2.2): deque(maxlen=5) per track_id, lock/switch at >= 3/5
@@ -143,6 +147,8 @@ class TrackerManager:
                     max_age=self.max_age,
                     min_hits=self.min_hits,
                     iou_threshold=self.iou_threshold,
+                    high_thresh=self.high_thresh,
+                    low_thresh=self.low_thresh,
                 )
             elif tracker_id == "sort":
                 t = SORTTracker(
@@ -172,6 +178,8 @@ class TrackerManager:
         max_age: Optional[int] = None,
         min_hits: Optional[int] = None,
         iou_threshold: Optional[float] = None,
+        high_thresh: Optional[float] = None,
+        low_thresh: Optional[float] = None,
     ) -> Dict[str, Any]:
         old_id = self.tracker_id
         old_tracker = self._tracker
@@ -181,6 +189,10 @@ class TrackerManager:
             self.min_hits = int(max(1, min(10, min_hits)))
         if iou_threshold is not None:
             self.iou_threshold = float(max(0.05, min(0.95, iou_threshold)))
+        if high_thresh is not None:
+            self.high_thresh = float(max(0.05, min(0.95, high_thresh)))
+        if low_thresh is not None:
+            self.low_thresh = float(max(0.05, min(self.high_thresh, low_thresh)))
 
         try:
             new_tracker = self._create(tracker_id)
@@ -275,6 +287,8 @@ class TrackerManager:
             "max_age": self.max_age,
             "min_hits": self.min_hits,
             "iou_threshold": self.iou_threshold,
+            "high_thresh": self.high_thresh,
+            "low_thresh": self.low_thresh,
             "last_tracking_ms": self.last_tracking_ms,
             "temporal_voting": self.tracker_id != "raw_yolo",
             "vote_window": self._vote_window,

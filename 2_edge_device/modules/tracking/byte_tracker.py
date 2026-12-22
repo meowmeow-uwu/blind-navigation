@@ -2,7 +2,7 @@
 byte_tracker.py - Bộ theo dõi vật cản đa đối tượng nhẹ chuẩn ByteTrack (ECCV 2022)
 ==================================================================================
 Hiện thực hóa đầy đủ Thuật toán Liên kết 2 Tầng (Two-Stage Data Association):
-- Tầng 1: Khớp các detection có độ tin cậy cao (D_high >= high_thresh, mặc định >= 0.45)
+- Tầng 1: Khớp các detection có độ tin cậy cao (D_high >= high_thresh, mặc định >= 0.25)
 - Tầng 2: Khớp các detection có độ tin cậy thấp (low_thresh <= D_low < high_thresh) với các
           tracklets chưa khớp ở Tầng 1 -> Cứu vớt đối tượng bị che khuất / rung lắc / mờ hình.
 - Cấp phát Track ID duy nhất và cờ 'announced' triệt tiêu 100% nói lặp (Silent Tracking).
@@ -131,13 +131,13 @@ class LightweightTracker:
                  max_age: int = 15,
                  min_hits: int = 2,
                  iou_threshold: float = 0.25,
-                 high_thresh: float = 0.45,
-                 low_thresh: float = 0.20):
+                 high_thresh: float = 0.25,
+                 low_thresh: float = 0.15):
         self.max_age = max_age
         self.min_hits = min_hits
         self.iou_threshold = iou_threshold
-        self.high_thresh = high_thresh
-        self.low_thresh = low_thresh
+        self.high_thresh = float(high_thresh)
+        self.low_thresh = float(low_thresh)
         self.tracks: List[TrackedItem] = []
 
     def _associate(self, tracks_list: List[TrackedItem], dets_list: list, threshold: float) -> Tuple[List[int], List[int]]:
@@ -194,8 +194,8 @@ class LightweightTracker:
 
         # ---------------------------------------------------------------------
         # BƯỚC 1: Phân tách detections thành 2 tầng tin cậy theo ByteTrack
-        # D_high: Điểm tin cậy cao (>= high_thresh, mặc định >= 0.45)
-        # D_low:  Điểm tin cậy thấp (low_thresh <= score < high_thresh, 0.20 <= score < 0.45)
+        # D_high: Điểm tin cậy cao (>= high_thresh, mặc định >= 0.25)
+        # D_low:  Điểm tin cậy thấp (low_thresh <= score < high_thresh, mặc định 0.15..0.25)
         # ---------------------------------------------------------------------
         d_high = []
         d_low = []
