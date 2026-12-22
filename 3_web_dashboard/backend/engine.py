@@ -1629,9 +1629,10 @@ class EdgePipelineEngine:
         finally:
             with self._tts_state_lock:
                 self._tts_current_rank = 0
-            snap = self._audio_arbiter.get_snapshot()
-            active = snap.get("active")
-            if active is not None and active.get("id"):
+            while True:
+                active = self._audio_arbiter.get_snapshot().get("active")
+                if not active or not active.get("id"):
+                    break
                 self._audio_arbiter.finish(int(active["id"]))
             self._tts_job_lock.release()
 

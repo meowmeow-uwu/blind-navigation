@@ -56,12 +56,12 @@ free_path:
   clear_dist_m: 2.0                  # Vùng coi là trống nếu Dz >= 2.0m
   default_clear_m: 5.0               # Khoảng cách mặc định nếu vùng không có vật
   closing_speed_min_mps: 0.25        # Ngưỡng tính TTC (v_close > 0.25 m/s)
-  p0_us_dist_m: 0.8                  # P0: d_ultrasonic < 0.8m
+  p0_us_dist_m: 1.0                  # P0: d_ultrasonic < 1.0m
   ttc_urgent_sec: 1.8                # P0: TTC < 1.8s (và d < 3.0m)
   ttc_urgent_max_dist_m: 3.0
-  p1_center_max_m: 2.5               # P1: CENTER 0.8m - 2.5m
+  p1_center_max_m: 3.0               # P1: CENTER 1.0m - 3.0m
   ttc_warn_sec: 3.5                  # P1: TTC < 3.5s
-  p2_side_max_m: 2.0                 # P2: LEFT/RIGHT <= 2.0m
+  p2_side_max_m: 3.0                 # P2: LEFT/RIGHT <= 3.0m
   track_cooldown_s: 4.0              # Cooldown theo Track ID
   redistance_delta_m: 0.5            # Báo lại khi giảm thêm >= 0.5m
 

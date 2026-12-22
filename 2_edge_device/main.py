@@ -309,22 +309,17 @@ def main():
 
     # 3. Khởi tạo Cảm biến siêu âm HC-SR04 đa luồng (Yêu cầu 1: Bất đồng bộ 40Hz)
     is_demo = (args.source.lower() in ["demo", "synthetic"])
-    is_demo = (args.source.lower() in ["demo", "synthetic"])
     us_cfg = config.get("ultrasonic", {})
     sensor = HCSR04Sensor(
         trig_pin=us_cfg.get("trig_pin", 23),
         echo_pin=us_cfg.get("echo_pin", 24),
         poll_rate_hz=us_cfg.get("poll_rate_hz", 40),
         emergency_distance_m=us_cfg.get("emergency_distance_m", 1.0),
-        allow_simulation=is_demo
-        emergency_distance_m=us_cfg.get("emergency_distance_m", 1.0),
-        allow_simulation=is_demo
+        allow_simulation=is_demo,
     )
     # Callback khẩn cấp tức thời (<30ms) trực tiếp từ luồng siêu âm, không chờ AI
     sensor.set_emergency_callback(lambda d: audio.trigger_emergency(d))
     sensor.start()
-    if is_demo:
-        audio.set_distance_callback(sensor.set_simulated_distance)
     if is_demo:
         audio.set_distance_callback(sensor.set_simulated_distance)
 
@@ -350,33 +345,11 @@ def main():
         else:
             camera_error = "Thiếu thư viện OpenCV (cv2)"
             print("[CAMERA] ❌ Thiếu thư viện OpenCV (cv2).")
-    use_synthetic = is_demo
-    camera_connected = False
-    camera_error = ""
-    last_cam_retry = 0.0
-    cam_read_failures = 0
-
-    if not use_synthetic:
-        if HAS_CV2:
-            cap, fresh_cap = open_physical_camera(args.source)
-            if fresh_cap is not None:
-                camera_connected = True
-            else:
-                camera_error = "Camera chưa kết nối"
-                print("[CAMERA] ❌ Camera chưa kết nối! Hiển thị trạng thái lỗi (không chuyển sang mô phỏng).")
-        else:
-            camera_error = "Thiếu thư viện OpenCV (cv2)"
-            print("[CAMERA] ❌ Thiếu thư viện OpenCV (cv2).")
     else:
         synth_cam = SyntheticCamera()
         camera_connected = True
-        camera_connected = True
 
     print(f"\n👉 Mở trình duyệt xem trực tiếp: http://localhost:{audio.port}")
-    if is_demo:
-        print("👉 Phím test cự ly: [1] 3.0m (An toàn)  [2] 2.0m (Dẫn hướng)  [3] 0.5m (Khẩn cấp)  [Q] Thoát\n")
-    else:
-        print("👉 Chế độ phần cứng thật: tự động báo lỗi rõ ràng nếu thiếu camera / siêu âm / GPS. Nhấn [Q] để thoát.\n")
     if is_demo:
         print("👉 Phím test cự ly: [1] 3.0m (An toàn)  [2] 2.0m (Dẫn hướng)  [3] 0.5m (Khẩn cấp)  [Q] Thoát\n")
     else:
@@ -387,8 +360,6 @@ def main():
     debug_view = (not args.headless) and HAS_CV2 and has_display
     dev_name = config.get("system", {}).get("device_name", "raspi")
     emg_thresh = float(us_cfg.get("emergency_distance_m", 1.0))
-    dev_name = config.get("system", {}).get("device_name", "raspi")
-    emg_thresh = float(us_cfg.get("emergency_distance_m", 1.0))
 
     try:
         while True:
@@ -397,50 +368,12 @@ def main():
             # Lấy khung hình tươi mới nhất (Zero Latency)
             sim_dets = []
             frame = None
-            frame = None
             if use_synthetic and synth_cam:
                 _, frame, sim_dets, sim_d = synth_cam.read()
                 camera_connected = True
                 camera_error = ""
-                camera_connected = True
-                camera_error = ""
                 if sensor.is_simulated and not sensor.is_manually_overridden:
                     sensor.set_simulated_distance(sim_d, manual=False)
-            else:
-                if fresh_cap and fresh_cap.isOpened():
-                    ret, frame = fresh_cap.read()
-                    if ret and frame is not None:
-                        camera_connected = True
-                        camera_error = ""
-                        cam_read_failures = 0
-                    else:
-                        cam_read_failures += 1
-                        if (not fresh_cap.isOpened()) or cam_read_failures >= 2:
-                            print("[CAMERA] ❌ Mất tín hiệu / đơ camera vật lý, đang giải phóng để kết nối lại...")
-                            fresh_cap.release()
-                            fresh_cap = None
-                            cap = None
-                            camera_connected = False
-                            camera_error = "Camera chưa kết nối"
-                            last_cam_retry = time.time() - 1.5
-                        else:
-                            time.sleep(0.01)
-                            continue
-                else:
-                    camera_connected = False
-                    camera_error = "Camera chưa kết nối" if HAS_CV2 else "Thiếu thư viện OpenCV (cv2)"
-                    now_retry = time.time()
-                    if HAS_CV2 and (now_retry - last_cam_retry >= 2.5):
-                        last_cam_retry = now_retry
-                        cap, fresh_cap = open_physical_camera(args.source)
-                        if fresh_cap is not None:
-                            camera_connected = True
-                            camera_error = ""
-                            cam_read_failures = 0
-                            ret, frame = fresh_cap.read()
-                            if not ret or frame is None:
-                                camera_connected = False
-                                camera_error = "Camera chưa đọc được khung hình"
             else:
                 if fresh_cap and fresh_cap.isOpened():
                     ret, frame = fresh_cap.read()
@@ -669,15 +602,11 @@ def main():
                 if key in [ord('q'), 27]:
                     break
                 elif is_demo and key == ord('1'):
-                elif is_demo and key == ord('1'):
                     sensor.set_simulated_distance(3.0, manual=True)
-                elif is_demo and key == ord('2'):
                 elif is_demo and key == ord('2'):
                     sensor.set_simulated_distance(2.0, manual=True)
                 elif is_demo and key == ord('3'):
-                elif is_demo and key == ord('3'):
                     sensor.set_simulated_distance(0.5, manual=True)
-                elif is_demo and key == ord('4'):
                 elif is_demo and key == ord('4'):
                     sensor.set_simulated_distance(0.7, manual=True)
             else:
