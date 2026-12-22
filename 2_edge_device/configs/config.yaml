@@ -134,6 +134,7 @@ class_danger_weights:
 audio:
   language: "vi"
   rate: 200
+  speaker_volume: 100              # Âm lượng loa mặc định tối đa
   emergency_cooldown_s: 0.6          # Giãn cách giữa 2 lần cảnh báo khẩn cấp
   tts_cooldown_s: 2.0                # Giãn cách giữa 2 câu đọc thông tin
 
