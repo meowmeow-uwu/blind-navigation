@@ -284,7 +284,7 @@
 								<div class="imu-box"><span>Roll</span><strong id="imu_r">0.0°</strong></div>
 								<div class="imu-box"><span>|a| (g)</span><strong id="imu_g">1.00g</strong></div>
 							</div>
-							<div class="mut" id="fall_ml_row" style="font-size:11px;margin-top:6px">AI Fall: <strong id="fall_ml_p">--</strong> · Chế độ: <strong id="fall_mode_lbl">hybrid</strong></div>
+							<div class="mut" id="fall_ml_row" style="font-size:11px;margin-top:6px">AI Fall: <strong id="fall_ml_p">--</strong> · Chế độ: <strong id="fall_mode_lbl">ml</strong></div>
 							<div class="c_ac" style="margin-top:8px">
 								<button class="btn xs dng" id="b_imu_fall" type="button">Mô phỏng té ngã</button>
 							</div>
@@ -523,7 +523,7 @@
 							<label class="fld">Sai số gia tốc bất động ||a|-1g| &lt; (g)<input type="number" step="0.05" id="cfg_fall_still_g" min="0.05" max="1.0"></label>
 							<label class="fld">Ngưỡng con quay bất động |g| &lt; (°/s)<input type="number" step="5" id="cfg_fall_still_gyro" min="5" max="120"></label>
 							<label class="fld">Đếm ngược trước khi SOS (giây)<input type="number" step="1" id="cfg_fall_countdown" min="2" max="60"></label>
-							<label class="fld">Chế độ phát hiện té ngã<select id="cfg_fall_mode"><option value="hybrid">Hybrid (AI + FSM)</option><option value="ml">Chỉ AI Ensemble</option><option value="fsm">Chỉ FSM 4 bước</option></select></label>
+							<label class="fld">Chế độ phát hiện té ngã<select id="cfg_fall_mode"><option value="ml">Chỉ AI Ensemble (ensemble.pt)</option><option value="hybrid">Hybrid (AI + FSM)</option><option value="fsm">Chỉ FSM 4 bước</option></select></label>
 							<label class="fld">Ngưỡng xác suất AI Fall<input type="number" step="0.05" id="cfg_fall_ml_thr" min="0.10" max="0.95"></label>
 							<label class="fld">Số cửa sổ AI liên tiếp<input type="number" step="1" id="cfg_fall_ml_hits" min="1" max="5"></label>
 							<label class="fld">Chu kỳ suy luận AI (giây)<input type="number" step="0.1" id="cfg_fall_ml_stride" min="0.2" max="2.0"></label>

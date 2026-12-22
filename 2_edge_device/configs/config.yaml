@@ -49,7 +49,7 @@ mpu6050:
   sos_countdown_sec: 10              # Đếm ngược 10 giây trước khi gửi SOS
 
 fall_ml:
-  mode: "hybrid"                     # hybrid | ml | fsm
+  mode: "ml"                         # ml | hybrid | fsm
   model_path: "modules/safety/models/ensemble.pt"
   scaler_path: "modules/safety/models/scaler_global.json"
   axis_path: "modules/safety/models/mpu_axis.json"

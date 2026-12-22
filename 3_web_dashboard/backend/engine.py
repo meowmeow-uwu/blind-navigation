@@ -713,9 +713,9 @@ class EdgePipelineEngine:
             if fv is not None:
                 mpu_cfg[fk] = fv
         fall_ml_cfg = dict(self._edge_fusion_cfg.get("fall_ml", {}))
-        self._fall_mode = str(cfg.get("fall_detect_mode") or fall_ml_cfg.get("mode", "hybrid")).lower()
+        self._fall_mode = str(cfg.get("fall_detect_mode") or fall_ml_cfg.get("mode", "ml")).lower()
         if self._fall_mode not in ("hybrid", "ml", "fsm"):
-            self._fall_mode = "hybrid"
+            self._fall_mode = "ml"
         axs_cfg = str(cfg.get("fall_ml_axis_path") or "").strip()
         if not axs_cfg and fall_ml_cfg.get("axis_path"):
             axs_cfg = str(EDGE_DEVICE_DIR / str(fall_ml_cfg["axis_path"]))

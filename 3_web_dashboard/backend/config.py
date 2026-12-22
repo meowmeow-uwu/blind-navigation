@@ -168,7 +168,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "fall_still_gyro_dps": 25.0,
     "fall_still_confirm_s": 1.2,
     "fall_sos_countdown_s": 10.0,
-    "fall_detect_mode": os.getenv("BLINDNAV_FALL_MODE", "hybrid"),
+    "fall_detect_mode": os.getenv("BLINDNAV_FALL_MODE", "ml"),
     "fall_ml_threshold": float(os.getenv("BLINDNAV_FALL_ML_THR", "0.60")),
     "fall_ml_consec_hits": int(os.getenv("BLINDNAV_FALL_ML_HITS", "2")),
     "fall_ml_stride_s": float(os.getenv("BLINDNAV_FALL_ML_STRIDE", "0.50")),
