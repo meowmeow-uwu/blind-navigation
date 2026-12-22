@@ -792,7 +792,7 @@ class EdgePipelineEngine:
         self._vlm_last_fallback: bool = False
         self.vlm_button = GpioButtonManager(
             pin=int(cfg.get("vlm_button_pin", 12)),
-            on_press=lambda: self.trigger_vlm_describe("toggle"),
+            on_press=self._on_hw_button_press,
             debounce_ms=250,
             poll_rate_hz=40,
             events=self.events,
@@ -910,12 +910,18 @@ class EdgePipelineEngine:
                 gz_dps=gz_eff,
             )
 
+    def _on_hw_button_press(self) -> None:
+        if self._fall_detector is not None and self._fall_detector.state in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
+            self.cancel_sos(reason="gpio_button")
+            return
+        self.trigger_vlm_describe("toggle")
+
     def _on_fall_state_change(self, old_state: str, new_state: str, info: Dict[str, Any]) -> None:
         self.events.log("IMU", "WARN" if new_state != "NORMAL" else "INFO", f"Fall FSM: {old_state} -> {new_state}")
         if new_state == STATE_COUNTDOWN_SOS:
             secs = int(round(self._fall_detector.sos_countdown_s)) if self._fall_detector else 10
             self._last_countdown_spoken_s = secs
-            self.speak_tts(f"Phát hiện té ngã! Lắc đầu để hủy trong {secs} giây.", priority="emergency", auto=True)
+            self.speak_tts(f"Phát hiện té ngã! Bấm nút để hủy trong {secs} giây.", priority="emergency", auto=True)
 
     def _on_sos_cancelled(self, reason: str) -> None:
         with self._state_lock:

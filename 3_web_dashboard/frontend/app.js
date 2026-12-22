@@ -664,7 +664,7 @@ function updateUI(d) {
 	if (showSos) {
 		if (fall.is_countdown) {
 			el("sos_title").textContent = "PHÁT HIỆN TÉ NGÃ — ĐẾM NGƯỢC SOS";
-			el("sos_sub").textContent = "Lắc đầu nhanh 2 lần hoặc bấm nút Hủy bên dưới nếu không sao.";
+			el("sos_sub").textContent = "Bấm nút vật lý (GPIO12) hoặc bấm nút Hủy bên dưới nếu không sao.";
 			el("sos_badge").textContent = `${Math.ceil(fall.countdown_remaining_s || 0)}s`;
 			el("sos_body").classList.add("hid");
 			el("sos_maps_link").classList.add("hid");
