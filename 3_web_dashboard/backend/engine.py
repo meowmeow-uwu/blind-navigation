@@ -70,6 +70,7 @@ try:
     from modules.tracking.byte_tracker import TrackedItem
     from modules.sensors.mpu6050_driver import MPU6050Driver
     from modules.safety.fall_detector import FallDetector, STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED
+    from modules.safety.ensemble_fall_detector import EnsembleFallDetector, load_rot
     from modules.audio.vi_labels import (
         AUDIO_CACHE_DIR,
         normalize_label_vi,
@@ -90,6 +91,8 @@ except Exception as exc:
     TrackedItem = None
     MPU6050Driver = None
     FallDetector = None
+    EnsembleFallDetector = None
+    load_rot = None
     AUDIO_CACHE_DIR = BLIND_NAV_ROOT / "audio_cache" / "vi"
     normalize_label_vi = None
     normalize_lane_vi = None
@@ -710,6 +713,24 @@ class EdgePipelineEngine:
         for fk, fv in fall_overrides.items():
             if fv is not None:
                 mpu_cfg[fk] = fv
+        fall_ml_cfg = dict(self._edge_fusion_cfg.get("fall_ml", {}))
+        self._fall_mode = str(cfg.get("fall_detect_mode") or fall_ml_cfg.get("mode", "hybrid")).lower()
+        if self._fall_mode not in ("hybrid", "ml", "fsm"):
+            self._fall_mode = "hybrid"
+        axs_cfg = str(cfg.get("fall_ml_axis_path") or "").strip()
+        if not axs_cfg and fall_ml_cfg.get("axis_path"):
+            axs_cfg = str(EDGE_DEVICE_DIR / str(fall_ml_cfg["axis_path"]))
+        mdl_cfg = str(cfg.get("fall_ml_model_path") or "").strip()
+        if not mdl_cfg and fall_ml_cfg.get("model_path"):
+            mdl_cfg = str(EDGE_DEVICE_DIR / str(fall_ml_cfg["model_path"]))
+        scl_cfg = str(cfg.get("fall_ml_scaler_path") or "").strip()
+        if not scl_cfg and fall_ml_cfg.get("scaler_path"):
+            scl_cfg = str(EDGE_DEVICE_DIR / str(fall_ml_cfg["scaler_path"]))
+        self._mpu_rot = None
+        if load_rot is not None:
+            r_mat, r_ok = load_rot(axs_cfg)
+            if r_ok:
+                self._mpu_rot = r_mat.tolist()
         self._mpu = (
             MPU6050Driver(
                 i2c_bus=int(mpu_cfg.get("i2c_bus", 1)),
@@ -719,6 +740,7 @@ class EdgePipelineEngine:
                 alpha=float(mpu_cfg.get("alpha", 0.96)),
                 calibrate_seconds=float(mpu_cfg.get("calibrate_seconds", 2.0)),
                 allow_simulation=True,
+                rot_matrix=self._mpu_rot,
             )
             if MPU6050Driver is not None
             else None
@@ -731,6 +753,22 @@ class EdgePipelineEngine:
                 on_sos_cancelled=self._on_sos_cancelled,
             )
             if FallDetector is not None
+            else None
+        )
+        self._ens_fall = (
+            EnsembleFallDetector(
+                mdl_p=mdl_cfg,
+                scl_p=scl_cfg,
+                axs_p=axs_cfg,
+                thr=float(cfg.get("fall_ml_threshold", fall_ml_cfg.get("threshold", 0.60))),
+                hit_n=int(cfg.get("fall_ml_consec_hits", fall_ml_cfg.get("consec_hits", 2))),
+                str_s=float(cfg.get("fall_ml_stride_s", fall_ml_cfg.get("stride_s", 0.50))),
+                cld_s=float(fall_ml_cfg.get("cooldown_s", 10.0)),
+                win_n=int(fall_ml_cfg.get("window_size", 128)),
+                fs=float(mpu_cfg.get("sample_rate_hz", 50)),
+                on_fl=self._on_ml_fall,
+            )
+            if EnsembleFallDetector is not None
             else None
         )
         self._sos_event: Optional[Dict[str, Any]] = None
@@ -825,14 +863,51 @@ class EdgePipelineEngine:
                 degraded_mode="simulated",
             )
 
+        if self._ens_fall is not None and self._fall_mode in ("hybrid", "ml"):
+            if self._ens_fall.ok:
+                self._ens_fall.start()
+                self.events.clear_warning("ai.fall_ml", resolved_msg=self._ens_fall.msg)
+            else:
+                self.events.set_warning(
+                    "ai.fall_ml",
+                    "IMU",
+                    "FALL_ML_FALLBACK",
+                    f"{self._ens_fall.msg} Đang dùng FSM 4 giai đoạn.",
+                    degraded_mode="fsm_fallback",
+                )
+        elif self._ens_fall is not None:
+            self._ens_fall.stop()
+
+    def _on_ml_fall(self, prob: float, info: Dict[str, Any]) -> None:
+        if self._fall_mode not in ("hybrid", "ml") or self._fall_detector is None:
+            return
+        self.events.log("IMU", "WARN", f"Ensemble Fall AI: prob={prob:.4f}, peak={info.get('impact_g', 0)}g, infer={info.get('infer_ms', 0)}ms")
+        self._fall_detector.trigger_ml_fall(prob, impact_g=float(info.get("impact_g", 0.0)))
+
     def _on_imu_sample(self, sample) -> None:
+        if self._ens_fall is not None and self._ens_fall.ok and self._fall_mode in ("hybrid", "ml"):
+            self._ens_fall.push(sample.ax, sample.ay, sample.az, sample.gx, sample.gy, sample.gz)
         if self._fall_detector is not None:
+            gz_eff = sample.gz
+            if self._mpu_rot is not None:
+                r1 = self._mpu_rot[1]
+                gz_eff = r1[0] * sample.gx + r1[1] * sample.gy + r1[2] * sample.gz
+            if self._fall_mode == "ml" and self._ens_fall is not None and self._ens_fall.ok:
+                if self._fall_detector.state == STATE_COUNTDOWN_SOS:
+                    self._fall_detector.update(
+                        svm_g=sample.svm_g,
+                        gyro_mag_dps=sample.gyro_mag_dps,
+                        pitch_deg=sample.pitch_deg,
+                        roll_deg=sample.roll_deg,
+                        gz_dps=gz_eff,
+                    )
+                return
             self._fall_detector.update(
                 svm_g=sample.svm_g,
                 gyro_mag_dps=sample.gyro_mag_dps,
                 pitch_deg=sample.pitch_deg,
                 roll_deg=sample.roll_deg,
-                gz_dps=sample.gz,
+                gz_dps=gz_eff,
             )
 
     def _on_fall_state_change(self, old_state: str, new_state: str, info: Dict[str, Any]) -> None:
@@ -1000,6 +1075,8 @@ class EdgePipelineEngine:
             ev = dict(self._sos_event) if self._sos_event is not None else None
         return {
             **fall_st,
+            "mode": self._fall_mode,
+            "ml_fall": self._ens_fall.get_status() if self._ens_fall is not None else {"available": False, "running": False, "last_prob": 0.0},
             "sos_event": ev,
             "has_snapshot": self._sos_latest_image_path is not None and self._sos_latest_image_path.exists(),
         }
@@ -1167,6 +1244,8 @@ class EdgePipelineEngine:
         self.gps.stop()
         if self._mpu is not None:
             self._mpu.stop()
+        if self._ens_fall is not None:
+            self._ens_fall.stop()
         self.vlm_button.stop()
         self.events.log("SYSTEM", "SYS", "Đã dừng BlindNav Edge Backend an toàn.")
 
@@ -1851,6 +1930,24 @@ class EdgePipelineEngine:
                 "INFO",
                 f"Đã cập nhật ngưỡng té ngã: ff<{fd.free_fall_g:.2f}g ({fd.free_fall_s*1000:.0f}ms), impact>{fd.impact_g:.2f}g/{fd.strong_impact_g:.2f}g, tilt>{fd.tilt_change_deg:.0f}°, still>={fd.still_confirm_s:.1f}s, SOS={fd.sos_countdown_s:.0f}s",
             )
+        if any(k in clean for k in ("fall_detect_mode", "fall_ml_threshold", "fall_ml_consec_hits", "fall_ml_stride_s")):
+            if "fall_detect_mode" in clean:
+                nm = str(clean["fall_detect_mode"]).lower()
+                if nm in ("hybrid", "ml", "fsm"):
+                    self._fall_mode = nm
+            if self._ens_fall is not None:
+                if "fall_ml_threshold" in clean:
+                    self._ens_fall.thr = float(clean["fall_ml_threshold"])
+                if "fall_ml_consec_hits" in clean:
+                    self._ens_fall.hit_n = max(1, int(clean["fall_ml_consec_hits"]))
+                if "fall_ml_stride_s" in clean:
+                    self._ens_fall.str_s = max(0.20, float(clean["fall_ml_stride_s"]))
+                if self._fall_mode in ("hybrid", "ml") and self._ens_fall.ok:
+                    self._ens_fall.start()
+                    self.events.clear_warning("ai.fall_ml", resolved_msg=self._ens_fall.msg)
+                else:
+                    self._ens_fall.stop()
+            self.events.log("IMU", "INFO", f"Đã cập nhật Fall ML: mode={self._fall_mode}, thr={updated.get('fall_ml_threshold', 0.60)}")
         if "geofence_radius_m" in clean or "home_lat" in clean or "home_lng" in clean:
             self.gps.set_home(
                 lat=clean.get("home_lat"),

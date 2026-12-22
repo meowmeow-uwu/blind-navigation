@@ -114,6 +114,10 @@ class SettingsUpdateRequest(BaseModel):
     fall_still_confirm_s: Optional[float] = Field(None, ge=0.2, le=10.0)
     fall_sos_countdown_s: Optional[float] = Field(None, ge=2.0, le=60.0)
     fall_cancel_gyro_dps: Optional[float] = Field(None, ge=40.0, le=300.0)
+    fall_detect_mode: Optional[str] = Field(None, pattern="^(hybrid|ml|fsm)$")
+    fall_ml_threshold: Optional[float] = Field(None, ge=0.10, le=0.95)
+    fall_ml_consec_hits: Optional[int] = Field(None, ge=1, le=5)
+    fall_ml_stride_s: Optional[float] = Field(None, ge=0.20, le=2.0)
     vlm_url: Optional[str] = None
     vlm_model: Optional[str] = None
     vlm_max_size: Optional[int] = Field(None, ge=384, le=448)

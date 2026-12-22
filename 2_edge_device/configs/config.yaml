@@ -50,6 +50,17 @@ mpu6050:
   cancel_gyro_dps: 110.0             # Ngưỡng |gz| hủy SOS bằng cử chỉ lắc đầu
   cancel_window_s: 1.5               # Thời gian đảo chiều 2 lần lắc đầu
 
+fall_ml:
+  mode: "hybrid"                     # hybrid | ml | fsm
+  model_path: "modules/safety/models/ensemble.pt"
+  scaler_path: "modules/safety/models/scaler_global.json"
+  axis_path: "modules/safety/models/mpu_axis.json"
+  threshold: 0.60
+  consec_hits: 2
+  stride_s: 0.50
+  cooldown_s: 10.0
+  window_size: 128
+
 free_path:
   left_ratio: 0.35                   # LEFT: xc < 0.35 * W
   right_ratio: 0.65                  # RIGHT: xc > 0.65 * W (CENTER ở giữa)

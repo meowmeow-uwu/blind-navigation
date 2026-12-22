@@ -89,6 +89,7 @@ class MPU6050Driver:
         alpha: float = 0.96,
         calibrate_seconds: float = 2.0,
         allow_simulation: bool = True,
+        rot_matrix: Optional[Any] = None,
     ) -> None:
         self.i2c_bus = int(i2c_bus)
         self.address = int(address)
@@ -98,6 +99,7 @@ class MPU6050Driver:
         self.alpha = float(alpha)
         self.calibrate_seconds = float(calibrate_seconds)
         self.allow_simulation = bool(allow_simulation)
+        self._rot_matrix = rot_matrix
 
         self._bus = None
         self._lock = threading.RLock()
@@ -203,8 +205,13 @@ class MPU6050Driver:
         if count == 0:
             return False
         self._gyro_bias = [s / count for s in sum_g]
-        # Keep gravity (1g) on Z axis assuming upright calibration
-        self._accel_bias = [sum_a[0] / count, sum_a[1] / count, (sum_a[2] / count) - 1.0]
+        mean_a = [s / count for s in sum_a]
+        dom_idx = max(range(3), key=lambda i: abs(mean_a[i]))
+        dom_sgn = 1.0 if mean_a[dom_idx] >= 0.0 else -1.0
+        self._accel_bias = [
+            mean_a[i] - (dom_sgn if i == dom_idx else 0.0)
+            for i in range(3)
+        ]
         self.calibrated = True
         return True
 
@@ -220,12 +227,24 @@ class MPU6050Driver:
         dt = max(0.001, min(0.2, t_m - self._last_ts))
         self._last_ts = t_m
 
-        acc_pitch = math.degrees(math.atan2(ax, max(1e-6, math.sqrt(ay * ay + az * az))))
-        acc_roll = math.degrees(math.atan2(ay, max(1e-6, math.sqrt(ax * ax + az * az))))
-
-        a = self.alpha
-        self._pitch = a * (self._pitch + gy * dt) + (1.0 - a) * acc_pitch
-        self._roll = a * (self._roll + gx * dt) + (1.0 - a) * acc_roll
+        if self._rot_matrix is not None:
+            r = self._rot_matrix
+            rx = r[0][0] * ax + r[0][1] * ay + r[0][2] * az
+            ry = r[1][0] * ax + r[1][1] * ay + r[1][2] * az
+            rz = r[2][0] * ax + r[2][1] * ay + r[2][2] * az
+            rgx = r[0][0] * gx + r[0][1] * gy + r[0][2] * gz
+            rgz = r[2][0] * gx + r[2][1] * gy + r[2][2] * gz
+            acc_pitch = math.degrees(math.atan2(rz, max(1e-6, math.hypot(rx, ry))))
+            acc_roll = math.degrees(math.atan2(rx, max(1e-6, math.hypot(rz, ry))))
+            a = self.alpha
+            self._pitch = a * (self._pitch - rgx * dt) + (1.0 - a) * acc_pitch
+            self._roll = a * (self._roll + rgz * dt) + (1.0 - a) * acc_roll
+        else:
+            acc_pitch = math.degrees(math.atan2(ax, max(1e-6, math.sqrt(ay * ay + az * az))))
+            acc_roll = math.degrees(math.atan2(ay, max(1e-6, math.sqrt(ax * ax + az * az))))
+            a = self.alpha
+            self._pitch = a * (self._pitch + gy * dt) + (1.0 - a) * acc_pitch
+            self._roll = a * (self._roll + gx * dt) + (1.0 - a) * acc_roll
 
         svm = math.sqrt(ax * ax + ay * ay + az * az)
         gyro_mag = math.sqrt(gx * gx + gy * gy + gz * gz)

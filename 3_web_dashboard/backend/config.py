@@ -169,6 +169,13 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "fall_still_confirm_s": 1.2,
     "fall_sos_countdown_s": 10.0,
     "fall_cancel_gyro_dps": 110.0,
+    "fall_detect_mode": os.getenv("BLINDNAV_FALL_MODE", "hybrid"),
+    "fall_ml_threshold": float(os.getenv("BLINDNAV_FALL_ML_THR", "0.60")),
+    "fall_ml_consec_hits": int(os.getenv("BLINDNAV_FALL_ML_HITS", "2")),
+    "fall_ml_stride_s": float(os.getenv("BLINDNAV_FALL_ML_STRIDE", "0.50")),
+    "fall_ml_model_path": "",
+    "fall_ml_scaler_path": "",
+    "fall_ml_axis_path": "",
     "language": "vi",
     # TTS (Task 3): strictly ONE natural native Vietnamese female voice (HoaiMyNeural):
     # Tier 1: pre-generated audio_cache/vi/*.wav (< 10ms, 100% offline, native Vietnamese!)

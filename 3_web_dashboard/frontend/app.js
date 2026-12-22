@@ -356,6 +356,10 @@ async function loadSettings() {
 		el("cfg_fall_still_gyro").value = s.fall_still_gyro_dps ?? 25;
 		el("cfg_fall_countdown").value = s.fall_sos_countdown_s ?? 10;
 		el("cfg_fall_cancel_gyro").value = s.fall_cancel_gyro_dps ?? 110;
+		el("cfg_fall_mode").value = s.fall_detect_mode ?? "hybrid";
+		el("cfg_fall_ml_thr").value = s.fall_ml_threshold ?? 0.60;
+		el("cfg_fall_ml_hits").value = s.fall_ml_consec_hits ?? 2;
+		el("cfg_fall_ml_stride").value = s.fall_ml_stride_s ?? 0.50;
 	} catch (_) {}
 }
 
@@ -392,6 +396,10 @@ async function saveSettings() {
 		fall_still_gyro_dps: parseFloat(el("cfg_fall_still_gyro").value),
 		fall_sos_countdown_s: parseFloat(el("cfg_fall_countdown").value),
 		fall_cancel_gyro_dps: parseFloat(el("cfg_fall_cancel_gyro").value),
+		fall_detect_mode: el("cfg_fall_mode").value,
+		fall_ml_threshold: parseFloat(el("cfg_fall_ml_thr").value),
+		fall_ml_consec_hits: parseInt(el("cfg_fall_ml_hits").value, 10),
+		fall_ml_stride_s: parseFloat(el("cfg_fall_ml_stride").value),
 	};
 	try {
 		await apiFetch("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
@@ -646,6 +654,9 @@ function updateUI(d) {
 	const fState = fall.state || "NORMAL";
 	el("fall_st").textContent = fState;
 	el("fall_st").className = "tag " + (fState === "NORMAL" ? "ok" : (fState === "FREE_FALL" || fState === "POST_FALL_CHECK" ? "wrn" : "dng"));
+	const mlf = fall.ml_fall || {};
+	if (el("fall_mode_lbl")) el("fall_mode_lbl").textContent = fall.mode || "hybrid";
+	if (el("fall_ml_p")) el("fall_ml_p").textContent = mlf.available ? (mlf.ready ? `${fmt((mlf.last_prob || 0) * 100, 1)}% (${fmt(mlf.infer_ms || 0, 0)}ms)` : `buffer ${mlf.buffer_len || 0}/${mlf.window_size || 128}`) : "FSM fallback";
 
 	const sosModal = el("sos-modal");
 	const showSos = Boolean(fall.is_countdown || fall.sos_active);
