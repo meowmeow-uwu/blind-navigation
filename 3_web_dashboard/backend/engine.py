@@ -708,7 +708,6 @@ class EdgePipelineEngine:
             "still_gyro_dps": cfg.get("fall_still_gyro_dps"),
             "still_confirm_s": cfg.get("fall_still_confirm_s"),
             "sos_countdown_sec": cfg.get("fall_sos_countdown_s"),
-            "cancel_gyro_dps": cfg.get("fall_cancel_gyro_dps"),
         }
         for fk, fv in fall_overrides.items():
             if fv is not None:
@@ -888,26 +887,13 @@ class EdgePipelineEngine:
         if self._ens_fall is not None and self._ens_fall.ok and self._fall_mode in ("hybrid", "ml"):
             self._ens_fall.push(sample.ax, sample.ay, sample.az, sample.gx, sample.gy, sample.gz)
         if self._fall_detector is not None:
-            gz_eff = sample.gz
-            if self._mpu_rot is not None:
-                r1 = self._mpu_rot[1]
-                gz_eff = r1[0] * sample.gx + r1[1] * sample.gy + r1[2] * sample.gz
             if self._fall_mode == "ml" and self._ens_fall is not None and self._ens_fall.ok:
-                if self._fall_detector.state == STATE_COUNTDOWN_SOS:
-                    self._fall_detector.update(
-                        svm_g=sample.svm_g,
-                        gyro_mag_dps=sample.gyro_mag_dps,
-                        pitch_deg=sample.pitch_deg,
-                        roll_deg=sample.roll_deg,
-                        gz_dps=gz_eff,
-                    )
                 return
             self._fall_detector.update(
                 svm_g=sample.svm_g,
                 gyro_mag_dps=sample.gyro_mag_dps,
                 pitch_deg=sample.pitch_deg,
                 roll_deg=sample.roll_deg,
-                gz_dps=gz_eff,
             )
 
     def _on_hw_button_press(self) -> None:
@@ -1099,11 +1085,6 @@ class EdgePipelineEngine:
             self._fall_detector.trigger_simulated_fall()
         elif act == "trigger":
             self._fall_detector.trigger_immediate_sos()
-        elif act == "head_shake":
-            # Simulate 2 rapid opposite-sign yaw shakes (>110 deg/s)
-            t0 = time.monotonic()
-            for dt, gz in ((0.0, 150.0), (0.2, -160.0), (0.4, 155.0)):
-                self._fall_detector.update(1.0, abs(gz), 0.0, 0.0, gz_dps=gz, now=t0 + dt)
         else:
             raise ValueError(f"Hành động mô phỏng SOS không hợp lệ: {action}")
         return {"ok": True, "action": act, **self.get_sos_status()}
@@ -1929,8 +1910,6 @@ class EdgePipelineEngine:
                 fd.still_confirm_s = float(clean["fall_still_confirm_s"])
             if "fall_sos_countdown_s" in clean:
                 fd.sos_countdown_s = float(clean["fall_sos_countdown_s"])
-            if "fall_cancel_gyro_dps" in clean:
-                fd.cancel_gyro_dps = float(clean["fall_cancel_gyro_dps"])
             self.events.log(
                 "IMU",
                 "INFO",

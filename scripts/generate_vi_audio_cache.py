@@ -66,7 +66,7 @@ FIXED_PHRASES: List[Tuple[str, str]] = [
     ("free_left", "Bên trái trống"),
     ("free_right", "Bên phải trống"),
     ("all_blocked", "Hai bên hẹp, đi chậm"),
-    ("sos_countdown", "Phát hiện té ngã! Lắc đầu để hủy trong 10 giây."),
+    ("sos_countdown", "Phát hiện té ngã! Bấm nút để hủy trong 10 giây."),
     ("sos_cancelled", "Đã hủy cảnh báo"),
     ("sos_sent", "Đã gửi tín hiệu cấp cứu"),
     ("sos_repeat", "Đã phát hiện té ngã! Cần trợ giúp khẩn cấp!"),

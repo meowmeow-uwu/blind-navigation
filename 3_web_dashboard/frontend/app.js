@@ -355,7 +355,6 @@ async function loadSettings() {
 		el("cfg_fall_still_g").value = s.fall_still_acc_tol_g ?? 0.25;
 		el("cfg_fall_still_gyro").value = s.fall_still_gyro_dps ?? 25;
 		el("cfg_fall_countdown").value = s.fall_sos_countdown_s ?? 10;
-		el("cfg_fall_cancel_gyro").value = s.fall_cancel_gyro_dps ?? 110;
 		el("cfg_fall_mode").value = s.fall_detect_mode ?? "hybrid";
 		el("cfg_fall_ml_thr").value = s.fall_ml_threshold ?? 0.60;
 		el("cfg_fall_ml_hits").value = s.fall_ml_consec_hits ?? 2;
@@ -395,7 +394,6 @@ async function saveSettings() {
 		fall_still_acc_tol_g: parseFloat(el("cfg_fall_still_g").value),
 		fall_still_gyro_dps: parseFloat(el("cfg_fall_still_gyro").value),
 		fall_sos_countdown_s: parseFloat(el("cfg_fall_countdown").value),
-		fall_cancel_gyro_dps: parseFloat(el("cfg_fall_cancel_gyro").value),
 		fall_detect_mode: el("cfg_fall_mode").value,
 		fall_ml_threshold: parseFloat(el("cfg_fall_ml_thr").value),
 		fall_ml_consec_hits: parseInt(el("cfg_fall_ml_hits").value, 10),
@@ -1212,12 +1210,11 @@ function init() {
 	const simSos = async (action) => {
 		try {
 			await apiFetch("/api/sos/simulate", { method: "POST", body: JSON.stringify({ action }) });
-			toast(action === "head_shake" ? "Đã mô phỏng lắc đầu hủy SOS." : "Đã kích hoạt mô phỏng té ngã (đếm ngược 10s).", action === "head_shake" ? "ok" : "wrn");
+			toast("Đã kích hoạt mô phỏng té ngã (đếm ngược 10s).", "wrn");
 		} catch (err) { toast(err.message, "err"); }
 	};
 	el("b_sim_fall").addEventListener("click", () => simSos("fall"));
 	el("b_imu_fall").addEventListener("click", () => simSos("fall"));
-	el("b_imu_shake").addEventListener("click", () => simSos("head_shake"));
 	el("b_sos_cancel").addEventListener("click", async () => {
 		try {
 			await apiFetch("/api/sos/cancel", { method: "POST" });

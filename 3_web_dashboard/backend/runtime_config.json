@@ -57,7 +57,6 @@
   "fall_still_gyro_dps": 25.0,
   "fall_still_confirm_s": 1.2,
   "fall_sos_countdown_s": 10.0,
-  "fall_cancel_gyro_dps": 110.0,
   "language": "vi",
   "tts_backend": "google_tts",
   "tts_voice": "vi+f3",

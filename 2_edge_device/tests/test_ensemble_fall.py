@@ -87,7 +87,10 @@ def test_ml_fsm():
 	assert Fd.last_trigger_source=="ml"
 	assert Fd.update(1.0,150.0,0.0,0.0,gz_dps=150.0,now=1.1)==STATE_COUNTDOWN_SOS
 	assert Fd.update(1.0,160.0,0.0,0.0,gz_dps=-160.0,now=1.3)==STATE_COUNTDOWN_SOS
-	assert Fd.update(1.0,155.0,0.0,0.0,gz_dps=155.0,now=1.5)==STATE_NORMAL
+	assert Fd.update(1.0,155.0,0.0,0.0,gz_dps=155.0,now=1.5)==STATE_COUNTDOWN_SOS
+	assert Fd.cancel(reason="gpio_button") is True
+	assert Fd.state==STATE_NORMAL
+	assert Fd.last_cancel_reason=="gpio_button"
 	assert Fd.trigger_ml_fall(0.90,now=5.0,impact_g=2.9) is True
 	assert Fd.tick(now=15.5)==STATE_SOS_TRIGGERED
 def test_mpu_rot():

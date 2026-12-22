@@ -12,8 +12,8 @@ Theo đúng đặc tả Task 1 (Mục 4.2):
    bất động (||a| - 1.0g| < 0.25g và |g| < 25°/s) liên tục >= 2.5s.
    Nếu người dùng đứng dậy ngay (Δθ về bình thường) -> quay lại NORMAL.
 4. POST_FALL_CHECK -> COUNTDOWN_SOS (10 giây):
-   Loa báo "Phát hiện té ngã! Lắc đầu để hủy trong 10 giây."
-   - Hủy bằng lắc đầu nhanh 2 lần (|gz| > 110°/s đảo chiều trong 1.5s), HOẶC
+   Loa báo "Phát hiện té ngã! Bấm nút để hủy trong 10 giây."
+   - Hủy bằng nút bấm vật lý GPIO12, HOẶC
    - Hủy từ Dashboard (POST /api/sos/cancel).
    Hết 10s không hủy -> SOS_TRIGGERED.
 """
@@ -35,7 +35,7 @@ STATE_SOS_TRIGGERED = "SOS_TRIGGERED"
 
 
 class FallDetector:
-    """Thread-safe 4-stage Fall Detection FSM with head-shake SOS cancel."""
+    """Thread-safe 4-stage Fall Detection FSM with button/dashboard SOS cancel."""
 
     def __init__(
         self,
@@ -57,8 +57,6 @@ class FallDetector:
         self.still_confirm_s = float(cfg.get("still_confirm_s", 2.5))
         self.post_fall_window_s = float(cfg.get("post_fall_window_s", 3.0))
         self.sos_countdown_s = float(cfg.get("sos_countdown_sec", cfg.get("sos_countdown_s", 10.0)))
-        self.cancel_gyro_dps = float(cfg.get("cancel_gyro_dps", 110.0))
-        self.cancel_window_s = float(cfg.get("cancel_window_s", 1.5))
 
         self.on_state_change = on_state_change
         self.on_sos_triggered = on_sos_triggered
@@ -82,11 +80,6 @@ class FallDetector:
         self.peak_tilt_change_deg: float = 0.0
         self.last_cancel_reason: str = ""
         self.last_trigger_source: str = "fsm"
-
-        # Head-shake detector (|gz| > threshold reversing sign twice within window)
-        self._shake_last_sign: int = 0
-        self._shake_reversals: int = 0
-        self._shake_first_ts: float = 0.0
 
     def _tilt_delta(self, pitch: float, roll: float) -> float:
         dp = pitch - self._baseline_pitch
@@ -121,38 +114,7 @@ class FallDetector:
         self._impact_ts = None
         self._still_start_ts = None
         self._countdown_start_ts = None
-        self._shake_last_sign = 0
-        self._shake_reversals = 0
-        self._shake_first_ts = 0.0
         self._transition(STATE_NORMAL)
-
-    def _check_head_shake(self, gz_dps: float, now: float) -> bool:
-        if abs(gz_dps) < self.cancel_gyro_dps:
-            if self._shake_first_ts > 0 and (now - self._shake_first_ts > self.cancel_window_s):
-                self._shake_last_sign = 0
-                self._shake_reversals = 0
-                self._shake_first_ts = 0.0
-            return False
-
-        sign = 1 if gz_dps > 0 else -1
-        if self._shake_last_sign == 0:
-            self._shake_last_sign = sign
-            self._shake_first_ts = now
-            self._shake_reversals = 0
-            return False
-
-        if now - self._shake_first_ts > self.cancel_window_s:
-            self._shake_last_sign = sign
-            self._shake_first_ts = now
-            self._shake_reversals = 0
-            return False
-
-        if sign != self._shake_last_sign:
-            self._shake_last_sign = sign
-            self._shake_reversals += 1
-            if self._shake_reversals >= 2:
-                return True
-        return False
 
     def cancel(self, reason: str = "manual_dashboard") -> bool:
         """Cancel active COUNTDOWN_SOS or dismiss SOS_TRIGGERED."""
@@ -179,8 +141,6 @@ class FallDetector:
             if tilt_deg > 0.0:
                 self.peak_tilt_change_deg = max(self.peak_tilt_change_deg, float(tilt_deg))
             self._countdown_start_ts = t
-            self._shake_last_sign = 0
-            self._shake_reversals = 0
             self._transition(STATE_COUNTDOWN_SOS, {"trigger": "ml_ensemble", "ml_prob": round(float(prob), 4)})
             return True
 
@@ -192,8 +152,6 @@ class FallDetector:
             self.peak_impact_g = float(impact_g)
             self.peak_tilt_change_deg = float(tilt_deg)
             self._countdown_start_ts = t
-            self._shake_last_sign = 0
-            self._shake_reversals = 0
             self._transition(STATE_COUNTDOWN_SOS, {"simulated": True})
             return self.get_status(now=t)
 
@@ -226,15 +184,6 @@ class FallDetector:
 
             # Stage 4: COUNTDOWN_SOS
             if self.state == STATE_COUNTDOWN_SOS:
-                if self._check_head_shake(gz_dps, t):
-                    self.last_cancel_reason = "head_shake"
-                    self._reset_to_normal()
-                    if self.on_sos_cancelled is not None:
-                        try:
-                            self.on_sos_cancelled("head_shake")
-                        except Exception:
-                            pass
-                    return self.state
                 if self._countdown_start_ts is not None and (t - self._countdown_start_ts >= self.sos_countdown_s):
                     self._transition(STATE_SOS_TRIGGERED)
                 return self.state
@@ -315,8 +264,6 @@ class FallDetector:
                     elif (t - self._still_start_ts) >= self.still_confirm_s:
                         self.last_trigger_source = "fsm"
                         self._countdown_start_ts = t
-                        self._shake_last_sign = 0
-                        self._shake_reversals = 0
                         self._transition(STATE_COUNTDOWN_SOS)
                         return self.state
                 else:

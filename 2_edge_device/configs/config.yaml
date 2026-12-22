@@ -47,8 +47,6 @@ mpu6050:
   still_confirm_s: 2.5               # Bất động liên tục >= 2.5s
   post_fall_window_s: 3.0            # Cửa sổ kiểm tra tư thế sau va chạm
   sos_countdown_sec: 10              # Đếm ngược 10 giây trước khi gửi SOS
-  cancel_gyro_dps: 110.0             # Ngưỡng |gz| hủy SOS bằng cử chỉ lắc đầu
-  cancel_window_s: 1.5               # Thời gian đảo chiều 2 lần lắc đầu
 
 fall_ml:
   mode: "hybrid"                     # hybrid | ml | fsm

@@ -126,7 +126,7 @@ def test_tc04_fall_fsm_full_sequence_and_sos():
     assert sos_calls[0]["impact_g"] >= 2.9
 
 
-def test_tc05_head_shake_cancels_sos():
+def test_tc05_button_cancel_and_no_shake_cancel():
     cancelled = []
     fd = FallDetector(on_sos_cancelled=lambda r: cancelled.append(r))
     t = 0.0
@@ -134,8 +134,11 @@ def test_tc05_head_shake_cancels_sos():
     assert fd.state == STATE_COUNTDOWN_SOS
     assert fd.update(1.0, 150.0, 0.0, 0.0, gz_dps=150.0, now=t + 0.1) == STATE_COUNTDOWN_SOS
     assert fd.update(1.0, 160.0, 0.0, 0.0, gz_dps=-160.0, now=t + 0.35) == STATE_COUNTDOWN_SOS
-    assert fd.update(1.0, 155.0, 0.0, 0.0, gz_dps=155.0, now=t + 0.6) == STATE_NORMAL
-    assert cancelled == ["head_shake"]
+    assert fd.update(1.0, 155.0, 0.0, 0.0, gz_dps=155.0, now=t + 0.6) == STATE_COUNTDOWN_SOS
+    assert cancelled == []
+    assert fd.cancel(reason="gpio_button") is True
+    assert fd.state == STATE_NORMAL
+    assert cancelled == ["gpio_button"]
 
 
 def test_tc06_no_false_positive_walking_and_recover():

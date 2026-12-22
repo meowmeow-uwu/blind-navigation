@@ -80,7 +80,7 @@ class DistanceModeRequest(BaseModel):
 
 
 class SosSimulateRequest(BaseModel):
-    action: str = Field("fall", pattern="^(fall|trigger|head_shake)$")
+    action: str = Field("fall", pattern="^(fall|trigger)$")
 
 
 class VlmDescribeRequest(BaseModel):
@@ -113,7 +113,6 @@ class SettingsUpdateRequest(BaseModel):
     fall_still_gyro_dps: Optional[float] = Field(None, ge=5.0, le=120.0)
     fall_still_confirm_s: Optional[float] = Field(None, ge=0.2, le=10.0)
     fall_sos_countdown_s: Optional[float] = Field(None, ge=2.0, le=60.0)
-    fall_cancel_gyro_dps: Optional[float] = Field(None, ge=40.0, le=300.0)
     fall_detect_mode: Optional[str] = Field(None, pattern="^(hybrid|ml|fsm)$")
     fall_ml_threshold: Optional[float] = Field(None, ge=0.10, le=0.95)
     fall_ml_consec_hits: Optional[int] = Field(None, ge=1, le=5)
