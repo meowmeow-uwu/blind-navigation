@@ -98,7 +98,7 @@ def describe_scene(
     base_url: Optional[str] = None,
     model: Optional[str] = None,
     max_size: int = 448,
-    timeout_s: float = 12.0,
+    timeout_s: float = 60.0,
     keep_alive: str = DEFAULT_KEEP_ALIVE,
     cancel_event: Optional[threading.Event] = None,
     prompt: str = SYSTEM_PROMPT,

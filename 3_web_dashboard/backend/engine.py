@@ -1099,7 +1099,7 @@ class EdgePipelineEngine:
             cfg_vlm_url = str(self.config_store.get("vlm_url", "http://127.0.0.1:11434"))
             cfg_vlm_model = str(self.config_store.get("vlm_model", "qwen2.5vl:3b"))
             cfg_vlm_size = max(384, min(448, int(self.config_store.get("vlm_max_size", 416))))
-            cfg_vlm_timeout = float(self.config_store.get("vlm_timeout_s", 12.0))
+            cfg_vlm_timeout = float(self.config_store.get("vlm_timeout_s", 60.0))
             cfg_vlm_keep = str(self.config_store.get("vlm_keep_alive", "30m"))
 
         def _worker() -> None:

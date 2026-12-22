@@ -117,7 +117,7 @@ class SettingsUpdateRequest(BaseModel):
     vlm_url: Optional[str] = None
     vlm_model: Optional[str] = None
     vlm_max_size: Optional[int] = Field(None, ge=384, le=448)
-    vlm_timeout_s: Optional[float] = Field(None, ge=2.0, le=30.0)
+    vlm_timeout_s: Optional[float] = Field(None, ge=2.0, le=120.0)
     vlm_button_pin: Optional[int] = Field(None, ge=2, le=27)
     language: Optional[str] = None
     speaker_volume: Optional[int] = Field(None, ge=0, le=100)
