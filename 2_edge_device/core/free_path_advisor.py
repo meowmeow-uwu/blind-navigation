@@ -173,12 +173,12 @@ class FreePathAdvisor:
         self.clear_dist_m = float(cfg.get("clear_dist_m", 2.0))
         self.default_clear_m = float(cfg.get("default_clear_m", 5.0))
         self.closing_speed_min_mps = float(cfg.get("closing_speed_min_mps", 0.25))
-        self.p0_us_dist_m = float(cfg.get("p0_us_dist_m", 0.8))
+        self.p0_us_dist_m = float(cfg.get("p0_us_dist_m", 1.0))
         self.ttc_urgent_sec = float(cfg.get("ttc_urgent_sec", 1.8))
         self.ttc_urgent_max_dist_m = float(cfg.get("ttc_urgent_max_dist_m", 3.0))
-        self.p1_center_max_m = float(cfg.get("p1_center_max_m", 2.5))
+        self.p1_center_max_m = float(cfg.get("p1_center_max_m", 3.0))
         self.ttc_warn_sec = float(cfg.get("ttc_warn_sec", 3.5))
-        self.p2_side_max_m = float(cfg.get("p2_side_max_m", 2.0))
+        self.p2_side_max_m = float(cfg.get("p2_side_max_m", 3.0))
         self.track_cooldown_s = float(cfg.get("track_cooldown_s", 8.0))
         self.p2_cooldown_s = float(cfg.get("p2_cooldown_s", 10.0))
         self.semantic_cooldown_s = float(cfg.get("semantic_cooldown_s", 10.0))
@@ -440,3 +440,19 @@ class FreePathAdvisor:
             zone_clear=zone_clear,
             top_ttc_sec=top_ttc_out,
         )
+
+
+def build_center_blocked_followup(zone_clear: Dict[str, bool], zone_distances: Optional[Dict[str, float]] = None) -> str:
+    """Return follow-up navigation phrase ONLY when CENTER corridor is blocked (1-3m)."""
+    left_ok = bool(zone_clear.get("LEFT", False))
+    right_ok = bool(zone_clear.get("RIGHT", False))
+    if left_ok and right_ok:
+        zd = zone_distances or {}
+        if float(zd.get("RIGHT", 0.0)) >= float(zd.get("LEFT", 0.0)):
+            return "Bên phải trống."
+        return "Bên trái trống."
+    if left_ok:
+        return "Bên trái trống."
+    if right_ok:
+        return "Bên phải trống."
+    return "Hai bên hẹp, đi chậm."

@@ -28,6 +28,7 @@ import cv2
 import numpy as np
 import yaml
 
+from .audio_arbitrator import AudioArbitrator, AudioClass, emergency_beep_interval
 from .audio_output import playback_wav
 from .config import (
     BLIND_NAV_ROOT,
@@ -65,7 +66,7 @@ try:
         OnlineScaleCalibrator,
         TrackDistanceKalmanFilter,
     )
-    from core.free_path_advisor import FreePathAdvisor, compute_ttc, map_corridor_zone
+    from core.free_path_advisor import FreePathAdvisor, build_center_blocked_followup, compute_ttc, map_corridor_zone
     from modules.decision.track_state_manager import TrackStateManager
     from modules.tracking.byte_tracker import TrackedItem
     from modules.sensors.mpu6050_driver import MPU6050Driver
@@ -98,6 +99,7 @@ except Exception as exc:
     is_vlm_busy = lambda: False
     STATE_COUNTDOWN_SOS = "COUNTDOWN_SOS"
     STATE_SOS_TRIGGERED = "SOS_TRIGGERED"
+    build_center_blocked_followup = None
     HAS_EDGE_DECISION = False
     logger.warning("Could not import edge_device decision modules (%s); using built-in fallback.", exc)
 
@@ -109,9 +111,8 @@ _OLD_BEEP_WAV_PATHS = ("/tmp/blindnav_short_beep.wav", "/tmp/blind_nav_beep_v2.w
 
 
 def _soft_beep_interval(dist_m: Optional[float]) -> float:
-    """Spaced-out interval: 0.2m->0.65s | 0.5m->0.95s | 0.9m->1.35s (clamped 0.60s..1.50s)."""
-    d = float(dist_m) if (dist_m is not None and math.isfinite(float(dist_m))) else 0.5
-    return round(max(0.60, min(1.50, 0.45 + d * 1.0)), 2)
+    """Emergency <1.0m beep cadence: 0.50s (very close) .. 1.00s (near 1.0m)."""
+    return emergency_beep_interval(dist_m)
 
 
 def _ensure_beep_wav() -> None:
@@ -232,12 +233,12 @@ class MotionChangeGate:
     def __init__(
         self,
         *,
-        min_stable_frames: int = 3,
+        min_stable_frames: int = 1,
         max_warn_dist_m: float = 3.0,
         min_dt_s: float = 1.0,
         min_delta_d_m: float = 0.40,
         min_speed_mps: float = 0.25,
-        absent_reset_s: float = 5.0,
+        absent_reset_s: float = 2.5,
         beep_static_tol_m: float = 0.10,
         beep_static_timeout_s: float = 3.0,
     ) -> None:
@@ -619,6 +620,12 @@ class EdgePipelineEngine:
         self._tts_pending: Optional[Tuple[str, str, str, int, bool, float, int]] = None
         self._tts_proc: Optional[subprocess.Popen] = None
         self._tts_proc_lock = threading.Lock()
+        self._audio_arbiter = AudioArbitrator(on_preempt=self._preempt_speech)
+        self._last_followup_ts: float = 0.0
+        self._sos_acked: bool = False
+        self._sos_acked_by: str = ""
+        self._sos_acked_ts: float = 0.0
+        self._last_caregiver_msg: Optional[Dict[str, Any]] = None
         self._speaker_bin: Optional[str] = shutil.which("espeak-ng") or shutil.which("espeak")
         self._aplay_bin: Optional[str] = shutil.which("aplay") or shutil.which("afplay")
         self._last_tts_backend: str = "browser"
@@ -910,6 +917,9 @@ class EdgePipelineEngine:
         }
         with self._state_lock:
             self._sos_event = sos_payload
+            self._sos_acked = False
+            self._sos_acked_by = ""
+            self._sos_acked_ts = 0.0
             self._last_sos_alarm_ts = time.time()
             self._last_sos_repeat_tts_ts = time.time()
             self._alert_seq += 1
@@ -998,11 +1008,63 @@ class EdgePipelineEngine:
         fall_st = self._fall_detector.get_status() if self._fall_detector is not None else {"state": "NORMAL", "sos_active": False, "is_countdown": False, "countdown_remaining_s": 0.0}
         with self._state_lock:
             ev = dict(self._sos_event) if self._sos_event is not None else None
+            acked = self._sos_acked
+            acked_by = self._sos_acked_by
+            acked_ts = self._sos_acked_ts
         return {
             **fall_st,
             "sos_event": ev,
+            "acked": acked,
+            "acked_by": acked_by,
+            "acked_ts": acked_ts,
             "has_snapshot": self._sos_latest_image_path is not None and self._sos_latest_image_path.exists(),
         }
+
+    def acknowledge_sos(self, caregiver_name: str = "Người thân") -> Dict[str, Any]:
+        """Priority 1 flow: caregiver confirms SOS receipt -> speak Class B confirmation."""
+        now = time.time()
+        name = (caregiver_name or "Người thân").strip()[:60]
+        with self._state_lock:
+            self._sos_acked = True
+            self._sos_acked_by = name
+            self._sos_acked_ts = now
+            if self._sos_event is not None:
+                self._sos_event["acked"] = True
+                self._sos_event["acked_by"] = name
+                self._sos_event["acked_ts"] = now
+        self.events.log("IMU", "INFO", f"Người thân ({name}) đã nhận tín hiệu SOS.")
+        tts_res = self.speak_tts(
+            "Người thân đã nhận được tín hiệu",
+            priority="sos_ack",
+            auto=False,
+            source="caregiver_sos_ack",
+        )
+        return {"ok": True, "tts": tts_res, **self.get_sos_status()}
+
+    def send_caregiver_message(self, text: str, sender: str = "Người thân", mode: str = "text") -> Dict[str, Any]:
+        """Priority 3 flow: caregiver text/mic message -> Class B (preempts guidance/VLM)."""
+        clean = (text or "").strip()
+        if not clean:
+            return {"ok": False, "error": "Nội dung tin nhắn trống."}
+        sender_clean = (sender or "Người thân").strip()[:60]
+        mode_clean = "voice" if str(mode).lower() == "voice" else "text"
+        payload = {
+            "text": clean,
+            "sender": sender_clean,
+            "mode": mode_clean,
+            "ts": time.time(),
+        }
+        with self._state_lock:
+            self._last_caregiver_msg = payload
+        self.events.log("CAREGIVER", "INFO", f"[{mode_clean.upper()}] {sender_clean}: \"{clean}\"")
+        tts_res = self.speak_tts(
+            clean,
+            priority="caregiver",
+            auto=False,
+            source=f"caregiver_{mode_clean}",
+            interrupt_same=True,
+        )
+        return {"ok": True, "message": payload, "tts": tts_res}
 
     def cancel_sos(self, reason: str = "manual_dashboard") -> Dict[str, Any]:
         cancelled = self._fall_detector.cancel(reason=reason) if self._fall_detector is not None else False
@@ -1136,7 +1198,7 @@ class EdgePipelineEngine:
                 else:
                     self.events.log("VLM", "WARN", f"VLM fallback ({self._vlm_last_error}): \"{speak_txt}\"")
                 if bool(self.config_store.get("tts_enabled", True)) and not cancel_ev.is_set():
-                    self.speak_tts(speak_txt, priority="vlm", auto=True)
+                    self.speak_tts(speak_txt, priority="vlm", auto=True, source="vlm_result", ttl_s=12.0)
             finally:
                 with self._vlm_lock:
                     if self._vlm_cancel_event is cancel_ev:
@@ -1147,6 +1209,9 @@ class EdgePipelineEngine:
         with self._vlm_lock:
             self._vlm_thread = t
         t.start()
+        # Instant tactile/audio confirmation so the user hears feedback immediately on press
+        if bool(self.config_store.get("tts_enabled", True)):
+            self.speak_tts("Đang quan sát xung quanh", priority="vlm", auto=False, source="vlm_ack")
         self.events.log("VLM", "INFO", f"Đã bật VLM ({cfg_vlm_model} @ {cfg_vlm_url}) — đang phân tích...")
         return {"ok": True, "action": "started", "message": "Đang mô tả cảnh bằng VLM...", "vlm": self.get_vlm_status()}
 
@@ -1396,11 +1461,12 @@ class EdgePipelineEngine:
 
     @staticmethod
     def _speech_priority_rank(priority: str) -> int:
-        if priority == "emergency":
-            return 3
-        if priority == "priority":
-            return 2
-        return 1
+        key = str(priority or "").strip().lower()
+        if key in ("emergency", "sos", "stop", "class_a"):
+            return int(AudioClass.A_EMERGENCY)
+        if key in ("priority", "caregiver", "sos_ack", "class_b"):
+            return int(AudioClass.B_IMPORTANT)
+        return int(AudioClass.C_SUPPORT)
 
     def _interrupt_non_emergency_speech(self) -> None:
         should_preempt = False
@@ -1423,6 +1489,9 @@ class EdgePipelineEngine:
                 self._tts_proc = None
 
     def _play_local_beep(self) -> None:
+        # Mutual exclusion via AudioArbitrator: never overlap beep with active TTS speech.
+        if not self._audio_arbiter.can_play_beep():
+            return
         if not os.path.exists(BEEP_WAV_PATH):
             return
         player = shutil.which("aplay") or shutil.which("afplay")
@@ -1560,6 +1629,10 @@ class EdgePipelineEngine:
         finally:
             with self._tts_state_lock:
                 self._tts_current_rank = 0
+            snap = self._audio_arbiter.get_snapshot()
+            active = snap.get("active")
+            if active is not None and active.get("id"):
+                self._audio_arbiter.finish(int(active["id"]))
             self._tts_job_lock.release()
 
     def _allow_semantic_speech(self, label_vi: str, lane_vi: str, phrase: str, curr_dist: float, *, force_emergency: bool = False) -> bool:
@@ -1597,15 +1670,42 @@ class EdgePipelineEngine:
         self._last_phrase_time[phrase] = now
         return True
 
-    def speak_tts(self, text: str, *, priority: str = "normal", auto: bool = False) -> Dict[str, Any]:
+    def speak_tts(
+        self,
+        text: str,
+        *,
+        priority: str = "normal",
+        auto: bool = False,
+        source: str = "system",
+        ttl_s: Optional[float] = None,
+        interrupt_same: bool = False,
+    ) -> Dict[str, Any]:
         clean = (text or "").strip()
         if not clean:
             return {"ok": False, "message": "Nội dung TTS trống."}
         now = time.time()
         rank = self._speech_priority_rank(priority)
-        if self._ultrasonic_emergency_active and rank < 3:
-            self.events.log("AUDIO_TTS", "INFO", f"Bỏ qua TTS ưu tiên thấp hơn khi đang cảnh báo gần: \"{clean}\"")
-            return {"ok": False, "reason": "emergency_active", "text": clean, "priority": priority, "hardware_played": False}
+        decision, _arb_req, _arb_gen = self._audio_arbiter.submit(
+            clean,
+            priority,
+            source=source,
+            ttl_s=ttl_s,
+            tag="vlm" if str(priority).lower() == "vlm" else source,
+            auto=auto,
+            interrupt_same=interrupt_same,
+        )
+        if not decision.accepted:
+            self.events.log("AUDIO_TTS", "INFO", f"AudioArbitrator bỏ qua ({decision.reason}): \"{clean}\"")
+            return {
+                "ok": False,
+                "reason": decision.reason,
+                "decision": decision.action,
+                "audio_class": decision.audio_class.name if decision.audio_class else None,
+                "text": clean,
+                "priority": priority,
+                "hardware_played": False,
+            }
+        # Only update last_tts_* when AudioArbitrator accepts the request (prevents stale browser replay).
         with self._state_lock:
             self._last_tts_id += 1
             self._last_tts_text = clean
@@ -2180,19 +2280,28 @@ class EdgePipelineEngine:
                             class_name=str(trk.class_name),
                             track_hits=int(getattr(trk, "hits", 1)),
                         )
-                        if tid == us_target_tid and eff_us is not None:
-                            dist = round(eff_us, 2)
+                        cam_d = round(float(est_d), 2) if est_d is not None else None
+                        us_d = round(float(eff_us), 2) if (tid == us_target_tid and eff_us is not None) else None
+                        # Only fuse ultrasonic onto a center camera track when they are physically plausible
+                        us_plausible = (
+                            us_d is not None
+                            and (cam_d is None or abs(cam_d - us_d) <= 1.2 or us_d < emg_thresh)
+                        )
+                        if us_plausible and us_d is not None:
+                            dist = us_d
                             src = "fused_us+cam" if raw_us_dist is not None else "us_hold"
-                            is_emg = (eff_us < emg_thresh)
+                            dist_conf = 0.92 if raw_us_dist is not None else 0.72
+                            is_emg = (us_d < emg_thresh)
                         else:
-                            dist = est_d
+                            dist = cam_d
                             src = "camera_kalman"
+                            dist_conf = 0.55 if (cam_d is not None and cam_d <= 3.0) else 0.35
                             # Only allow camera to warn emergency when ultrasonic has NO valid reading at all
-                            is_emg = (eff_us is None and dist < emg_thresh and lane == "center")
+                            is_emg = (eff_us is None and dist is not None and dist < emg_thresh and lane == "center")
                             if is_emg and not cam_emg_cand:
                                 cam_emg_cand = True
                                 cam_emg_msg = f"{_vi_label(trk.class_name)} {_lane_vi(lane)} (~{dist:.2f} m, dự phòng camera)"
-                        risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
+                        risk = _compute_risk_score(dist if dist is not None else 2.5, trk.class_name, bbox, img_w)
                         obstacles.append({
                             "track_id": tid,
                             "class_name": str(trk.class_name),
@@ -2200,6 +2309,11 @@ class EdgePipelineEngine:
                             "bbox": list(bbox),
                             "lane": lane,
                             "distance_m": dist,
+                            "camera_distance_m": cam_d,
+                            "ultrasonic_distance_m": us_d,
+                            "fused_distance_m": dist if src.startswith("fused_") else None,
+                            "distance_source": src,
+                            "distance_confidence": dist_conf,
                             "risk_score": risk,
                             "is_emergency": is_emg,
                             "source": src,
@@ -2309,48 +2423,45 @@ class EdgePipelineEngine:
                     fall_state_now = self._fall_detector.state if self._fall_detector is not None else "NORMAL"
                     if fall_state_now not in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
                         if bool(self.config_store.get("tts_enabled", True)):
-                            if cue.priority == "P0":
-                                sonar_emergency = ultrasonic_emergency
-                                if sonar_emergency:
-                                    d_emg = float(us_for_fp)
-                                    allow_beep = self._motion_gate.should_beep(True, d_emg)
-                                    self._audio_mode = "emergency" if allow_beep else "safe"
-                                    self._beep_interval_s = _soft_beep_interval(d_emg) if allow_beep else 0.0
-                                    if allow_beep:
-                                        self._interrupt_non_emergency_speech()
-                                        if time.time() - self._last_beep_ts >= self._beep_interval_s:
-                                            self._last_beep_ts = time.time()
-                                            self._play_local_beep()
-                                else:
-                                    self._motion_gate.should_beep(False, None)
-                                    self._audio_mode = "guidance"
-                                    self._beep_interval_s = 0.0
-                                    d_emg = cue.top_distance_m if cue.top_distance_m is not None else 2.0
-                                lbl_vi = _vi_label(cue.top_class) if cue.top_class else "Vật cản"
-                                l_key = (cue.top_zone or "CENTER").lower()
-                                if self._motion_gate.should_speak(lbl_vi, l_key, d_emg) and cue.text:
-                                    self.speak_tts(
-                                        cue.text,
-                                        priority="emergency" if sonar_emergency else "vlm",
-                                        auto=True,
-                                    )
-                            elif cue.priority in ("P1", "P2"):
+                            if cue.priority == "P0" and ultrasonic_emergency:
+                                d_emg = float(held_us_dist if held_us_dist is not None else us_for_fp)
+                                emg_act = self._audio_arbiter.update_emergency_zone(True, d_emg)
+                                self._audio_mode = "emergency"
+                                self._beep_interval_s = emg_act["beep_interval_s"]
+                                if emg_act["speak_stop"]:
+                                    self._interrupt_non_emergency_speech()
+                                    self.speak_tts("Dừng lại", priority="stop", auto=True, source="emergency_stop")
+                                elif emg_act["play_beep"]:
+                                    self._last_beep_ts = time.time()
+                                    self._play_local_beep()
+                            elif cue.priority in ("P0", "P1", "P2"):
+                                self._audio_arbiter.update_emergency_zone(False)
                                 self._motion_gate.should_beep(False, None)
-                                self._audio_mode = "guidance"
                                 self._beep_interval_s = 0.0
-                                lbl_vi = _vi_label_whitelist(cue.top_class) if cue.top_class else None
-                                if lbl_vi is not None:
-                                    l_key = (cue.top_zone or "CENTER").lower()
-                                    l_vi = _lane_vi(l_key)
-                                    # Far zone (> 5.0m): never announce exact meters (treated as safe/far)
-                                    if cue.top_distance_m is not None and cue.top_distance_m > 5.0:
-                                        self._audio_mode = "safe"
-                                    else:
+                                # Strictly silence obstacles farther than 3.0m (PBL Priority 4 spec)
+                                if cue.top_distance_m is not None and cue.top_distance_m > 3.0:
+                                    self._audio_mode = "safe"
+                                else:
+                                    lbl_vi = _vi_label_whitelist(cue.top_class) if cue.top_class else None
+                                    if lbl_vi is not None:
+                                        self._audio_mode = "guidance"
+                                        l_key = (cue.top_zone or "CENTER").lower()
                                         d_mem = cue.top_distance_m if cue.top_distance_m is not None else 2.0
-                                        # MotionChangeGate (Δd/Δt) — stationary objects stay completely silent!
                                         if self._motion_gate.should_speak(lbl_vi, l_key, d_mem):
-                                            self.speak_tts(cue.text, priority="guidance", auto=True)
+                                            self.speak_tts(cue.text, priority="guidance", auto=True, source="navigation")
+                                            # Follow-up free-path cue ONLY when CENTER corridor is blocked (1-3m)
+                                            if (
+                                                l_key == "center"
+                                                and build_center_blocked_followup is not None
+                                                and (time.time() - self._last_followup_ts) >= 2.5
+                                            ):
+                                                self._last_followup_ts = time.time()
+                                                followup = build_center_blocked_followup(cue.zone_clear, cue.zone_distances)
+                                                self.speak_tts(followup, priority="guidance", auto=True, source="free_path", ttl_s=4.0)
+                                    else:
+                                        self._audio_mode = "safe"
                             else:
+                                self._audio_arbiter.update_emergency_zone(False)
                                 self._motion_gate.should_beep(False, None)
                                 self._motion_gate.prune_absent(time.monotonic())
                                 self._audio_mode = "safe"
@@ -2543,6 +2654,9 @@ class EdgePipelineEngine:
                 "backend": self._lazy_tts.active_backend_name(),
                 "last_backend": self._last_tts_backend,
                 "enabled": bool(self.config_store.get("tts_enabled", True)),
+                "arbitration": self._audio_arbiter.get_snapshot(),
             },
+            "sos": self.get_sos_status(),
+            "caregiver_last_message": self._last_caregiver_msg,
             "vlm": self.get_vlm_status(),
         }

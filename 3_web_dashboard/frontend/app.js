@@ -539,11 +539,11 @@ function updateUI(d) {
 	// Auto voice guidance sync (Task 2: single audio output — never double-speak if Pi speaker already played!)
 	const tts = d.tts || {};
 	const hasNewTtsId = Boolean(tts.last_id && tts.last_id !== St.lastSpokenTtsId);
-	const isUrgentVoice = (tts.last_priority === "emergency" || tts.last_priority === "priority");
+	const isUrgentVoice = (["emergency", "sos", "stop", "priority", "caregiver", "sos_ack"].includes(tts.last_priority));
 	if (tts.mode === "emergency") {
 		el("p_st").textContent = "KHẨN CẤP (BÍP)";
 		el("p_st").className = "tag dng";
-		el("tts_last").textContent = `Chế độ khẩn cấp (<0.8m): bíp trầm 700Hz (${fmt(tts.beep_interval_s, 2)}s/lần) — tự tắt sau 3s nếu đứng yên`;
+		el("tts_last").textContent = `Chế độ khẩn cấp (<1.0m): Dừng lại + bíp 700Hz (${fmt(tts.beep_interval_s, 2)}s/lần)`;
 		if (hasNewTtsId && St.lastSpokenTtsId !== 0 && isUrgentVoice && tts.last_text && !tts.hardware_played) {
 			// Ensure Fall SOS / GPS Geofence voice alerts still speak on browser fallback even during obstacle emergency
 			speakBrowser(tts.last_text, tts.last_priority);
@@ -554,7 +554,7 @@ function updateUI(d) {
 				try { window.speechSynthesis?.cancel(); } catch (_) {}
 			}
 			const nowMs = Date.now();
-			const ivMs = Math.max(600, (tts.beep_interval_s || 0.85) * 1000);
+			const ivMs = Math.max(500, Math.min(1000, (tts.beep_interval_s || 0.75) * 1000));
 			if (St.browserVoice && nowMs - St.lastBeepMs >= ivMs) {
 				St.lastBeepMs = nowMs;
 				playEmergencyBeep(700, 0.13);

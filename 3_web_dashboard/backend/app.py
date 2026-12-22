@@ -83,6 +83,16 @@ class SosSimulateRequest(BaseModel):
     action: str = Field("fall", pattern="^(fall|trigger|head_shake)$")
 
 
+class SosAckRequest(BaseModel):
+    caregiver_name: str = Field("Người thân", max_length=60)
+
+
+class CaregiverMessageRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=240)
+    sender: str = Field("Người thân", max_length=60)
+    mode: str = Field("text", pattern="^(text|voice)$")
+
+
 class VlmDescribeRequest(BaseModel):
     action: str = Field("describe", pattern="^(describe|toggle|start|stop)$")
 
@@ -420,6 +430,17 @@ async def sos_status():
 @app.post("/api/sos/cancel")
 async def sos_cancel():
     return engine.cancel_sos(reason="manual_dashboard")
+
+
+@app.post("/api/sos/ack")
+async def sos_ack(req: Optional[SosAckRequest] = None):
+    name = req.caregiver_name if req is not None else "Người thân"
+    return engine.acknowledge_sos(caregiver_name=name)
+
+
+@app.post("/api/caregiver/message")
+async def caregiver_message(req: CaregiverMessageRequest):
+    return engine.send_caregiver_message(req.text, sender=req.sender, mode=req.mode)
 
 
 @app.post("/api/sos/simulate")
