@@ -83,6 +83,29 @@ class SosSimulateRequest(BaseModel):
     action: str = Field("fall", pattern="^(fall|trigger|head_shake)$")
 
 
+class ImuSetZeroRequest(BaseModel):
+    apply_to_ai: bool = False
+
+
+class ImuCalibrateAxesRequest(BaseModel):
+    step: int = Field(..., ge=1, le=2)
+    duration_s: float = Field(1.5, ge=0.05, le=5.0)
+
+
+class ImuCalibrateDirectionRequest(BaseModel):
+    direction: str = Field(..., pattern="^(zero|front|back|right|left|apply|reset)$")
+    height_m: Optional[float] = Field(None, ge=0.0, le=3.0)
+    duration_s: float = Field(1.2, ge=0.05, le=5.0)
+
+
+class ImuSetHeightRequest(BaseModel):
+    height_m: float = Field(..., ge=0.0, le=3.0)
+
+
+class ImuFlipVerticalRequest(BaseModel):
+    flip_ai_axis: bool = False
+
+
 class SosAckRequest(BaseModel):
     caregiver_name: str = Field("Người thân", max_length=60)
 
@@ -124,6 +147,13 @@ class SettingsUpdateRequest(BaseModel):
     fall_still_confirm_s: Optional[float] = Field(None, ge=0.2, le=10.0)
     fall_sos_countdown_s: Optional[float] = Field(None, ge=2.0, le=60.0)
     fall_cancel_gyro_dps: Optional[float] = Field(None, ge=40.0, le=300.0)
+    fall_detect_mode: Optional[str] = Field(None, pattern="^(hybrid|ml|fsm)$")
+    fall_ml_threshold: Optional[float] = Field(None, ge=0.10, le=0.95)
+    fall_ml_consec_hits: Optional[int] = Field(None, ge=1, le=5)
+    fall_ml_stride_s: Optional[float] = Field(None, ge=0.20, le=2.0)
+    fall_low_height_enabled: Optional[bool] = None
+    fall_low_height_m: Optional[float] = Field(None, ge=0.15, le=1.50)
+    fall_low_height_confirm_s: Optional[float] = Field(None, ge=0.1, le=5.0)
     vlm_url: Optional[str] = None
     vlm_model: Optional[str] = None
     vlm_max_size: Optional[int] = Field(None, ge=384, le=448)
@@ -451,6 +481,61 @@ async def sos_simulate(req: SosSimulateRequest):
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
+@app.post("/api/imu/set_zero")
+async def imu_set_zero(req: Optional[ImuSetZeroRequest] = None):
+    apply_to_ai = bool(req.apply_to_ai) if req is not None else False
+    try:
+        return engine.imu_set_zero(apply_to_ai=apply_to_ai)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/imu/reset_zero")
+async def imu_reset_zero():
+    try:
+        return engine.imu_reset_zero()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/imu/calibrate_axes")
+async def imu_calibrate_axes(req: ImuCalibrateAxesRequest):
+    try:
+        return await asyncio.to_thread(engine.imu_calibrate_axes, req.step, req.duration_s)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/imu/calibrate_direction")
+async def imu_calibrate_direction(req: ImuCalibrateDirectionRequest):
+    try:
+        return await asyncio.to_thread(
+            engine.imu_calibrate_direction,
+            req.direction,
+            req.height_m,
+            req.duration_s,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/imu/set_height")
+async def imu_set_height(req: ImuSetHeightRequest):
+    try:
+        return engine.imu_set_height(req.height_m)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/imu/flip_vertical")
+async def imu_flip_vertical(req: Optional[ImuFlipVerticalRequest] = None):
+    flip_ai = bool(req.flip_ai_axis) if req is not None else False
+    try:
+        return engine.imu_flip_vertical(flip_ai_axis=flip_ai)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
 @app.get("/api/vlm/status")
 async def vlm_status():
     return {"ok": True, "vlm": engine.get_vlm_status()}
@@ -620,7 +705,7 @@ async def ws_telemetry(ws: WebSocket):
         while True:
             payload = engine.get_telemetry()
             await ws.send_json(payload)
-            await asyncio.sleep(0.30)
+            await asyncio.sleep(0.10)
     except WebSocketDisconnect:
         return
     except Exception as exc:

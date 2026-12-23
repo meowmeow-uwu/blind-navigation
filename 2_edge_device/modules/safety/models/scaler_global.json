@@ -1,0 +1,75 @@
+{
+  "channels": [
+    "ax",
+    "ay",
+    "az",
+    "gx",
+    "gy",
+    "gz",
+    "sma",
+    "smv",
+    "jerk"
+  ],
+  "units": {
+    "acc": "m/s^2",
+    "gyro": "rad/s",
+    "sma": "m/s^2",
+    "smv": "rad/s",
+    "jerk": "np.diff(sma) no /dt"
+  },
+  "gravity_axis": "+Y (+9.80665 m/s^2)",
+  "window_size": 128,
+  "sampling_rate_hz": 50,
+  "lowpass_filter": {
+    "type": "butterworth",
+    "order": 4,
+    "cutoff_hz": 20.0
+  },
+  "source": "reconstructed from SisFall (58093) + MobiAct v2.0 Raw Data (8060) + UMAFall corrected (5628), total 71781 train windows",
+  "mean": [
+    0.05523856,
+    5.61409793,
+    -0.24577193,
+    0.00618155,
+    -0.03267323,
+    0.00014481,
+    10.17130754,
+    0.58716774,
+    -0.00021637
+  ],
+  "scale": [
+    4.72288248,
+    5.97227563,
+    5.1028598,
+    0.67414785,
+    0.62058486,
+    0.47034142,
+    3.48409628,
+    0.84685404,
+    2.18351457
+  ],
+  "n_samples_seen": 9187968,
+  "eval_at_0_5_n1000": {
+    "sisfall_test": {
+      "acc": 0.89,
+      "prec": 0.8322,
+      "rec": 0.9205,
+      "f1": 0.8741,
+      "auc": 0.9625
+    },
+    "mobiact_test": {
+      "acc": 0.911,
+      "prec": 0.7824,
+      "rec": 0.7189,
+      "f1": 0.7493,
+      "auc": 0.9698
+    },
+    "umafall_test": {
+      "acc": 0.929,
+      "prec": 0.9542,
+      "rec": 0.891,
+      "f1": 0.9215,
+      "auc": 0.9653
+    }
+  }
+}

@@ -10,6 +10,7 @@ engine.py - Lõi điều phối AI Pipeline + Hardware + Telemetry trên Raspber
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import math
 import os
@@ -71,6 +72,7 @@ try:
     from modules.tracking.byte_tracker import TrackedItem
     from modules.sensors.mpu6050_driver import MPU6050Driver
     from modules.safety.fall_detector import FallDetector, STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED
+    from modules.safety.ensemble_fall_detector import EnsembleFallDetector, load_rot
     from modules.audio.vi_labels import (
         AUDIO_CACHE_DIR,
         normalize_label_vi,
@@ -91,6 +93,8 @@ except Exception as exc:
     TrackedItem = None
     MPU6050Driver = None
     FallDetector = None
+    EnsembleFallDetector = None
+    load_rot = None
     AUDIO_CACHE_DIR = BLIND_NAV_ROOT / "audio_cache" / "vi"
     normalize_label_vi = None
     normalize_lane_vi = None
@@ -717,6 +721,27 @@ class EdgePipelineEngine:
         for fk, fv in fall_overrides.items():
             if fv is not None:
                 mpu_cfg[fk] = fv
+        fall_ml_cfg = dict(self._edge_fusion_cfg.get("fall_ml", {}))
+        self._fall_mode = str(cfg.get("fall_detect_mode") or fall_ml_cfg.get("mode", "ml")).lower()
+        if self._fall_mode not in ("hybrid", "ml", "fsm"):
+            self._fall_mode = "ml"
+        axs_cfg = str(cfg.get("fall_ml_axis_path") or "").strip()
+        if not axs_cfg and fall_ml_cfg.get("axis_path"):
+            axs_cfg = str(EDGE_DEVICE_DIR / str(fall_ml_cfg["axis_path"]))
+        if not axs_cfg:
+            axs_cfg = str(EDGE_DEVICE_DIR / "modules" / "safety" / "models" / "mpu_axis.json")
+        self._mpu_axis_path = axs_cfg
+        mdl_cfg = str(cfg.get("fall_ml_model_path") or "").strip()
+        if not mdl_cfg and fall_ml_cfg.get("model_path"):
+            mdl_cfg = str(EDGE_DEVICE_DIR / str(fall_ml_cfg["model_path"]))
+        scl_cfg = str(cfg.get("fall_ml_scaler_path") or "").strip()
+        if not scl_cfg and fall_ml_cfg.get("scaler_path"):
+            scl_cfg = str(EDGE_DEVICE_DIR / str(fall_ml_cfg["scaler_path"]))
+        self._mpu_rot = None
+        if load_rot is not None:
+            r_mat, r_ok = load_rot(axs_cfg)
+            if r_ok:
+                self._mpu_rot = r_mat.tolist()
         self._mpu = (
             MPU6050Driver(
                 i2c_bus=int(mpu_cfg.get("i2c_bus", 1)),
@@ -726,10 +751,30 @@ class EdgePipelineEngine:
                 alpha=float(mpu_cfg.get("alpha", 0.96)),
                 calibrate_seconds=float(mpu_cfg.get("calibrate_seconds", 2.0)),
                 allow_simulation=True,
+                rot_matrix=self._mpu_rot,
             )
             if MPU6050Driver is not None
             else None
         )
+        if self._mpu is not None:
+            init_h = cfg.get("imu_box_height_m")
+            if init_h is None:
+                try:
+                    ap = Path(self._mpu_axis_path)
+                    if ap.exists():
+                        init_h = json.loads(ap.read_text(encoding="utf-8")).get("box_height_m", 1.0)
+                except Exception:
+                    init_h = 1.0
+            self._mpu.set_box_height(float(init_h if init_h is not None else 1.0))
+            init_vs = cfg.get("imu_vert_sign")
+            if init_vs is None:
+                try:
+                    ap = Path(self._mpu_axis_path)
+                    if ap.exists():
+                        init_vs = json.loads(ap.read_text(encoding="utf-8")).get("vert_sign", 1)
+                except Exception:
+                    init_vs = 1
+            self._mpu.set_vert_sign(int(init_vs if init_vs is not None else 1))
         self._fall_detector = (
             FallDetector(
                 mpu_cfg,
@@ -740,11 +785,28 @@ class EdgePipelineEngine:
             if FallDetector is not None
             else None
         )
+        self._ens_fall = (
+            EnsembleFallDetector(
+                mdl_p=mdl_cfg,
+                scl_p=scl_cfg,
+                axs_p=axs_cfg,
+                thr=float(cfg.get("fall_ml_threshold", fall_ml_cfg.get("threshold", 0.60))),
+                hit_n=int(cfg.get("fall_ml_consec_hits", fall_ml_cfg.get("consec_hits", 2))),
+                str_s=float(cfg.get("fall_ml_stride_s", fall_ml_cfg.get("stride_s", 0.50))),
+                cld_s=float(fall_ml_cfg.get("cooldown_s", 10.0)),
+                win_n=int(fall_ml_cfg.get("window_size", 128)),
+                fs=float(mpu_cfg.get("sample_rate_hz", 50)),
+                on_fl=self._on_ml_fall,
+            )
+            if EnsembleFallDetector is not None
+            else None
+        )
         self._sos_event: Optional[Dict[str, Any]] = None
         self._sos_latest_image_path: Optional[Path] = None
         self._last_sos_alarm_ts: float = 0.0
         self._last_sos_repeat_tts_ts: float = 0.0
         self._last_countdown_spoken_s: int = -1
+        self._low_height_since: Optional[float] = None
         # GPS Geofence alert state (hysteresis + anti-spam repeat cooldown)
         self._geofence_breached: bool = False
         self._last_geofence_alert_ts: float = 0.0
@@ -761,7 +823,7 @@ class EdgePipelineEngine:
         self._vlm_last_fallback: bool = False
         self.vlm_button = GpioButtonManager(
             pin=int(cfg.get("vlm_button_pin", 12)),
-            on_press=lambda: self.trigger_vlm_describe("toggle"),
+            on_press=self._on_hw_button_press,
             debounce_ms=250,
             poll_rate_hz=40,
             events=self.events,
@@ -832,8 +894,34 @@ class EdgePipelineEngine:
                 degraded_mode="simulated",
             )
 
+        if self._ens_fall is not None and self._fall_mode in ("hybrid", "ml"):
+            if self._ens_fall.ok:
+                self._ens_fall.start()
+                self.events.clear_warning("ai.fall_ml", resolved_msg=self._ens_fall.msg)
+            else:
+                self.events.set_warning(
+                    "ai.fall_ml",
+                    "IMU",
+                    "FALL_ML_UNAVAILABLE",
+                    self._ens_fall.msg,
+                    degraded_mode="fsm_fallback",
+                )
+
+    def _on_ml_fall(self, prob: float, info: Dict[str, Any]) -> None:
+        if self._fall_detector is None:
+            return
+        if self._fall_mode not in ("hybrid", "ml"):
+            return
+        if self._fall_detector.trigger_ml_fall(prob, impact_g=float(info.get("impact_g", 0.0))):
+            self.events.log("IMU", "WARN", f"AI Ensemble phát hiện té ngã (p={prob:.3f}, impact={info.get('impact_g', 0)}g)")
+
     def _on_imu_sample(self, sample) -> None:
-        if self._fall_detector is not None:
+        use_ml = self._ens_fall is not None and self._ens_fall.ok and self._fall_mode in ("hybrid", "ml")
+        if self._ens_fall is not None and self._fall_mode in ("hybrid", "ml"):
+            self._ens_fall.push(sample.ax, sample.ay, sample.az, sample.gx, sample.gy, sample.gz)
+        if self._fall_detector is None:
+            return
+        if self._fall_mode in ("fsm", "hybrid") or not use_ml:
             self._fall_detector.update(
                 svm_g=sample.svm_g,
                 gyro_mag_dps=sample.gyro_mag_dps,
@@ -841,13 +929,203 @@ class EdgePipelineEngine:
                 roll_deg=sample.roll_deg,
                 gz_dps=sample.gz,
             )
+        elif self._fall_detector.state in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
+            self._fall_detector.tick()
+
+        # Low-height fall detection: trigger SOS countdown when box drops below threshold (default 0.50m)
+        if (
+            self._mpu is not None
+            and bool(self.config_store.get("fall_low_height_enabled", True))
+            and self._fall_detector.state not in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED)
+        ):
+            low_thr = float(self.config_store.get("fall_low_height_m", 0.50))
+            confirm_s = max(0.1, float(self.config_store.get("fall_low_height_confirm_s", 0.8)))
+            st = self._mpu.get_status()
+            est_h = float(st.get("est_height_m", st.get("box_height_m", 1.0)))
+            dz_m = float(st.get("dz_m", 0.0))
+            drop_hold = bool(st.get("drop_hold_active", False))
+            tilt_abs = math.hypot(float(sample.pitch_deg), float(sample.roll_deg))
+            dropped_like_fall = (dz_m <= -0.15) or drop_hold or (tilt_abs >= 35.0)
+            now_m = time.monotonic()
+            if est_h < low_thr and dropped_like_fall:
+                if self._low_height_since is None:
+                    self._low_height_since = now_m
+                elif (now_m - self._low_height_since) >= confirm_s:
+                    self._low_height_since = None
+                    last_drop = float(st.get("last_drop_m", max(0.0, -dz_m)))
+                    if self._fall_detector.trigger_low_height_fall(
+                        est_h,
+                        drop_m=last_drop,
+                        impact_g=float(sample.svm_g),
+                        tilt_deg=tilt_abs,
+                        now=now_m,
+                    ):
+                        self.events.log(
+                            "IMU",
+                            "WARN",
+                            f"Phát hiện té ngã do độ cao thấp: {est_h:.2f}m < {low_thr:.2f}m (Δh=-{last_drop:.2f}m, nghiêng={tilt_abs:.0f}°).",
+                        )
+            else:
+                self._low_height_since = None
+        else:
+            self._low_height_since = None
+
+    def _on_hw_button_press(self) -> None:
+        if self._fall_detector is not None and self._fall_detector.state in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
+            self.cancel_sos(reason="gpio_button")
+            return
+        self.trigger_vlm_describe("toggle")
+
+    def imu_set_zero(self, apply_to_ai: bool = False) -> Dict[str, Any]:
+        if self._mpu is None:
+            raise ValueError("Driver MPU-6050 chưa sẵn sàng.")
+        res = self._mpu.set_zero(apply_to_ai=apply_to_ai)
+        if apply_to_ai and res.get("rot_matrix") is not None:
+            self._mpu_rot = res["rot_matrix"]
+            if self._ens_fall is not None:
+                self._ens_fall.set_rot(self._mpu_rot)
+            self.events.log("IMU", "INFO", "Đã đặt Zero 3D và cập nhật nóng ma trận xoay 1 bước (Rodrigues) cho AI.")
+        else:
+            self.events.log("IMU", "INFO", "Đã đặt tư thế hiện tại làm Zero 3D (không ảnh hưởng trục AI té ngã).")
+        return {"ok": True, **res, "imu": self._mpu.get_status()}
+
+    def imu_reset_zero(self) -> Dict[str, Any]:
+        if self._mpu is None:
+            raise ValueError("Driver MPU-6050 chưa sẵn sàng.")
+        res = self._mpu.reset_zero()
+        self.events.log("IMU", "INFO", "Đã đặt lại góc gốc 3D về mặc định theo mpu_axis.json.")
+        return {"ok": True, **res, "imu": self._mpu.get_status()}
+
+    def imu_calibrate_axes(self, step: int, duration_s: float = 1.5) -> Dict[str, Any]:
+        if self._mpu is None:
+            raise ValueError("Driver MPU-6050 chưa sẵn sàng.")
+        st = int(step)
+        if st == 1:
+            res = self._mpu.calibrate_axes_step1(duration_s=duration_s)
+            self.events.log(
+                "IMU",
+                "INFO",
+                f"Hiệu chuẩn trục Bước 1 OK: Up={res['dominant_up_axis']} ({res['alignment_pct']}%), |a|={res['acc_mag_g']}g, samples={res['samples']}",
+            )
+            return {"ok": True, **res, "imu": self._mpu.get_status()}
+        if st == 2:
+            res = self._mpu.calibrate_axes_step2(
+                duration_s=duration_s,
+                axis_json_path=self._mpu_axis_path,
+                make_backup=True,
+            )
+            self._mpu_rot = res["rot_to_pbl5_y"]
+            if self._ens_fall is not None:
+                self._ens_fall.set_rot(self._mpu_rot)
+            self.events.log(
+                "IMU",
+                "INFO",
+                f"Hiệu chuẩn trục Bước 2 OK: Up={res['dominant_up_axis']}, Fwd={res['fwd_axis']}, det={res['det']} (đã cập nhật nóng AI & lưu mpu_axis.json).",
+            )
+            return {"ok": True, **res, "imu": self._mpu.get_status()}
+        raise ValueError("Tham số step phải là 1 hoặc 2.")
+
+    def imu_calibrate_direction(
+        self,
+        direction: str,
+        height_m: Optional[float] = None,
+        duration_s: float = 1.2,
+    ) -> Dict[str, Any]:
+        if self._mpu is None:
+            raise ValueError("Driver MPU-6050 chưa sẵn sàng.")
+        res = self._mpu.calibrate_direction(
+            direction,
+            height_m=height_m,
+            duration_s=duration_s,
+            axis_json_path=self._mpu_axis_path,
+            make_backup=True,
+        )
+        d = res.get("direction")
+        if height_m is not None and d in ("zero", "apply", "reset"):
+            self.config_store.update({"imu_box_height_m": round(float(res.get("box_height_m", height_m)), 2)})
+        if d == "reset":
+            if load_rot is not None:
+                r_mat, r_ok = load_rot(self._mpu_axis_path)
+                if r_ok:
+                    self._mpu_rot = r_mat.tolist()
+                    self._mpu.set_rot_matrix(self._mpu_rot, reset_filter=True)
+                    if self._ens_fall is not None:
+                        self._ens_fall.set_rot(self._mpu_rot)
+            self.events.log("IMU", "INFO", "Đã reset hướng trục & bộ lọc về cấu hình mpu_axis.json.")
+        elif d == "apply":
+            self._mpu_rot = res["rot_to_pbl5_y"]
+            if self._ens_fall is not None:
+                self._ens_fall.set_rot(self._mpu_rot)
+            self.events.log(
+                "IMU",
+                "INFO",
+                f"Đã lưu Set trục ({','.join(res.get('recorded_directions', []))}): Up={res.get('dominant_up_axis')}, Fwd={res.get('fwd_axis')}, det={res.get('det')}, h={res.get('box_height_m')}m.",
+            )
+        elif d == "zero":
+            if res.get("rot_matrix") is not None:
+                self._mpu_rot = res["rot_matrix"]
+            self.events.log(
+                "IMU",
+                "INFO",
+                f"Đã đặt Về 0 & khử nhiễu gyro (h={res.get('box_height_m')}m, samples={res.get('samples')}).",
+            )
+        else:
+            if res.get("rot_matrix") is not None:
+                self._mpu_rot = res["rot_matrix"]
+            self.events.log(
+                "IMU",
+                "INFO",
+                f"Đã ghi hướng '{d.upper()}' (nghiêng {res.get('tilt_deg', 0):.1f}° so với đứng yên, trục={res.get('dominant_axis')}).",
+            )
+        return {"ok": True, **res, "imu": self._mpu.get_status()}
+
+    def imu_set_height(self, height_m: float) -> Dict[str, Any]:
+        if self._mpu is None:
+            raise ValueError("Driver MPU-6050 chưa sẵn sàng.")
+        h = self._mpu.set_box_height(height_m)
+        self.config_store.update({"imu_box_height_m": round(h, 2)})
+        self.events.log("IMU", "INFO", f"Đã cập nhật chiều cao hộp gốc so với mặt đất: {h:.2f} m.")
+        return {"ok": True, "box_height_m": round(h, 2), "imu": self._mpu.get_status()}
+
+    def imu_flip_vertical(self, flip_ai_axis: bool = False) -> Dict[str, Any]:
+        if self._mpu is None:
+            raise ValueError("Driver MPU-6050 chưa sẵn sàng.")
+        res = self._mpu.flip_vertical(
+            flip_ai_axis=flip_ai_axis,
+            axis_json_path=self._mpu_axis_path,
+            make_backup=True,
+        )
+        self.config_store.update({"imu_vert_sign": int(res["vert_sign"])})
+        if res.get("flip_ai_axis") and res.get("rot_matrix") is not None:
+            self._mpu_rot = res["rot_matrix"]
+            if self._ens_fall is not None:
+                self._ens_fall.set_rot(self._mpu_rot)
+            self.events.log(
+                "IMU",
+                "INFO",
+                f"Đã đổi trục lên/xuống (vert_sign={res['vert_sign']:+d}) và lật 180° trục +Y cho AI té ngã (det={res['rot_det']}).",
+            )
+        else:
+            self.events.log("IMU", "INFO", f"Đã đổi chiều lên/xuống 3D (vert_sign={res['vert_sign']:+d}).")
+        return {"ok": True, **res, "imu": self._mpu.get_status()}
 
     def _on_fall_state_change(self, old_state: str, new_state: str, info: Dict[str, Any]) -> None:
         self.events.log("IMU", "WARN" if new_state != "NORMAL" else "INFO", f"Fall FSM: {old_state} -> {new_state}")
         if new_state == STATE_COUNTDOWN_SOS:
             secs = int(round(self._fall_detector.sos_countdown_s)) if self._fall_detector else 10
             self._last_countdown_spoken_s = secs
-            self.speak_tts(f"Phát hiện té ngã! Lắc đầu để hủy trong {secs} giây.", priority="emergency", auto=True)
+            src = info.get("trigger_source", "fsm")
+            if src == "ml":
+                self.speak_tts(f"Phát hiện té ngã! Bấm nút để hủy trong {secs} giây.", priority="emergency", auto=True)
+            elif src == "low_height":
+                low_cm = int(round(float(self.config_store.get("fall_low_height_m", 0.50)) * 100))
+                self.speak_tts(
+                    f"Phát hiện té ngã! Hộp rơi thấp dưới {low_cm} xăng ti mét. Bấm nút để hủy trong {secs} giây.",
+                    priority="emergency",
+                    auto=True,
+                )
+            else:
+                self.speak_tts(f"Phát hiện té ngã! Lắc đầu hoặc bấm nút để hủy trong {secs} giây.", priority="emergency", auto=True)
 
     def _on_sos_cancelled(self, reason: str) -> None:
         with self._state_lock:
@@ -1013,6 +1291,8 @@ class EdgePipelineEngine:
             acked_ts = self._sos_acked_ts
         return {
             **fall_st,
+            "mode": self._fall_mode,
+            "ml_fall": self._ens_fall.get_status() if self._ens_fall is not None else {"available": False, "running": False, "last_prob": 0.0},
             "sos_event": ev,
             "acked": acked,
             "acked_by": acked_by,
@@ -1232,6 +1512,8 @@ class EdgePipelineEngine:
         self.gps.stop()
         if self._mpu is not None:
             self._mpu.stop()
+        if self._ens_fall is not None:
+            self._ens_fall.stop()
         self.vlm_button.stop()
         self.events.log("SYSTEM", "SYS", "Đã dừng BlindNav Edge Backend an toàn.")
 
@@ -1952,6 +2234,24 @@ class EdgePipelineEngine:
                 "INFO",
                 f"Đã cập nhật ngưỡng té ngã: ff<{fd.free_fall_g:.2f}g ({fd.free_fall_s*1000:.0f}ms), impact>{fd.impact_g:.2f}g/{fd.strong_impact_g:.2f}g, tilt>{fd.tilt_change_deg:.0f}°, still>={fd.still_confirm_s:.1f}s, SOS={fd.sos_countdown_s:.0f}s",
             )
+        if any(k in clean for k in ("fall_detect_mode", "fall_ml_threshold", "fall_ml_consec_hits", "fall_ml_stride_s")):
+            if "fall_detect_mode" in clean:
+                nm = str(clean["fall_detect_mode"]).lower()
+                if nm in ("hybrid", "ml", "fsm"):
+                    self._fall_mode = nm
+            if self._ens_fall is not None:
+                if "fall_ml_threshold" in clean:
+                    self._ens_fall.thr = float(clean["fall_ml_threshold"])
+                if "fall_ml_consec_hits" in clean:
+                    self._ens_fall.hit_n = max(1, int(clean["fall_ml_consec_hits"]))
+                if "fall_ml_stride_s" in clean:
+                    self._ens_fall.str_s = max(0.20, float(clean["fall_ml_stride_s"]))
+                if self._fall_mode in ("hybrid", "ml") and self._ens_fall.ok:
+                    self._ens_fall.start()
+                    self.events.clear_warning("ai.fall_ml", resolved_msg=self._ens_fall.msg)
+                else:
+                    self._ens_fall.stop()
+            self.events.log("IMU", "INFO", f"Đã cập nhật Fall ML: mode={self._fall_mode}, thr={updated.get('fall_ml_threshold', 0.60)}")
         if "geofence_radius_m" in clean or "home_lat" in clean or "home_lng" in clean:
             self.gps.set_home(
                 lat=clean.get("home_lat"),
@@ -2617,8 +2917,40 @@ class EdgePipelineEngine:
             "free_path": fp_cue,
             "top_ttc": fp_cue.get("top_ttc_sec"),
             "imu": {
+                "ax": mpu_status.get("ax", 0.0),
+                "ay": mpu_status.get("ay", 0.0),
+                "az": mpu_status.get("az", 1.0),
+                "gx": mpu_status.get("gx", 0.0),
+                "gy": mpu_status.get("gy", 0.0),
+                "gz": mpu_status.get("gz", 0.0),
                 "pitch_deg": mpu_status.get("pitch_deg", 0.0),
                 "roll_deg": mpu_status.get("roll_deg", 0.0),
+                "yaw_deg": mpu_status.get("yaw_deg", 0.0),
+                "display_pitch_deg": mpu_status.get("display_pitch_deg", mpu_status.get("pitch_deg", 0.0)),
+                "display_roll_deg": mpu_status.get("display_roll_deg", mpu_status.get("roll_deg", 0.0)),
+                "display_yaw_deg": mpu_status.get("display_yaw_deg", mpu_status.get("yaw_deg", 0.0)),
+                "q": mpu_status.get("q", [1.0, 0.0, 0.0, 0.0]),
+                "zero_active": mpu_status.get("zero_active", False),
+                "rot_active": mpu_status.get("rot_active", False),
+                "rot_det": mpu_status.get("rot_det", 1.0),
+                "cal_step1_ready": mpu_status.get("cal_step1_ready", False),
+                "recorded_directions": mpu_status.get("recorded_directions", []),
+                "stationary": mpu_status.get("stationary", False),
+                "box_height_m": mpu_status.get("box_height_m", 1.0),
+                "vert_sign": mpu_status.get("vert_sign", 1),
+                "dz_m": mpu_status.get("dz_m", 0.0),
+                "est_height_m": mpu_status.get("est_height_m", 1.0),
+                "min_height_m": mpu_status.get("min_height_m", mpu_status.get("box_height_m", 1.0)),
+                "last_drop_m": mpu_status.get("last_drop_m", 0.0),
+                "drop_hold_active": mpu_status.get("drop_hold_active", False),
+                "height_source": mpu_status.get("height_source", "imu_rel"),
+                "low_height_enabled": bool(self.config_store.get("fall_low_height_enabled", True)),
+                "low_height_threshold_m": float(self.config_store.get("fall_low_height_m", 0.50)),
+                "low_height_confirm_s": float(self.config_store.get("fall_low_height_confirm_s", 0.8)),
+                "low_height_alert": (
+                    float(mpu_status.get("est_height_m", 1.0)) < float(self.config_store.get("fall_low_height_m", 0.50))
+                ),
+                "calibrated": mpu_status.get("calibrated", False),
                 "svm_g": mpu_status.get("svm_g", 1.0),
                 "gyro_mag_dps": mpu_status.get("gyro_mag_dps", 0.0),
                 "available": mpu_status.get("available", False),

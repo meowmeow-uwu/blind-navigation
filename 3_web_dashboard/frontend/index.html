@@ -279,10 +279,101 @@
 
 						<div class="crd">
 							<div class="c_hd"><div class="c_tt">Cảm biến té ngã (MPU-6050)</div><span class="tag ok" id="fall_st">NORMAL</span></div>
-							<div class="imu-row">
+							<div class="imu-h-hero safe" id="imu_h_hero">
+								<div class="imu-h-top">
+									<div class="imu-h-val-wrap">
+										<span class="imu-h-lbl">Độ cao hộp (ước lượng từ mặt đất)</span>
+										<div class="imu-h-num"><strong id="imu_h_big">1.00 m</strong><span id="imu_h_cm">(100 cm)</span></div>
+									</div>
+									<span class="tag ok imu-h-badge" id="imu_h_badge">AN TOÀN</span>
+								</div>
+								<div class="imu-h-track">
+									<div class="imu-h-fill" id="imu_h_fill" style="width:66.7%"></div>
+									<div class="imu-h-thr" id="imu_h_thr" style="left:33.3%" title="Ngưỡng báo té ngã"></div>
+								</div>
+								<div class="imu-h-scale">
+									<span>0m</span>
+									<span class="imu-h-thr-lbl" id="imu_h_thr_lbl">Ngưỡng ngã: 0.50m</span>
+									<span>1.5m</span>
+								</div>
+								<div class="imu-h-sub" id="imu_h_sub">Gốc: 1.00m · Δh: +0.00m · Thấp nhất: 1.00m</div>
+								<div class="imu-h-ctrl">
+									<label class="imu-h-ctrl-lbl" for="rng_imu_fall_thr">Ngưỡng té ngã:</label>
+									<input type="range" id="rng_imu_fall_thr" min="0.15" max="1.50" step="0.05" value="0.50">
+									<input type="number" id="inp_imu_fall_thr" min="0.15" max="1.50" step="0.05" value="0.50">
+									<span class="imu-h-unit">m</span>
+									<label class="imu-h-en"><input type="checkbox" id="chk_imu_fall_thr_en" checked><span>Bật</span></label>
+									<button class="btn xs pri" id="b_imu_fall_thr_save" type="button">Lưu</button>
+								</div>
+							</div>
+							<div class="imu-3d-wrap">
+								<div id="imu_3d_mount" class="imu-3d-mount" title="Kéo chuột để xoay 360°, cuộn để zoom"></div>
+								<div class="imu-3d-ov" id="imu_3d_ov">P 0.0° · R 0.0° · Y 0.0°</div>
+								<div class="imu-3d-legend">
+									<span><i style="background:#ff5555"></i>X</span>
+									<span><i style="background:#38bdf8"></i>Y</span>
+									<span><i style="background:#4ade80"></i>Z</span>
+								</div>
+							</div>
+							<div class="imu-3d-views">
+								<button type="button" class="btn xs" data-imu-cam="front">Trước</button>
+								<button type="button" class="btn xs" data-imu-cam="back">Sau</button>
+								<button type="button" class="btn xs" data-imu-cam="left">Trái</button>
+								<button type="button" class="btn xs" data-imu-cam="right">Phải</button>
+								<button type="button" class="btn xs" data-imu-cam="iso">3/4</button>
+							</div>
+							<div class="imu-row imu-row-5">
 								<div class="imu-box"><span>Pitch</span><strong id="imu_p">0.0°</strong></div>
 								<div class="imu-box"><span>Roll</span><strong id="imu_r">0.0°</strong></div>
+								<div class="imu-box"><span>Yaw</span><strong id="imu_y">0.0°</strong></div>
+								<div class="imu-box"><span>Cao (m)</span><strong id="imu_h">1.00m</strong></div>
 								<div class="imu-box"><span>|a| (g)</span><strong id="imu_g">1.00g</strong></div>
+							</div>
+							<div class="mut" id="fall_ml_row" style="font-size:11px;margin-top:6px">AI Fall: <strong id="fall_ml_p">--</strong> · Chế độ: <strong id="fall_mode_lbl">ml</strong> · <span id="imu_axis_lbl">Chưa sync</span> · <span id="imu_still_lbl" class="imu-still-tag">Đang đo</span></div>
+							<div class="imu-cal-bar">
+								<button class="btn xs pri" id="b_imu_wizard" type="button" title="Mở hướng dẫn Set trục, đặt về 0, độ cao &amp; khử nhiễu">Set trục / Reset</button>
+								<button class="btn xs wrn" id="b_imu_flip_v" type="button" title="Đảo chiều trục lên/xuống khi hạ hộp xuống mà 3D lại bay lên">↕ Đổi trục lên/xuống (+)</button>
+								<button class="btn xs" id="b_imu_zero" type="button" title="Đặt nhanh tư thế hiện tại làm 0°/0°/0° cho hiển thị 3D">Zero nhanh</button>
+								<button class="btn xs" id="b_imu_reset_zero" type="button" title="Bỏ offset zero 3D về mặc định theo mpu_axis.json">Reset gốc</button>
+							</div>
+							<label class="imu-zero-opt">
+								<input type="checkbox" id="chk_imu_flip_ai" checked>
+								<span>Khi đổi trục lên/xuống, lật luôn trục +Y (UP) 180° cho AI té ngã &amp; lưu file</span>
+							</label>
+							<label class="imu-zero-opt">
+								<input type="checkbox" id="chk_imu_zero_ai">
+								<span>Khi Zero nhanh, xoay luôn trục AI 1 bước (Rodrigues, không ghi file)</span>
+							</label>
+							<div class="imu-cal-panel hid" id="imu_cal_panel">
+								<div class="imu-cal-head">
+									<div class="imu-cal-title">Hướng dẫn Set trục &amp; Độ cao (Khử nhiễu)</div>
+									<button class="btn xs" id="b_imu_cal_close" type="button">Đóng</button>
+								</div>
+								<div class="imu-height-row">
+									<label for="inp_imu_height">Độ cao hộp so với mặt đất:</label>
+									<div class="imu-height-ctrls">
+										<input type="range" id="rng_imu_height" min="0" max="2.5" step="0.05" value="1.0">
+										<input type="number" id="inp_imu_height" min="0" max="3.0" step="0.05" value="1.00">
+										<span>m</span>
+										<button class="btn xs" id="b_imu_height_set" type="button">Lưu độ cao</button>
+									</div>
+								</div>
+								<div class="imu-dir-chips" id="imu_dir_chips">
+									<button type="button" class="imu-dir-chip act" data-dir="zero">0. Về 0</button>
+									<button type="button" class="imu-dir-chip" data-dir="front">↑ Trước</button>
+									<button type="button" class="imu-dir-chip" data-dir="back">↓ Sau</button>
+									<button type="button" class="imu-dir-chip" data-dir="right">→ Phải</button>
+									<button type="button" class="imu-dir-chip" data-dir="left">← Trái</button>
+								</div>
+								<div class="imu-cal-step" id="imu_cal_desc">
+									<b>Bước 0 — Đặt đứng yên &amp; Set độ cao:</b> Đặt hộp đứng yên hoàn toàn ở độ cao đã nhập phía trên rồi bấm <b>Set OK</b> để đưa về 0°/0°/0° và khử nhiễu trôi gyro.
+								</div>
+								<div class="c_ac" style="margin-top:7px">
+									<button class="btn xs pri" id="b_imu_dir_ok" type="button">Set OK (Bước 0: Về 0)</button>
+									<button class="btn xs ok" id="b_imu_dir_apply" type="button">Lưu trục vào AI</button>
+									<button class="btn xs dng" id="b_imu_dir_reset" type="button">Reset mặc định</button>
+								</div>
+								<div class="mut" id="imu_cal_status" style="font-size:11px;margin-top:5px"></div>
 							</div>
 							<div class="c_ac" style="margin-top:8px">
 								<button class="btn xs dng" id="b_imu_fall" type="button">Mô phỏng té ngã</button>
@@ -524,6 +615,13 @@
 							<label class="fld">Ngưỡng con quay bất động |g| &lt; (°/s)<input type="number" step="5" id="cfg_fall_still_gyro" min="5" max="120"></label>
 							<label class="fld">Đếm ngược trước khi SOS (giây)<input type="number" step="1" id="cfg_fall_countdown" min="2" max="60"></label>
 							<label class="fld">Ngưỡng lắc đầu hủy SOS |gz| &gt; (°/s)<input type="number" step="5" id="cfg_fall_cancel_gyro" min="40" max="300"></label>
+							<label class="fld">Chế độ phát hiện té ngã<select id="cfg_fall_mode"><option value="ml">Chỉ AI Ensemble (ensemble.pt)</option><option value="hybrid">Hybrid (AI + FSM)</option><option value="fsm">Chỉ FSM 4 bước</option></select></label>
+							<label class="fld">Ngưỡng xác suất AI Fall<input type="number" step="0.05" id="cfg_fall_ml_thr" min="0.10" max="0.95"></label>
+							<label class="fld">Số cửa sổ AI liên tiếp<input type="number" step="1" id="cfg_fall_ml_hits" min="1" max="5"></label>
+							<label class="fld">Chu kỳ suy luận AI (giây)<input type="number" step="0.1" id="cfg_fall_ml_stride" min="0.2" max="2.0"></label>
+							<label class="fld">Báo té ngã khi độ cao thấp hơn (m)<input type="number" step="0.05" id="cfg_fall_low_h" min="0.15" max="1.50"></label>
+							<label class="fld">Giữ thấp xác nhận té ngã (giây)<input type="number" step="0.1" id="cfg_fall_low_h_s" min="0.1" max="5.0"></label>
+							<label class="fld">Bật cảnh báo độ cao thấp<select id="cfg_fall_low_h_en"><option value="true">Bật</option><option value="false">Tắt</option></select></label>
 						</div>
 					</div>
 				</form>
@@ -555,6 +653,7 @@
 
 <div id="toast-box"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="/static/app.js?v=6.8"></script>
+<script src="/static/app.js?v=7.3"></script>
+<script type="module" src="/static/imu3d.js?v=1.3"></script>
 </body>
 </html>

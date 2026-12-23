@@ -81,6 +81,7 @@ class FallDetector:
         self.peak_impact_g: float = 0.0
         self.peak_tilt_change_deg: float = 0.0
         self.last_cancel_reason: str = ""
+        self.last_trigger_source: str = "fsm"
 
         # Head-shake detector (|gz| > threshold reversing sign twice within window)
         self._shake_last_sign: int = 0
@@ -101,6 +102,7 @@ class FallDetector:
         payload.update({
             "impact_g": round(self.peak_impact_g, 2),
             "tilt_change_deg": round(self.peak_tilt_change_deg, 1),
+            "trigger_source": self.last_trigger_source,
         })
         if self.on_state_change is not None:
             try:
@@ -166,10 +168,60 @@ class FallDetector:
                 pass
         return True
 
+    def trigger_ml_fall(self, prob: float, *, now: Optional[float] = None, impact_g: float = 0.0, tilt_deg: float = 0.0) -> bool:
+        """Enter COUNTDOWN_SOS triggered by ML Ensemble model (button/dashboard cancel only)."""
+        t = time.monotonic() if now is None else float(now)
+        with self._lock:
+            if self.state in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
+                return False
+            self.last_trigger_source = "ml"
+            if impact_g > 0.0:
+                self.peak_impact_g = max(self.peak_impact_g, float(impact_g))
+            if tilt_deg > 0.0:
+                self.peak_tilt_change_deg = max(self.peak_tilt_change_deg, float(tilt_deg))
+            self._countdown_start_ts = t
+            self._shake_last_sign = 0
+            self._shake_reversals = 0
+            self._transition(STATE_COUNTDOWN_SOS, {"trigger": "ml_ensemble", "ml_prob": round(float(prob), 4)})
+            return True
+
+    def trigger_low_height_fall(
+        self,
+        height_m: float,
+        *,
+        drop_m: float = 0.0,
+        impact_g: float = 0.0,
+        tilt_deg: float = 0.0,
+        now: Optional[float] = None,
+    ) -> bool:
+        """Enter COUNTDOWN_SOS when estimated box height drops below safe threshold (e.g. < 0.50m)."""
+        t = time.monotonic() if now is None else float(now)
+        with self._lock:
+            if self.state in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
+                return False
+            self.last_trigger_source = "low_height"
+            if impact_g > 0.0:
+                self.peak_impact_g = max(self.peak_impact_g, float(impact_g))
+            if tilt_deg > 0.0:
+                self.peak_tilt_change_deg = max(self.peak_tilt_change_deg, float(tilt_deg))
+            self._countdown_start_ts = t
+            self._shake_last_sign = 0
+            self._shake_reversals = 0
+            self._transition(
+                STATE_COUNTDOWN_SOS,
+                {
+                    "trigger": "low_height",
+                    "height_m": round(float(height_m), 2),
+                    "drop_m": round(float(drop_m), 2),
+                },
+            )
+            return True
+
     def trigger_simulated_fall(self, now: Optional[float] = None, impact_g: float = 3.12, tilt_deg: float = 74.5) -> Dict[str, Any]:
         """Jump cleanly into COUNTDOWN_SOS for hardware-free dashboard testing."""
         t = time.monotonic() if now is None else float(now)
         with self._lock:
+            self.last_trigger_source = "simulated"
             self.peak_impact_g = float(impact_g)
             self.peak_tilt_change_deg = float(tilt_deg)
             self._countdown_start_ts = t
@@ -207,7 +259,8 @@ class FallDetector:
 
             # Stage 4: COUNTDOWN_SOS
             if self.state == STATE_COUNTDOWN_SOS:
-                if self._check_head_shake(gz_dps, t):
+                # ML-triggered falls only cancel via physical GPIO12 button or dashboard.
+                if self.last_trigger_source != "ml" and self._check_head_shake(gz_dps, t):
                     self.last_cancel_reason = "head_shake"
                     self._reset_to_normal()
                     if self.on_sos_cancelled is not None:
@@ -294,6 +347,7 @@ class FallDetector:
                     if self._still_start_ts is None:
                         self._still_start_ts = t
                     elif (t - self._still_start_ts) >= self.still_confirm_s:
+                        self.last_trigger_source = "fsm"
                         self._countdown_start_ts = t
                         self._shake_last_sign = 0
                         self._shake_reversals = 0
@@ -336,4 +390,5 @@ class FallDetector:
                 "baseline_pitch_deg": round(self._baseline_pitch, 1),
                 "baseline_roll_deg": round(self._baseline_roll, 1),
                 "last_cancel_reason": self.last_cancel_reason,
+                "last_trigger_source": self.last_trigger_source,
             }

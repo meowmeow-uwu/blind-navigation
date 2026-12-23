@@ -47,8 +47,19 @@ mpu6050:
   still_confirm_s: 2.5               # Bất động liên tục >= 2.5s
   post_fall_window_s: 3.0            # Cửa sổ kiểm tra tư thế sau va chạm
   sos_countdown_sec: 10              # Đếm ngược 10 giây trước khi gửi SOS
-  cancel_gyro_dps: 110.0             # Ngưỡng |gz| hủy SOS bằng cử chỉ lắc đầu
+  cancel_gyro_dps: 110.0             # Ngưỡng |gz| hủy SOS bằng cử chỉ lắc đầu (FSM)
   cancel_window_s: 1.5               # Thời gian đảo chiều 2 lần lắc đầu
+
+fall_ml:
+  mode: "ml"                         # ml | hybrid | fsm
+  model_path: "modules/safety/models/ensemble.pt"
+  scaler_path: "modules/safety/models/scaler_global.json"
+  axis_path: "modules/safety/models/mpu_axis.json"
+  threshold: 0.60
+  consec_hits: 2
+  stride_s: 0.50
+  cooldown_s: 10.0
+  window_size: 128
 
 free_path:
   left_ratio: 0.35                   # LEFT: xc < 0.35 * W

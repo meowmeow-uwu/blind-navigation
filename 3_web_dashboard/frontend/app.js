@@ -356,6 +356,13 @@ async function loadSettings() {
 		el("cfg_fall_still_gyro").value = s.fall_still_gyro_dps ?? 25;
 		el("cfg_fall_countdown").value = s.fall_sos_countdown_s ?? 10;
 		el("cfg_fall_cancel_gyro").value = s.fall_cancel_gyro_dps ?? 110;
+		if (el("cfg_fall_mode")) el("cfg_fall_mode").value = s.fall_detect_mode ?? "ml";
+		if (el("cfg_fall_ml_thr")) el("cfg_fall_ml_thr").value = s.fall_ml_threshold ?? 0.60;
+		if (el("cfg_fall_ml_hits")) el("cfg_fall_ml_hits").value = s.fall_ml_consec_hits ?? 2;
+		if (el("cfg_fall_ml_stride")) el("cfg_fall_ml_stride").value = s.fall_ml_stride_s ?? 0.50;
+		if (el("cfg_fall_low_h")) el("cfg_fall_low_h").value = s.fall_low_height_m ?? 0.50;
+		if (el("cfg_fall_low_h_s")) el("cfg_fall_low_h_s").value = s.fall_low_height_confirm_s ?? 0.8;
+		if (el("cfg_fall_low_h_en")) el("cfg_fall_low_h_en").value = String(s.fall_low_height_enabled ?? true);
 	} catch (_) {}
 }
 
@@ -392,6 +399,13 @@ async function saveSettings() {
 		fall_still_gyro_dps: parseFloat(el("cfg_fall_still_gyro").value),
 		fall_sos_countdown_s: parseFloat(el("cfg_fall_countdown").value),
 		fall_cancel_gyro_dps: parseFloat(el("cfg_fall_cancel_gyro").value),
+		fall_detect_mode: el("cfg_fall_mode") ? el("cfg_fall_mode").value : "ml",
+		fall_ml_threshold: el("cfg_fall_ml_thr") ? parseFloat(el("cfg_fall_ml_thr").value) : 0.60,
+		fall_ml_consec_hits: el("cfg_fall_ml_hits") ? parseInt(el("cfg_fall_ml_hits").value, 10) : 2,
+		fall_ml_stride_s: el("cfg_fall_ml_stride") ? parseFloat(el("cfg_fall_ml_stride").value) : 0.50,
+		fall_low_height_m: el("cfg_fall_low_h") ? parseFloat(el("cfg_fall_low_h").value) : 0.50,
+		fall_low_height_confirm_s: el("cfg_fall_low_h_s") ? parseFloat(el("cfg_fall_low_h_s").value) : 0.8,
+		fall_low_height_enabled: el("cfg_fall_low_h_en") ? el("cfg_fall_low_h_en").value === "true" : true,
 	};
 	try {
 		await apiFetch("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
@@ -637,15 +651,83 @@ function updateUI(d) {
 	el("fp_prio").className = `tag ${prio === "P0" ? "dng" : (prio === "P1" ? "wrn" : (prio === "P2" ? "inf" : ""))}`;
 	el("fp_ttc").textContent = (fp.top_ttc_sec != null && Number.isFinite(fp.top_ttc_sec)) ? `TTC: ${fmt(fp.top_ttc_sec, 1)}s` : "TTC: ∞";
 
-	// Task 1: IMU MPU-6050 & Fall Detection FSM + Red SOS Popup
+	// Task 1: IMU MPU-6050 & Fall Detection FSM + Red SOS Popup + 3D Pose
 	const imu = d.imu || {};
-	el("imu_p").textContent = `${fmt(imu.pitch_deg, 1)}°`;
-	el("imu_r").textContent = `${fmt(imu.roll_deg, 1)}°`;
+	const dispP = imu.display_pitch_deg ?? imu.pitch_deg;
+	const dispR = imu.display_roll_deg ?? imu.roll_deg;
+	const dispY = imu.display_yaw_deg ?? imu.yaw_deg;
+	el("imu_p").textContent = `${fmt(dispP, 1)}°`;
+	el("imu_r").textContent = `${fmt(dispR, 1)}°`;
+	if (el("imu_y")) el("imu_y").textContent = `${fmt(dispY, 1)}°`;
+	if (el("imu_h")) el("imu_h").textContent = `${fmt(imu.est_height_m ?? imu.box_height_m ?? 1.0, 2)}m`;
+	// Prominent Height Hero Readout
+	{
+		const baseH = Number(imu.box_height_m ?? 1.0);
+		const estH = Math.max(0, Number(imu.est_height_m ?? baseH));
+		const minH = Math.max(0, Number(imu.min_height_m ?? estH));
+		const dz = Number(imu.dz_m ?? 0);
+		const lowThr = Number(imu.low_height_threshold_m ?? 0.50);
+		const hero = el("imu_h_hero");
+		const editingThr = (document.activeElement === el("rng_imu_fall_thr") || document.activeElement === el("inp_imu_fall_thr"));
+		if (!editingThr) {
+			if (el("rng_imu_fall_thr")) el("rng_imu_fall_thr").value = lowThr.toFixed(2);
+			if (el("inp_imu_fall_thr")) el("inp_imu_fall_thr").value = lowThr.toFixed(2);
+		}
+		if (el("chk_imu_fall_thr_en") && typeof imu.low_height_enabled === "boolean") {
+			el("chk_imu_fall_thr_en").checked = imu.low_height_enabled;
+		}
+		const zone = estH < lowThr ? "danger" : (estH < lowThr + 0.20 ? "warn" : "safe");
+		if (hero) hero.className = `imu-h-hero ${zone}`;
+		if (el("imu_h_big")) el("imu_h_big").textContent = `${fmt(estH, 2)} m`;
+		if (el("imu_h_cm")) el("imu_h_cm").textContent = `(${Math.round(estH * 100)} cm)`;
+		if (el("imu_h_badge")) {
+			el("imu_h_badge").textContent = zone === "danger"
+				? `NGUY HIỂM (< ${Math.round(lowThr * 100)}cm)`
+				: (zone === "warn" ? "HỘP THẤP" : "AN TOÀN");
+			el("imu_h_badge").className = `tag imu-h-badge ${zone === "danger" ? "dng" : (zone === "warn" ? "wrn" : "ok")}`;
+		}
+		const maxScale = 1.5;
+		if (el("imu_h_fill")) el("imu_h_fill").style.width = `${Math.max(0, Math.min(100, (estH / maxScale) * 100))}%`;
+		if (el("imu_h_thr")) el("imu_h_thr").style.left = `${Math.max(0, Math.min(100, (lowThr / maxScale) * 100))}%`;
+		if (el("imu_h_thr_lbl")) el("imu_h_thr_lbl").textContent = `Ngưỡng ngã: ${fmt(lowThr, 2)}m (${Math.round(lowThr * 100)}cm)`;
+		if (el("imu_h_sub")) {
+			const srcTxt = imu.height_source === "free_fall+imu" ? "Rơi tự do+IMU" : "IMU";
+			const holdTxt = imu.drop_hold_active ? " · Giữ mức thấp" : "";
+			el("imu_h_sub").textContent = `Gốc: ${fmt(baseH, 2)}m · Δh: ${dz >= 0 ? "+" : ""}${fmt(dz, 2)}m · Thấp nhất: ${fmt(minH, 2)}m (${srcTxt}${holdTxt})`;
+		}
+	}
 	el("imu_g").textContent = `${fmt(imu.svm_g, 2)}g`;
+	if (el("b_imu_flip_v")) {
+		const vs = Number(imu.vert_sign ?? 1) < 0 ? -1 : 1;
+		el("b_imu_flip_v").textContent = vs < 0 ? "↕ Đổi trục lên/xuống (-)" : "↕ Đổi trục lên/xuống (+)";
+		el("b_imu_flip_v").className = vs < 0 ? "btn xs dng" : "btn xs wrn";
+	}
+	if (el("imu_still_lbl")) {
+		const isStill = Boolean(imu.stationary);
+		el("imu_still_lbl").textContent = isStill ? "Đứng yên · Khử nhiễu" : "Đang chuyển động";
+		el("imu_still_lbl").className = "imu-still-tag " + (isStill ? "ok" : "mov");
+	}
+	if (el("imu_axis_lbl")) {
+		const tags = [];
+		if (imu.zero_active) tags.push("Zero 3D");
+		if (imu.rot_active) tags.push(`Axis det=${fmt(imu.rot_det ?? 1, 3)}`);
+		el("imu_axis_lbl").textContent = tags.length ? tags.join(" · ") : "Gốc mặc định";
+	}
+	if (Array.isArray(imu.recorded_directions)) {
+		document.querySelectorAll(".imu-dir-chip").forEach((ch) => {
+			ch.classList.toggle("done", imu.recorded_directions.includes(ch.dataset.dir));
+		});
+	}
+	if (typeof window.updateImu3D === "function") {
+		window.updateImu3D(imu);
+	}
 	const fall = d.fall || {};
 	const fState = fall.state || "NORMAL";
 	el("fall_st").textContent = fState;
 	el("fall_st").className = "tag " + (fState === "NORMAL" ? "ok" : (fState === "FREE_FALL" || fState === "POST_FALL_CHECK" ? "wrn" : "dng"));
+	const mlf = fall.ml_fall || {};
+	if (el("fall_mode_lbl")) el("fall_mode_lbl").textContent = fall.mode || "ml";
+	if (el("fall_ml_p")) el("fall_ml_p").textContent = mlf.available ? (mlf.ready ? `${fmt((mlf.last_prob || 0) * 100, 1)}% (${fmt(mlf.infer_ms || 0, 0)}ms)` : `buffer ${mlf.buffer_len || 0}/${mlf.window_size || 128}`) : "FSM fallback";
 
 	const sosModal = el("sos-modal");
 	const showSos = Boolean(fall.is_countdown || fall.sos_active);
@@ -1214,6 +1296,245 @@ function init() {
 			toast("Đã hủy cảnh báo SOS.", "ok");
 		} catch (err) { toast(err.message, "err"); }
 	});
+
+	// Inline low-height fall threshold controls on MPU-6050 card
+	const rngFallThr = el("rng_imu_fall_thr");
+	const inpFallThr = el("inp_imu_fall_thr");
+	const chkFallThrEn = el("chk_imu_fall_thr_en");
+	const btnFallThrSave = el("b_imu_fall_thr_save");
+	const syncFallThr = (val) => {
+		const v = Math.max(0.15, Math.min(1.50, Number(val) || 0.50));
+		if (rngFallThr) rngFallThr.value = v.toFixed(2);
+		if (inpFallThr) inpFallThr.value = v.toFixed(2);
+		if (el("imu_h_thr")) el("imu_h_thr").style.left = `${Math.max(0, Math.min(100, (v / 1.5) * 100))}%`;
+		if (el("imu_h_thr_lbl")) el("imu_h_thr_lbl").textContent = `Ngưỡng ngã: ${v.toFixed(2)}m (${Math.round(v * 100)}cm)`;
+		if (typeof window.setImu3DDangerThreshold === "function") window.setImu3DDangerThreshold(v);
+		return v;
+	};
+	if (rngFallThr) rngFallThr.addEventListener("input", () => syncFallThr(rngFallThr.value));
+	if (inpFallThr) inpFallThr.addEventListener("input", () => syncFallThr(inpFallThr.value));
+	if (btnFallThrSave) {
+		btnFallThrSave.addEventListener("click", async () => {
+			const thr = syncFallThr(inpFallThr?.value ?? rngFallThr?.value ?? 0.50);
+			const enabled = chkFallThrEn ? Boolean(chkFallThrEn.checked) : true;
+			try {
+				await apiFetch("/api/settings", {
+					method: "PUT",
+					body: JSON.stringify({ fall_low_height_m: thr, fall_low_height_enabled: enabled }),
+				});
+				if (el("cfg_fall_low_h")) el("cfg_fall_low_h").value = thr.toFixed(2);
+				if (el("cfg_fall_low_h_en")) el("cfg_fall_low_h_en").value = String(enabled);
+				toast(`Đã lưu ngưỡng té ngã: ${thr.toFixed(2)}m (${Math.round(thr * 100)}cm) — ${enabled ? "BẬT" : "TẮT"}.`, "ok");
+			} catch (err) {
+				toast("Lỗi lưu ngưỡng té ngã: " + err.message, "err");
+			}
+		});
+	}
+
+	// IMU 3D Zero & Guided Multi-Direction Calibration Wizard ("Set trục / Reset")
+	if (el("b_imu_flip_v")) {
+		el("b_imu_flip_v").addEventListener("click", async () => {
+			const flipAi = Boolean(el("chk_imu_flip_ai")?.checked);
+			try {
+				const res = await apiFetch("/api/imu/flip_vertical", {
+					method: "POST",
+					body: JSON.stringify({ flip_ai_axis: flipAi }),
+				});
+				if (res.imu && typeof window.updateImu3D === "function") window.updateImu3D(res.imu);
+				const vs = res.vert_sign < 0 ? "ĐẢO CHIỀU (-)" : "BÌNH THƯỜNG (+)";
+				toast(
+					res.flip_ai_axis
+						? `Đã đổi trục lên/xuống → ${vs} và lật 180° trục +Y cho AI té ngã (det=${res.rot_det}).`
+						: `Đã đổi chiều lên/xuống 3D → ${vs}.`,
+					"ok",
+				);
+			} catch (err) { toast("Lỗi đổi trục lên/xuống: " + err.message, "err"); }
+		});
+	}
+	if (el("b_imu_zero")) {
+		el("b_imu_zero").addEventListener("click", async () => {
+			const applyToAi = Boolean(el("chk_imu_zero_ai")?.checked);
+			try {
+				const res = await apiFetch("/api/imu/set_zero", {
+					method: "POST",
+					body: JSON.stringify({ apply_to_ai: applyToAi }),
+				});
+				if (res.imu && typeof window.updateImu3D === "function") window.updateImu3D(res.imu);
+				toast(applyToAi ? "Đã đặt Zero 3D & xoay luôn trục AI 1 bước (Rodrigues)." : "Đã đặt tư thế hiện tại làm Zero 3D (Pitch/Roll/Yaw = 0°).", "ok");
+			} catch (err) { toast("Lỗi đặt Zero: " + err.message, "err"); }
+		});
+	}
+	if (el("b_imu_reset_zero")) {
+		el("b_imu_reset_zero").addEventListener("click", async () => {
+			try {
+				const res = await apiFetch("/api/imu/reset_zero", { method: "POST" });
+				if (res.imu && typeof window.updateImu3D === "function") window.updateImu3D(res.imu);
+				toast("Đã reset góc gốc 3D về mặc định theo mpu_axis.json.", "ok");
+			} catch (err) { toast("Lỗi reset gốc: " + err.message, "err"); }
+		});
+	}
+	const calPanel = el("imu_cal_panel");
+	const calDesc = el("imu_cal_desc");
+	const calStatus = el("imu_cal_status");
+	const btnDirOk = el("b_imu_dir_ok");
+	const btnDirApply = el("b_imu_dir_apply");
+	const btnDirReset = el("b_imu_dir_reset");
+	const rngHeight = el("rng_imu_height");
+	const inpHeight = el("inp_imu_height");
+	const btnHeightSet = el("b_imu_height_set");
+
+	const WIZARD_STEPS = [
+		{
+			dir: "zero",
+			btn: "Set OK (Bước 0: Về 0)",
+			desc: "<b>Bước 0 — Đặt đứng yên &amp; Set độ cao:</b> Đặt hộp đứng yên hoàn toàn ở độ cao đã nhập phía trên rồi bấm <b>Set OK</b> để đưa về 0°/0°/0° và khử nhiễu trôi gyro.",
+		},
+		{
+			dir: "front",
+			btn: "Set OK (↑ Hướng TRƯỚC)",
+			desc: "<b>Bước 1 — Hướng TRƯỚC (úp mặt hộp):</b> Đưa hộp nghiêng về phía <b>TRƯỚC 45°–90°</b> so với phương thẳng đứng, giữ yên rồi bấm <b>Set OK</b>.",
+		},
+		{
+			dir: "back",
+			btn: "Set OK (↓ Hướng SAU)",
+			desc: "<b>Bước 2 — Hướng SAU (ngửa mặt hộp):</b> Đưa hộp nghiêng về phía <b>SAU 45°–90°</b> so với phương thẳng đứng, giữ yên rồi bấm <b>Set OK</b>.",
+		},
+		{
+			dir: "right",
+			btn: "Set OK (→ Hướng PHẢI)",
+			desc: "<b>Bước 3 — Hướng PHẢI:</b> Đưa hộp nghiêng sang bên <b>PHẢI 45°–90°</b> so với phương thẳng đứng, giữ yên rồi bấm <b>Set OK</b>.",
+		},
+		{
+			dir: "left",
+			btn: "Set OK (← Hướng TRÁI)",
+			desc: "<b>Bước 4 — Hướng TRÁI:</b> Đưa hộp nghiêng sang bên <b>TRÁI 45°–90°</b> so với phương thẳng đứng, giữ yên rồi bấm <b>Set OK</b>.",
+		},
+	];
+	let curWizIdx = 0;
+
+	const selectWizDir = (dir) => {
+		const idx = WIZARD_STEPS.findIndex((s) => s.dir === dir);
+		curWizIdx = idx >= 0 ? idx : 0;
+		const st = WIZARD_STEPS[curWizIdx];
+		document.querySelectorAll(".imu-dir-chip").forEach((ch) => {
+			ch.classList.toggle("act", ch.dataset.dir === st.dir);
+		});
+		if (calDesc) calDesc.innerHTML = st.desc;
+		if (btnDirOk) btnDirOk.textContent = st.btn;
+	};
+
+	const syncHeightInputs = (val) => {
+		const h = Math.max(0, Math.min(3.0, Number(val) || 0));
+		if (rngHeight) rngHeight.value = String(Math.min(2.5, h));
+		if (inpHeight) inpHeight.value = h.toFixed(2);
+		if (typeof window.setImu3DHeight === "function") window.setImu3DHeight(h);
+		return h;
+	};
+	if (rngHeight) rngHeight.addEventListener("input", () => syncHeightInputs(rngHeight.value));
+	if (inpHeight) inpHeight.addEventListener("input", () => syncHeightInputs(inpHeight.value));
+	if (btnHeightSet) {
+		btnHeightSet.addEventListener("click", async () => {
+			const h = syncHeightInputs(inpHeight?.value ?? rngHeight?.value ?? 1.0);
+			try {
+				const res = await apiFetch("/api/imu/set_height", {
+					method: "POST",
+					body: JSON.stringify({ height_m: h }),
+				});
+				if (res.imu && typeof window.updateImu3D === "function") window.updateImu3D(res.imu);
+				toast(`Đã lưu độ cao hộp gốc: ${fmt(res.box_height_m, 2)} m.`, "ok");
+			} catch (err) { toast("Lỗi lưu độ cao: " + err.message, "err"); }
+		});
+	}
+
+	if (el("b_imu_wizard") && calPanel) {
+		el("b_imu_wizard").addEventListener("click", () => {
+			calPanel.classList.toggle("hid");
+			if (!calPanel.classList.contains("hid")) {
+				const h = Number(St.lastTel?.imu?.box_height_m ?? inpHeight?.value ?? 1.0);
+				syncHeightInputs(h);
+				selectWizDir("zero");
+			}
+		});
+	}
+	if (el("b_imu_cal_close") && calPanel) {
+		el("b_imu_cal_close").addEventListener("click", () => calPanel.classList.add("hid"));
+	}
+	document.querySelectorAll(".imu-dir-chip").forEach((ch) => {
+		ch.addEventListener("click", () => selectWizDir(ch.dataset.dir));
+	});
+
+	if (btnDirOk) {
+		btnDirOk.addEventListener("click", async () => {
+			const st = WIZARD_STEPS[curWizIdx];
+			const h = Math.max(0, Math.min(3.0, Number(inpHeight?.value ?? 1.0) || 1.0));
+			btnDirOk.disabled = true;
+			if (calStatus) calStatus.textContent = `Đang lấy mẫu '${st.dir.toUpperCase()}' (~1.2s), hãy giữ yên hộp...`;
+			try {
+				const res = await apiFetch("/api/imu/calibrate_direction", {
+					method: "POST",
+					body: JSON.stringify({ direction: st.dir, height_m: st.dir === "zero" ? h : null, duration_s: 1.2 }),
+				});
+				if (res.imu && typeof window.updateImu3D === "function") window.updateImu3D(res.imu);
+				if (Array.isArray(res.recorded_directions)) {
+					document.querySelectorAll(".imu-dir-chip").forEach((ch) => {
+						ch.classList.toggle("done", res.recorded_directions.includes(ch.dataset.dir));
+					});
+				}
+				const extra = st.dir === "zero"
+					? `Đã về 0 & khử nhiễu gyro (h=${fmt(res.box_height_m, 2)}m, mẫu=${res.samples})`
+					: `Đã ghi ${st.dir.toUpperCase()} (nghiêng ${fmt(res.tilt_deg, 1)}°, trục ${res.dominant_axis})`;
+				if (calStatus) calStatus.textContent = `${extra}${res.simulated ? " [mô phỏng]" : ""}.`;
+				toast(extra, "ok");
+				if (curWizIdx < WIZARD_STEPS.length - 1) {
+					selectWizDir(WIZARD_STEPS[curWizIdx + 1].dir);
+				} else if (calDesc) {
+					calDesc.innerHTML = "<b>Hoàn tất các hướng!</b> Kiểm tra xoay hộp trên mô hình 3D rồi bấm <b>Lưu trục vào AI</b> để ghi vào <code>mpu_axis.json</code>.";
+				}
+			} catch (err) {
+				if (calStatus) calStatus.textContent = `Lỗi: ${err.message}`;
+				toast("Lỗi Set trục: " + err.message, "err");
+			} finally {
+				btnDirOk.disabled = false;
+			}
+		});
+	}
+	if (btnDirApply) {
+		btnDirApply.addEventListener("click", async () => {
+			const h = Math.max(0, Math.min(3.0, Number(inpHeight?.value ?? 1.0) || 1.0));
+			btnDirApply.disabled = true;
+			try {
+				const res = await apiFetch("/api/imu/calibrate_direction", {
+					method: "POST",
+					body: JSON.stringify({ direction: "apply", height_m: h, duration_s: 0.2 }),
+				});
+				if (res.imu && typeof window.updateImu3D === "function") window.updateImu3D(res.imu);
+				if (calStatus) calStatus.textContent = `Đã lưu! Up=${res.dominant_up_axis}, Fwd=${res.fwd_axis || "-"}, det=${res.det}, h=${fmt(res.box_height_m, 2)}m (đã backup mpu_axis.json & cập nhật nóng AI).`;
+				toast(`Đã lưu trục vào AI (det=${res.det}).`, "ok");
+			} catch (err) {
+				if (calStatus) calStatus.textContent = `Lỗi lưu: ${err.message}`;
+				toast("Lỗi lưu trục: " + err.message, "err");
+			} finally {
+				btnDirApply.disabled = false;
+			}
+		});
+	}
+	if (btnDirReset) {
+		btnDirReset.addEventListener("click", async () => {
+			try {
+				const res = await apiFetch("/api/imu/calibrate_direction", {
+					method: "POST",
+					body: JSON.stringify({ direction: "reset", duration_s: 0.1 }),
+				});
+				document.querySelectorAll(".imu-dir-chip").forEach((ch) => ch.classList.remove("done"));
+				selectWizDir("zero");
+				if (res.imu && typeof window.updateImu3D === "function") window.updateImu3D(res.imu);
+				if (calStatus) calStatus.textContent = "Đã reset về cấu hình mặc định trong mpu_axis.json.";
+				toast("Đã reset trục về mặc định.", "wrn");
+			} catch (err) {
+				toast("Lỗi reset: " + err.message, "err");
+			}
+		});
+	}
 
 	// On-demand VLM Toggle Button (click once to run ultra-short description, click again to stop/cancel)
 	el("b_vlm_toggle").addEventListener("click", async () => {
