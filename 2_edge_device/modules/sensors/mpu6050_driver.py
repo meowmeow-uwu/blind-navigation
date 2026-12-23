@@ -408,6 +408,10 @@ class MPU6050Driver:
         self._dz_m: float = 0.0
         self._drop_start_ts: Optional[float] = None
         self._drop_hold_until: float = 0.0
+        self._last_free_fall_ts: float = 0.0
+        self._recent_peak_g: float = 1.0
+        self._recent_peak_ts: float = 0.0
+        self._last_sample_mono: float = 0.0
         self._lift_hold_until: float = 0.0
         self._stroke_dir: int = 0
         self._brake_lock_until: float = 0.0
@@ -514,6 +518,9 @@ class MPU6050Driver:
             self._last_drop_m = 0.0
             self._drop_start_ts = None
             self._drop_hold_until = 0.0
+            self._last_free_fall_ts = 0.0
+            self._recent_peak_g = 1.0
+            self._recent_peak_ts = 0.0
             self._lift_hold_until = 0.0
             self._stroke_dir = 0
             self._brake_lock_until = 0.0
@@ -1209,40 +1216,53 @@ class MPU6050Driver:
                 # Signed vertical projection against resting dominant axis instead of raw |a|
                 a_vert_g = az if abs(az) >= max(abs(ax), abs(ay)) else svm
 
-            # Relative vertical displacement + free-fall (0.5*g*t^2) refinement + post-drop hold
+            # Relative vertical displacement + TRUE 3D free-fall (0.5*g*t^2) + anti-walking-drift leak
+            self._last_sample_mono = t_m
+            if svm > 1.75:
+                if (t_m - self._recent_peak_ts) > 3.5 or svm > self._recent_peak_g:
+                    self._recent_peak_g = svm
+                self._recent_peak_ts = t_m
+            elif (t_m - self._recent_peak_ts) > 3.5:
+                self._recent_peak_g = 1.0
+
             a_vert_signed = 1.0 + self._vert_sign * (a_vert_g - 1.0)
             a_lin_ms2 = (a_vert_signed - 1.0) * 9.80665
             a_lin_ms2 = max(-12.0, min(12.0, a_lin_ms2))
             tilt_abs = math.hypot(self._pitch, self._roll)
 
             # Free-fall physics refinement: h = 0.5 * g * t_fall^2
-            # IMPORTANT: only trigger when NOT braking an upward lift stroke!
-            # Otherwise stopping abruptly at the top falsely looks like free fall.
+            # Require TRUE 3D weightlessness (svm < 0.45g AND a_vert_signed < 0.45g) for >= 0.12s
+            # so walking bounce (~0.50g) or box wobble/tilt (svm ~1.0g) NEVER falsely triggers free-fall!
             is_braking_lift = (self._stroke_dir > 0) or (self._vz_mps > 0.05) or (t_m < self._brake_lock_until)
-            if a_vert_signed < 0.55 and not is_braking_lift:
+            is_true_free_fall = (svm < 0.45) and (a_vert_signed < 0.45) and not is_braking_lift
+            if is_true_free_fall:
                 if self._drop_start_ts is None:
                     self._drop_start_ts = t_m
                 t_drop = t_m - self._drop_start_ts
-                if t_drop >= 0.08:
+                if t_drop >= 0.12:
                     drop_ff = min(self._box_height_m, 0.5 * 9.80665 * t_drop * t_drop)
                     if -drop_ff < self._dz_m:
                         self._dz_m = -drop_ff
                     self._last_drop_m = max(self._last_drop_m, drop_ff)
+                    self._last_free_fall_ts = t_m
                     self._drop_hold_until = max(self._drop_hold_until, t_m + 5.0)
                     self._height_source = "free_fall+imu"
             else:
                 if self._drop_start_ts is not None:
                     if not is_braking_lift:
                         t_drop = t_m - self._drop_start_ts
-                        if t_drop >= 0.08:
+                        if t_drop >= 0.12:
                             drop_ff = min(self._box_height_m, 0.5 * 9.80665 * t_drop * t_drop)
                             self._dz_m = min(self._dz_m, -drop_ff)
                             self._last_drop_m = max(self._last_drop_m, drop_ff)
+                            self._last_free_fall_ts = t_m
                             self._drop_hold_until = max(self._drop_hold_until, t_m + 5.0)
                             self._height_source = "free_fall+imu"
                     self._drop_start_ts = None
 
-            hold_low = (t_m < self._drop_hold_until) or (tilt_abs >= 35.0 and self._dz_m <= -0.15)
+            hold_low = (t_m < self._drop_hold_until) or (
+                self._height_source == "free_fall+imu" and tilt_abs >= 35.0 and self._dz_m <= -0.25
+            )
             hold_lift = t_m < self._lift_hold_until
             max_dz = 1.5
             min_dz = -self._box_height_m
@@ -1261,9 +1281,12 @@ class MPU6050Driver:
             elif t_m < self._brake_lock_until and abs(a_lin_ms2) < 4.5:
                 # Ignore trailing deceleration jerk right after stopping abruptly so box stays put!
                 self._vz_mps = 0.0
-            elif abs(a_lin_ms2) < 0.25:
-                self._vz_mps *= math.exp(-dt / 0.60)
-                self._dz_m = max(min_dz, min(max_dz, self._dz_m + self._vz_mps * dt))
+            elif abs(a_lin_ms2) < 0.35:
+                self._vz_mps *= math.exp(-dt / 0.45)
+                next_dz = max(min_dz, min(max_dz, self._dz_m + self._vz_mps * dt))
+                if not hold_low and not hold_lift:
+                    next_dz *= math.exp(-dt / 0.8)
+                self._dz_m = next_dz
                 if abs(self._vz_mps) < 0.04:
                     self._vz_mps = 0.0
                     self._stroke_dir = 0
@@ -1278,29 +1301,35 @@ class MPU6050Driver:
                         prev_dir = self._stroke_dir
                         self._vz_mps = 0.0
                         self._stroke_dir = 0
-                        self._brake_lock_until = t_m + 0.35
+                        # Only lock braking after a clear lift/free-fall stroke (avoid eating alternating walking steps!)
                         if prev_dir > 0 and self._dz_m >= 0.15:
+                            self._brake_lock_until = t_m + 0.35
                             self._lift_hold_until = max(self._lift_hold_until, t_m + 6.0)
-                        elif prev_dir < 0 and self._dz_m <= -0.15:
+                        elif prev_dir < 0 and self._height_source == "free_fall+imu" and self._dz_m <= -0.20:
+                            self._brake_lock_until = t_m + 0.25
                             self._drop_hold_until = max(self._drop_hold_until, t_m + 5.0)
                     else:
                         self._vz_mps = max(-2.5, min(2.5, braked_vz))
                 else:
-                    self._vz_mps = max(-2.5, min(2.5, (self._vz_mps + a_lin_ms2 * dt) * math.exp(-dt / 1.2)))
+                    self._vz_mps = max(-2.5, min(2.5, (self._vz_mps + a_lin_ms2 * dt) * math.exp(-dt / 0.9)))
                     if abs(self._vz_mps) >= 0.12:
                         self._stroke_dir = 1 if self._vz_mps > 0 else -1
 
                 next_dz = max(min_dz, min(max_dz, self._dz_m + self._vz_mps * dt))
-                # Hold lowered height after drop so low-height fall check sees it
-                if next_dz <= -0.25:
-                    self._drop_hold_until = max(self._drop_hold_until, t_m + 5.0)
-                    self._last_drop_m = max(self._last_drop_m, abs(next_dz))
+                # High-pass centering during oscillatory walking (when NOT in a verified free-fall or lift hold)
+                # Prevents gravity-projection lag & step bounce from ratcheting height to 0.00m!
+                if not hold_low and not hold_lift and self._height_source != "free_fall+imu":
+                    if self._stroke_dir <= 0:
+                        next_dz *= math.exp(-dt / 0.45)
+                        # Without verified 3D free-fall, cap downward IMU drift so normal walking stays realistic
+                        next_dz = max(-0.25, next_dz)
                 # Hold lifted height briefly when lifting significantly
                 if next_dz >= 0.15 and self._vz_mps > 0.0:
                     self._lift_hold_until = max(self._lift_hold_until, t_m + 6.0)
                 # Clear opposite hold on deliberate fresh stroke
                 if a_lin_ms2 > 2.5 and self._vz_mps > 0.35 and tilt_abs < 25.0:
                     self._drop_hold_until = 0.0
+                    self._height_source = "imu_rel"
                 if a_lin_ms2 < -2.5 and self._vz_mps < -0.35:
                     self._lift_hold_until = 0.0
                 self._dz_m = next_dz
@@ -1465,9 +1494,12 @@ class MPU6050Driver:
             dz_m = self._dz_m
             min_h = self._min_height_m
             last_drop_m = self._last_drop_m
-            drop_hold_active = (time.monotonic() < self._drop_hold_until) or (
-                math.hypot(self._pitch, self._roll) >= 35.0 and dz_m <= -0.15
+            ref_t = self._last_sample_mono if self._last_sample_mono > 0.0 else time.monotonic()
+            drop_hold_active = (ref_t < self._drop_hold_until) or (
+                self._height_source == "free_fall+imu" and math.hypot(self._pitch, self._roll) >= 35.0 and dz_m <= -0.25
             )
+            free_fall_recent = (self._last_free_fall_ts > 0.0) and ((ref_t - self._last_free_fall_ts) <= 5.0)
+            recent_peak_g = self._recent_peak_g if ((ref_t - self._recent_peak_ts) <= 3.5) else 1.0
             height_source = self._height_source
             axis_signs = dict(self._cal_signs)
         return {
@@ -1507,6 +1539,8 @@ class MPU6050Driver:
             "min_height_m": round(max(0.0, min_h), 2),
             "last_drop_m": round(max(0.0, last_drop_m), 2),
             "drop_hold_active": drop_hold_active,
+            "free_fall_recent": free_fall_recent,
+            "recent_peak_g": round(recent_peak_g, 2),
             "height_source": height_source,
             "axis_signs": axis_signs,
             "svm_g": round(s.svm_g, 2),

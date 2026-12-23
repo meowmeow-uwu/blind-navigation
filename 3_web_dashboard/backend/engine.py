@@ -932,38 +932,47 @@ class EdgePipelineEngine:
         elif self._fall_detector.state in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
             self._fall_detector.tick()
 
-        # Low-height fall detection: trigger SOS countdown when box drops below threshold (default 0.50m)
+        # Low-height fall detection: ONLY trigger after a VERIFIED 3D free-fall drop + post-drop stillness!
+        # Prevents false positives when walking/shaking the body-worn box (no barometer/absolute altitude sensor).
         if (
             self._mpu is not None
             and bool(self.config_store.get("fall_low_height_enabled", True))
             and self._fall_detector.state not in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED)
         ):
             low_thr = float(self.config_store.get("fall_low_height_m", 0.50))
-            confirm_s = max(0.1, float(self.config_store.get("fall_low_height_confirm_s", 0.8)))
+            confirm_s = max(0.3, float(self.config_store.get("fall_low_height_confirm_s", 0.8)))
             st = self._mpu.get_status()
             est_h = float(st.get("est_height_m", st.get("box_height_m", 1.0)))
             dz_m = float(st.get("dz_m", 0.0))
-            drop_hold = bool(st.get("drop_hold_active", False))
+            last_drop = float(st.get("last_drop_m", max(0.0, -dz_m)))
+            height_src = str(st.get("height_source", "imu_rel"))
+            free_fall_recent = bool(st.get("free_fall_recent", False))
+            recent_peak_g = float(st.get("recent_peak_g", 1.0))
             tilt_abs = math.hypot(float(sample.pitch_deg), float(sample.roll_deg))
-            dropped_like_fall = (dz_m <= -0.15) or drop_hold or (tilt_abs >= 35.0)
+
+            # Must have genuine free-fall drop (>= 0.35m) AND post-fall stillness (NOT actively walking!)
+            # plus either impact peak (>= 1.8g) or clear fallen orientation (>= 35 deg) or deep drop (>= 0.45m).
+            is_still_now = (abs(float(sample.svm_g) - 1.0) < 0.28) and (float(sample.gyro_mag_dps) < 30.0)
+            has_real_drop = (height_src == "free_fall+imu") and free_fall_recent and (last_drop >= 0.35)
+            has_fall_evidence = (recent_peak_g >= 1.8) or (tilt_abs >= 35.0) or (last_drop >= 0.45)
+
             now_m = time.monotonic()
-            if est_h < low_thr and dropped_like_fall:
+            if est_h < low_thr and has_real_drop and has_fall_evidence and is_still_now:
                 if self._low_height_since is None:
                     self._low_height_since = now_m
                 elif (now_m - self._low_height_since) >= confirm_s:
                     self._low_height_since = None
-                    last_drop = float(st.get("last_drop_m", max(0.0, -dz_m)))
                     if self._fall_detector.trigger_low_height_fall(
                         est_h,
                         drop_m=last_drop,
-                        impact_g=float(sample.svm_g),
+                        impact_g=max(float(sample.svm_g), recent_peak_g),
                         tilt_deg=tilt_abs,
                         now=now_m,
                     ):
                         self.events.log(
                             "IMU",
                             "WARN",
-                            f"Phát hiện té ngã do độ cao thấp: {est_h:.2f}m < {low_thr:.2f}m (Δh=-{last_drop:.2f}m, nghiêng={tilt_abs:.0f}°).",
+                            f"Phát hiện té ngã do rơi xuống thấp: {est_h:.2f}m < {low_thr:.2f}m (Δh=-{last_drop:.2f}m, va chạm={recent_peak_g:.1f}g, nghiêng={tilt_abs:.0f}°).",
                         )
             else:
                 self._low_height_since = None

@@ -51,7 +51,7 @@
   "fall_free_fall_g": 0.45,
   "fall_free_fall_ms": 60,
   "fall_impact_g": 2.5,
-  "fall_strong_impact_g": 1.2,
+  "fall_strong_impact_g": 3.2,
   "fall_tilt_change_deg": 40.0,
   "fall_still_acc_tol_g": 0.25,
   "fall_still_gyro_dps": 25.0,

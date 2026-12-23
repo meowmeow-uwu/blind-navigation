@@ -374,5 +374,96 @@ def test_lift_fast_stop_abruptly_no_dropback():
     assert st_hold["est_height_m"] >= peak_h - 0.05, (peak_h, st_hold)
 
 
+def test_brisk_walking_and_shaking_never_false_trigger_low_height_fall():
+    dash_root = ROOT.parent / "3_web_dashboard"
+    if str(dash_root) not in sys.path:
+        sys.path.insert(0, str(dash_root))
+    from backend.engine import EdgePipelineEngine
+    from modules.safety.fall_detector import STATE_COUNTDOWN_SOS, STATE_NORMAL
+
+    rot, _ = load_rot("")
+    drv = MPU6050Driver(allow_simulation=True, rot_matrix=rot.tolist())
+    drv.set_box_height(1.0)
+
+    eng = EdgePipelineEngine()
+    eng._mpu = drv
+    eng._fall_mode = "ml"
+    eng.config_store._data.update({
+        "fall_low_height_enabled": True,
+        "fall_low_height_m": 0.40,
+        "fall_low_height_confirm_s": 0.5,
+    })
+
+    # 1) 6s of brisk walking + ±18 deg strap wobble -> height stays realistic & NO false fall!
+    t = 1.0
+    min_h = 1.0
+    for step in range(300):
+        t += 0.02
+        ph = 2.0 * math.pi * 2.0 * (step * 0.02)
+        sway = math.radians(18.0 * math.sin(ph * 0.5))
+        bounce = 1.0 + 0.50 * math.sin(ph)
+        v_world = np.array([math.sin(sway) * 0.4, bounce * math.cos(sway), math.sin(sway) * bounce])
+        raw_a = rot.T.dot(v_world)
+        raw_g = rot.T.dot(np.array([45.0 * math.cos(ph * 0.5), 25.0 * math.sin(ph), 35.0 * math.cos(ph)]))
+        s = drv.inject_sample(
+            float(raw_a[0]), float(raw_a[1]), float(raw_a[2]),
+            gx=float(raw_g[0]), gy=float(raw_g[1]), gz=float(raw_g[2]),
+            now_mono=t,
+        )
+        eng._on_imu_sample(s)
+        st = drv.get_status()
+        min_h = min(min_h, st["est_height_m"])
+    assert min_h >= 0.72, f"Walking height drifted too low: {min_h}"
+    assert drv.get_status()["free_fall_recent"] is False
+    assert eng._fall_detector.state == STATE_NORMAL
+
+    # 2) 4s aggressive shaking (no free-fall) -> NO false fall!
+    drv.set_box_height(1.0)
+    min_h2 = 1.0
+    for step in range(200):
+        t += 0.02
+        ph = 2.0 * math.pi * 3.5 * (step * 0.02)
+        v_world = np.array([0.8 * math.sin(ph), 1.0 + 0.45 * math.cos(ph), 0.7 * math.cos(ph * 1.3)])
+        raw_a = rot.T.dot(v_world)
+        raw_g = rot.T.dot(np.array([90.0 * math.sin(ph), 60.0 * math.cos(ph), 80.0 * math.sin(ph)]))
+        s = drv.inject_sample(
+            float(raw_a[0]), float(raw_a[1]), float(raw_a[2]),
+            gx=float(raw_g[0]), gy=float(raw_g[1]), gz=float(raw_g[2]),
+            now_mono=t,
+        )
+        eng._on_imu_sample(s)
+        min_h2 = min(min_h2, drv.get_status()["est_height_m"])
+    assert min_h2 >= 0.72, f"Shaking height drifted too low: {min_h2}"
+    assert eng._fall_detector.state == STATE_NORMAL
+
+    # 3) Real drop from 1.0m (0.40s free-fall -> 2.8g impact -> lying still on ground) -> MUST trigger SOS!
+    drv.set_box_height(1.0)
+    ff = rot.T.dot(np.array([0.0, 0.2, 0.0]))
+    imp = rot.T.dot(np.array([0.0, 2.8, 0.0]))
+    rest_flat = rot.T.dot(np.array([0.0, 0.1, 0.995]))
+    for _ in range(20):
+        t += 0.02
+        s = drv.inject_sample(float(ff[0]), float(ff[1]), float(ff[2]), now_mono=t)
+        eng._on_imu_sample(s)
+    for _ in range(3):
+        t += 0.02
+        s = drv.inject_sample(float(imp[0]), float(imp[1]), float(imp[2]), now_mono=t)
+        eng._on_imu_sample(s)
+    # Rest still for > confirm_s (use real monotonic offset via _low_height_since)
+    import time as _time
+    s_rest = None
+    for idx in range(5):
+        t += 0.02
+        s_rest = drv.inject_sample(float(rest_flat[0]), float(rest_flat[1]), float(rest_flat[2]), now_mono=t)
+        eng._on_imu_sample(s_rest)
+        if idx == 1 and eng._low_height_since is not None:
+            eng._low_height_since -= 0.6
+    st3 = drv.get_status()
+    assert st3["est_height_m"] < 0.25 and st3["free_fall_recent"] is True
+    assert eng._fall_detector.state == STATE_COUNTDOWN_SOS
+    assert eng._fall_detector.last_trigger_source == "low_height"
+
+
+
 
 
