@@ -425,14 +425,6 @@ def main():
             else:
                 detections = []
             tracked_items = tracker.update(detections) if detections or tracker.tracks else []
-            if use_synthetic:
-                detections = sim_dets
-            elif camera_connected and frame is not None:
-                detections = detector.detect(frame)
-            else:
-                detections = []
-            tracked_items = tracker.update(detections) if detections or tracker.tracks else []
-
             # Hợp nhất cảm biến siêu âm & Xếp hạng nguy cơ (Yêu cầu 2 & 4)
             fused_results, global_emergency = fusion_engine.fuse(tracked_items, raw_d)
 

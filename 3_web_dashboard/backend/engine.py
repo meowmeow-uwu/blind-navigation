@@ -281,9 +281,9 @@ class MotionChangeGate:
         if rec is None:
             self._entries[key] = {
                 "frames": 1,
-                "spoken": False,
+                "spoken": self.min_stable_frames <= 1,
                 "d_spoken": d_now,
-                "t_spoken": 0.0,
+                "t_spoken": t,
                 "last_seen_t": t,
             }
             return self.min_stable_frames <= 1

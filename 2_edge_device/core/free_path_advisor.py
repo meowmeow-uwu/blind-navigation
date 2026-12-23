@@ -262,6 +262,7 @@ class FreePathAdvisor:
         ranked_p1: List[Tuple[float, float, Dict[str, Any]]] = []
         ranked_p2: List[Tuple[float, float, Dict[str, Any]]] = []
         best_ttc = math.inf
+        unknown_zones = set()
 
         for raw in obstacles:
             cls_name = str(_get_field(raw, "class_name", "vật cản"))
@@ -285,6 +286,8 @@ class FreePathAdvisor:
             dist_val = float(dist_raw) if (dist_raw is not None and math.isfinite(float(dist_raw))) else None
             if dist_val is not None and dist_val > 0:
                 zone_min[zone] = min(zone_min[zone], dist_val)
+            else:
+                unknown_zones.add(zone)
 
             # Compute / reuse TTC
             closing_spd = _get_field(raw, "closing_speed_mps", None)
@@ -338,6 +341,8 @@ class FreePathAdvisor:
 
         # Zone clearance evaluation
         zone_clear = {z: (d >= self.clear_dist_m) for z, d in zone_min.items()}
+        for z in unknown_zones - {"CENTER"}:
+            zone_clear[z] = False
         if zone_clear["CENTER"]:
             free_dir = "CENTER"
         elif zone_clear["LEFT"] and zone_clear["RIGHT"]:
@@ -448,9 +453,10 @@ def build_center_blocked_followup(zone_clear: Dict[str, bool], zone_distances: O
     right_ok = bool(zone_clear.get("RIGHT", False))
     if left_ok and right_ok:
         zd = zone_distances or {}
-        if float(zd.get("RIGHT", 0.0)) >= float(zd.get("LEFT", 0.0)):
-            return "Bên phải trống."
-        return "Bên trái trống."
+        diff = float(zd.get("RIGHT", 0.0)) - float(zd.get("LEFT", 0.0))
+        if abs(diff) < 0.3:
+            return "Hai bên trống."
+        return "Bên phải trống." if diff > 0 else "Bên trái trống."
     if left_ok:
         return "Bên trái trống."
     if right_ok:
