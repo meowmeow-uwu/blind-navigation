@@ -209,7 +209,7 @@ class MPU6050Driver:
         dom_idx = max(range(3), key=lambda i: abs(mean_a[i]))
         dom_sgn = 1.0 if mean_a[dom_idx] >= 0.0 else -1.0
         self._accel_bias = [
-            mean_a[i] - (dom_sgn if i == dom_idx else 0.0)
+            max(-0.15, min(0.15, mean_a[i] - (dom_sgn if i == dom_idx else 0.0)))
             for i in range(3)
         ]
         self.calibrated = True

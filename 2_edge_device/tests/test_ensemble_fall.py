@@ -67,14 +67,30 @@ def test_buf_trigger():
 	Evs=[]
 	Det=EnsembleFallDetector(thr=0.60,hit_n=2,cld_s=10.0,on_fl=lambda p,i:Evs.append((p,i)))
 	Raw=_mk_raw("fall",Rot)
+	t=10.0
 	for r in Raw:
-		Det.push(*r)
+		Det.push(*r,now=t)
+		t+=0.02
 	p1=Det.step(now=10.0)
-	assert p1 is not None and p1>=0.60
+	assert p1 is not None and 0.60<=p1<0.75
 	assert len(Evs)==0
 	p2=Det.step(now=10.5)
 	assert p2 is not None and len(Evs)==1
 	Det.step(now=11.0)
+	assert len(Evs)==1
+	St=Det.get_status()
+	assert St["recent_max_prob"]>=0.60
+	assert St["sample_hz"]>40.0
+	assert St["spike_threshold"]==0.75
+def test_spike_bypass():
+	Rot,_=load_rot("")
+	Evs=[]
+	Det=EnsembleFallDetector(thr=0.50,hit_n=2,cld_s=10.0,on_fl=lambda p,i:Evs.append((p,i)))
+	Raw=_mk_raw("fall",Rot)
+	for r in Raw:
+		Det.push(*r)
+	p1=Det.step(now=20.0)
+	assert p1 is not None and p1>=0.65
 	assert len(Evs)==1
 def test_missing_fb():
 	Det=EnsembleFallDetector(mdl_p="missing_model.pt",scl_p="missing_scaler.json")
@@ -132,3 +148,18 @@ def test_cal_axis():
 	assert abs(Drv._accel_bias[1]-0.006)<0.005
 	assert abs(Drv._accel_bias[2]+0.029)<0.005
 	assert abs(Drv._gyro_bias[0]+3.4)<0.05
+def test_cal_clamp():
+	class TiltBus:
+		def read_i2c_block_data(self,ad,rg,ln):
+			Raw=[int(round(0.60*4096)),int(round(0.0*4096)),int(round(0.80*4096)),0,0,0,0]
+			Out=[]
+			for v in Raw:
+				u=v&0xFFFF
+				Out.append((u>>8)&0xFF)
+				Out.append(u&0xFF)
+			return Out
+	Drv=MPU6050Driver(calibrate_seconds=0.25)
+	Drv._bus=TiltBus()
+	assert Drv.calibrate(0.25) is True
+	assert abs(Drv._accel_bias[0]-0.15)<1e-6
+	assert abs(Drv._accel_bias[2]+0.15)<1e-6

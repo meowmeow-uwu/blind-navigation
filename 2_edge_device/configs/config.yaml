@@ -53,7 +53,7 @@ fall_ml:
   model_path: "modules/safety/models/ensemble.pt"
   scaler_path: "modules/safety/models/scaler_global.json"
   axis_path: "modules/safety/models/mpu_axis.json"
-  threshold: 0.60
+  threshold: 0.50
   consec_hits: 2
   stride_s: 0.50
   cooldown_s: 10.0

@@ -110,7 +110,7 @@ def load_rot(fp):
 		pass
 	return np.eye(3,dtype=np.float32),False
 class EnsembleFallDetector:
-	def __init__(self,mdl_p="",scl_p="",axs_p="",thr=0.60,hit_n=2,str_s=0.50,cld_s=10.0,win_n=128,fs=50.0,on_fl=None):
+	def __init__(self,mdl_p="",scl_p="",axs_p="",thr=0.50,hit_n=2,str_s=0.50,cld_s=10.0,win_n=128,fs=50.0,on_fl=None,on_dbg=None):
 		self.mdl_p=Path(mdl_p) if mdl_p else DEF_MDL
 		self.scl_p=Path(scl_p) if scl_p else DEF_SCL
 		self.axs_p=Path(axs_p) if axs_p else DEF_AXS
@@ -123,6 +123,7 @@ class EnsembleFallDetector:
 		self.cut_hz=20.0
 		self.ord_n=4
 		self.on_fl=on_fl
+		self.on_dbg=on_dbg
 		self.mdl=None
 		self.Mean=None
 		self.Std=None
@@ -133,11 +134,17 @@ class EnsembleFallDetector:
 		self.scl_ok=False
 		self.msg="Chưa khởi tạo"
 		self.Buf=deque(maxlen=self.win_n)
+		self.Ts_buf=deque(maxlen=128)
+		self.Pk_hist=deque(maxlen=64)
 		self.Lck=threading.RLock()
 		self.run=False
 		self.th=None
 		self.lst_p=0.0
 		self.max_p=0.0
+		self.rec_p=0.0
+		self.lst_g=1.0
+		self.rec_g=1.0
+		self.smp_hz=0.0
 		self.inf_ms=0.0
 		self.lst_t=0.0
 		self.hits=0
@@ -197,11 +204,20 @@ class EnsembleFallDetector:
 	def reset(self):
 		with self.Lck:
 			self.Buf.clear()
+			self.Ts_buf.clear()
+			self.Pk_hist.clear()
 			self.hits=0
 			self.lst_p=0.0
-	def push(self,ax,ay,az,gx,gy,gz):
+			self.rec_p=0.0
+			self.rec_g=1.0
+	def push(self,ax,ay,az,gx,gy,gz,now=None):
+		t=time.monotonic() if now is None else float(now)
 		with self.Lck:
 			self.Buf.append((float(ax),float(ay),float(az),float(gx),float(gy),float(gz)))
+			self.Ts_buf.append(t)
+			if len(self.Ts_buf)>=10:
+				dt=self.Ts_buf[-1]-self.Ts_buf[0]
+				if dt>0.05: self.smp_hz=(len(self.Ts_buf)-1)/dt
 	def prep(self,Raw):
 		Acc=Raw[:,:3]*G_MS
 		Gyr=Raw[:,3:6]*D_RAD
@@ -232,22 +248,38 @@ class EnsembleFallDetector:
 		p,ms=self.infer(Raw)
 		Acc_m=np.sqrt(np.sum(Raw[:,:3]*Raw[:,:3],axis=1))
 		pk_g=float(np.max(Acc_m))
-		spk_t=min(0.95,self.thr+0.20)
+		spk_t=min(0.90,self.thr+0.15)
 		fire=False
+		dbg=False
+		hz=0.0
 		with self.Lck:
 			self.lst_p=p
 			self.max_p=max(self.max_p,p)
+			self.lst_g=pk_g
 			self.inf_ms=ms
 			self.lst_t=time.time()
+			self.Pk_hist.append((t,p,pk_g))
+			while self.Pk_hist and t-self.Pk_hist[0][0]>10.0:
+				self.Pk_hist.popleft()
+			self.rec_p=max(x[1] for x in self.Pk_hist)
+			self.rec_g=max(x[2] for x in self.Pk_hist)
+			hz=self.smp_hz
 			if p>=self.thr: self.hits+=1
 			else: self.hits=0
 			if (self.hits>=self.hit_n or p>=spk_t) and (t-self.lst_tr>=self.cld_s):
 				self.lst_tr=t
 				self.hits=0
 				fire=True
+			elif p>=max(0.35,self.thr-0.15):
+				dbg=True
 		if fire and self.on_fl is not None:
 			try:
-				self.on_fl(p,{"prob":round(p,4),"impact_g":round(pk_g,2),"infer_ms":round(ms,1),"source":"ml"})
+				self.on_fl(p,{"prob":round(p,4),"impact_g":round(pk_g,2),"infer_ms":round(ms,1),"sample_hz":round(hz,1),"source":"ml"})
+			except Exception:
+				pass
+		elif dbg and self.on_dbg is not None:
+			try:
+				self.on_dbg(p,{"prob":round(p,4),"impact_g":round(pk_g,2),"infer_ms":round(ms,1),"sample_hz":round(hz,1),"hits":self.hits,"thr":round(self.thr,2)})
 			except Exception:
 				pass
 		return p
@@ -263,4 +295,4 @@ class EnsembleFallDetector:
 	def get_status(self):
 		with self.Lck:
 			bl=len(self.Buf)
-			return {"available":self.ok,"running":self.run,"scaler_loaded":self.scl_ok,"axis_loaded":self.axs_ok,"has_torch":has_pt,"has_scipy":has_sp,"buffer_len":bl,"window_size":self.win_n,"ready":self.ok and bl>=self.win_n,"last_prob":round(self.lst_p,4),"max_prob":round(self.max_p,4),"infer_ms":round(self.inf_ms,1),"threshold":round(self.thr,2),"consec_hits":self.hit_n,"cur_hits":self.hits,"stride_s":round(self.str_s,2),"last_ts":self.lst_t,"message":self.msg}
+			return {"available":self.ok,"running":self.run,"scaler_loaded":self.scl_ok,"axis_loaded":self.axs_ok,"has_torch":has_pt,"has_scipy":has_sp,"buffer_len":bl,"window_size":self.win_n,"ready":self.ok and bl>=self.win_n,"last_prob":round(self.lst_p,4),"max_prob":round(self.max_p,4),"recent_max_prob":round(self.rec_p,4),"last_peak_g":round(self.lst_g,2),"recent_peak_g":round(self.rec_g,2),"sample_hz":round(self.smp_hz,1),"infer_ms":round(self.inf_ms,1),"threshold":round(self.thr,2),"spike_threshold":round(min(0.90,self.thr+0.15),2),"consec_hits":self.hit_n,"cur_hits":self.hits,"stride_s":round(self.str_s,2),"last_ts":self.lst_t,"message":self.msg}

@@ -759,13 +759,14 @@ class EdgePipelineEngine:
                 mdl_p=mdl_cfg,
                 scl_p=scl_cfg,
                 axs_p=axs_cfg,
-                thr=float(cfg.get("fall_ml_threshold", fall_ml_cfg.get("threshold", 0.60))),
+                thr=float(cfg.get("fall_ml_threshold", fall_ml_cfg.get("threshold", 0.50))),
                 hit_n=int(cfg.get("fall_ml_consec_hits", fall_ml_cfg.get("consec_hits", 2))),
                 str_s=float(cfg.get("fall_ml_stride_s", fall_ml_cfg.get("stride_s", 0.50))),
                 cld_s=float(fall_ml_cfg.get("cooldown_s", 10.0)),
                 win_n=int(fall_ml_cfg.get("window_size", 128)),
                 fs=float(mpu_cfg.get("sample_rate_hz", 50)),
                 on_fl=self._on_ml_fall,
+                on_dbg=self._on_ml_dbg,
             )
             if EnsembleFallDetector is not None
             else None
@@ -775,6 +776,7 @@ class EdgePipelineEngine:
         self._last_sos_alarm_ts: float = 0.0
         self._last_sos_repeat_tts_ts: float = 0.0
         self._last_countdown_spoken_s: int = -1
+        self._last_ml_dbg_ts: float = 0.0
         # GPS Geofence alert state (hysteresis + anti-spam repeat cooldown)
         self._geofence_breached: bool = False
         self._last_geofence_alert_ts: float = 0.0
@@ -880,8 +882,17 @@ class EdgePipelineEngine:
     def _on_ml_fall(self, prob: float, info: Dict[str, Any]) -> None:
         if self._fall_mode not in ("hybrid", "ml") or self._fall_detector is None:
             return
-        self.events.log("IMU", "WARN", f"Ensemble Fall AI: prob={prob:.4f}, peak={info.get('impact_g', 0)}g, infer={info.get('infer_ms', 0)}ms")
+        self.events.log("IMU", "WARN", f"Ensemble Fall AI: prob={prob:.4f}, peak={info.get('impact_g', 0)}g, hz={info.get('sample_hz', 0)}, infer={info.get('infer_ms', 0)}ms")
         self._fall_detector.trigger_ml_fall(prob, impact_g=float(info.get("impact_g", 0.0)))
+
+    def _on_ml_dbg(self, prob: float, info: Dict[str, Any]) -> None:
+        if self._fall_mode not in ("hybrid", "ml"):
+            return
+        now = time.monotonic()
+        if now - self._last_ml_dbg_ts < 2.0:
+            return
+        self._last_ml_dbg_ts = now
+        self.events.log("IMU", "INFO", f"AI Fall gần ngưỡng: p={prob:.3f}/{info.get('thr', 0.5):.2f} hits={info.get('hits', 0)} peak={info.get('impact_g', 0)}g hz={info.get('sample_hz', 0)} infer={info.get('infer_ms', 0)}ms")
 
     def _on_imu_sample(self, sample) -> None:
         if self._ens_fall is not None and self._ens_fall.ok and self._fall_mode in ("hybrid", "ml"):
@@ -1932,7 +1943,7 @@ class EdgePipelineEngine:
                     self.events.clear_warning("ai.fall_ml", resolved_msg=self._ens_fall.msg)
                 else:
                     self._ens_fall.stop()
-            self.events.log("IMU", "INFO", f"Đã cập nhật Fall ML: mode={self._fall_mode}, thr={updated.get('fall_ml_threshold', 0.60)}")
+            self.events.log("IMU", "INFO", f"Đã cập nhật Fall ML: mode={self._fall_mode}, thr={updated.get('fall_ml_threshold', 0.50)}")
         if "geofence_radius_m" in clean or "home_lat" in clean or "home_lng" in clean:
             self.gps.set_home(
                 lat=clean.get("home_lat"),
