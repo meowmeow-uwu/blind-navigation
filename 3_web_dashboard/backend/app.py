@@ -31,6 +31,7 @@ from .model_registry import check_runtime_available
 from .training import (MAX_UPLOAD_BYTES, MAX_UPLOAD_IMAGES, SUPPORTED_IMAGE_SUFFIXES,
                        TrainingManager, parse_new_annotations, parse_text_prompts)
 
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
@@ -83,6 +84,39 @@ class SosSimulateRequest(BaseModel):
     action: str = Field("fall", pattern="^(fall|trigger|head_shake)$")
 
 
+class ImuSetZeroRequest(BaseModel):
+    apply_to_ai: bool = False
+
+
+class ImuCalibrateAxesRequest(BaseModel):
+    step: int = Field(..., ge=1, le=2)
+    duration_s: float = Field(1.5, ge=0.05, le=5.0)
+
+
+class ImuCalibrateDirectionRequest(BaseModel):
+    direction: str = Field(..., pattern="^(zero|front|back|right|left|apply|reset)$")
+    height_m: Optional[float] = Field(None, ge=0.0, le=3.0)
+    duration_s: float = Field(1.2, ge=0.05, le=5.0)
+
+
+class ImuSetHeightRequest(BaseModel):
+    height_m: float = Field(..., ge=0.0, le=3.0)
+
+
+class ImuFlipVerticalRequest(BaseModel):
+    flip_ai_axis: bool = False
+
+
+class SosAckRequest(BaseModel):
+    caregiver_name: str = Field("Người thân", max_length=60)
+
+
+class CaregiverMessageRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=240)
+    sender: str = Field("Người thân", max_length=60)
+    mode: str = Field("text", pattern="^(text|voice)$")
+
+
 class VlmDescribeRequest(BaseModel):
     action: str = Field("describe", pattern="^(describe|toggle|start|stop)$")
 
@@ -114,6 +148,13 @@ class SettingsUpdateRequest(BaseModel):
     fall_still_confirm_s: Optional[float] = Field(None, ge=0.2, le=10.0)
     fall_sos_countdown_s: Optional[float] = Field(None, ge=2.0, le=60.0)
     fall_cancel_gyro_dps: Optional[float] = Field(None, ge=40.0, le=300.0)
+    fall_detect_mode: Optional[str] = Field(None, pattern="^(hybrid|ml|fsm)$")
+    fall_ml_threshold: Optional[float] = Field(None, ge=0.10, le=0.95)
+    fall_ml_consec_hits: Optional[int] = Field(None, ge=1, le=5)
+    fall_ml_stride_s: Optional[float] = Field(None, ge=0.20, le=2.0)
+    fall_low_height_enabled: Optional[bool] = None
+    fall_low_height_m: Optional[float] = Field(None, ge=0.15, le=1.50)
+    fall_low_height_confirm_s: Optional[float] = Field(None, ge=0.1, le=5.0)
     vlm_url: Optional[str] = None
     vlm_model: Optional[str] = None
     vlm_max_size: Optional[int] = Field(None, ge=384, le=448)
@@ -130,10 +171,13 @@ class SettingsUpdateRequest(BaseModel):
 # Lifespan & FastAPI App
 # ------------------------------------------------------------------
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(app: FastAPI):
     engine.start()
-    yield
-    engine.stop()
+    app.state.engine = engine
+    try:
+        yield
+    finally:
+        engine.stop()
 
 
 app = FastAPI(
@@ -417,15 +461,121 @@ async def sos_status():
     return {"ok": True, **engine.get_sos_status()}
 
 
+@app.get("/api/trips")
+async def list_trips(limit: int = Query(50, ge=1, le=200)):
+    _ = limit
+    return {"ok": True, "trips": []}
+
+
+@app.get("/api/falls/history")
+async def falls_history(limit: int = Query(50, ge=1, le=200)):
+    import json
+    from .engine import SOS_EVENTS_DIR
+    hist_file = SOS_EVENTS_DIR / "fall_history.jsonl"
+    events: List[Dict[str, Any]] = []
+    if hist_file.exists():
+        try:
+            lines = hist_file.read_text(encoding="utf-8").splitlines()
+            for line in reversed(lines):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                    if isinstance(item, dict):
+                        events.append({
+                            "id": item.get("id", ""),
+                            "at": item.get("at", ""),
+                            "place_name": item.get("place_name", ""),
+                            "lat": item.get("lat"),
+                            "lng": item.get("lng"),
+                            "probability": item.get("probability"),
+                            "acked": bool(item.get("acked", False)),
+                        })
+                except Exception:
+                    continue
+                if len(events) >= limit:
+                    break
+        except Exception:
+            events = []
+    return {"ok": True, "events": events}
+
+
 @app.post("/api/sos/cancel")
 async def sos_cancel():
     return engine.cancel_sos(reason="manual_dashboard")
+
+
+@app.post("/api/sos/ack")
+async def sos_ack(req: Optional[SosAckRequest] = None):
+    name = req.caregiver_name if req is not None else "Người thân"
+    return engine.acknowledge_sos(caregiver_name=name)
+
+
+@app.post("/api/caregiver/message")
+async def caregiver_message(req: CaregiverMessageRequest):
+    return engine.send_caregiver_message(req.text, sender=req.sender, mode=req.mode)
 
 
 @app.post("/api/sos/simulate")
 async def sos_simulate(req: SosSimulateRequest):
     try:
         return engine.simulate_sos(req.action)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/imu/set_zero")
+async def imu_set_zero(req: Optional[ImuSetZeroRequest] = None):
+    apply_to_ai = bool(req.apply_to_ai) if req is not None else False
+    try:
+        return engine.imu_set_zero(apply_to_ai=apply_to_ai)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/imu/reset_zero")
+async def imu_reset_zero():
+    try:
+        return engine.imu_reset_zero()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/imu/calibrate_axes")
+async def imu_calibrate_axes(req: ImuCalibrateAxesRequest):
+    try:
+        return await asyncio.to_thread(engine.imu_calibrate_axes, req.step, req.duration_s)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/imu/calibrate_direction")
+async def imu_calibrate_direction(req: ImuCalibrateDirectionRequest):
+    try:
+        return await asyncio.to_thread(
+            engine.imu_calibrate_direction,
+            req.direction,
+            req.height_m,
+            req.duration_s,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/imu/set_height")
+async def imu_set_height(req: ImuSetHeightRequest):
+    try:
+        return engine.imu_set_height(req.height_m)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+
+@app.post("/api/imu/flip_vertical")
+async def imu_flip_vertical(req: Optional[ImuFlipVerticalRequest] = None):
+    flip_ai = bool(req.flip_ai_axis) if req is not None else False
+    try:
+        return engine.imu_flip_vertical(flip_ai_axis=flip_ai)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -599,7 +749,7 @@ async def ws_telemetry(ws: WebSocket):
         while True:
             payload = engine.get_telemetry()
             await ws.send_json(payload)
-            await asyncio.sleep(0.30)
+            await asyncio.sleep(0.10)
     except WebSocketDisconnect:
         return
     except Exception as exc:

@@ -1,0 +1,47 @@
+{
+  "primary_model": "msrlstm_fall_50hz.onnx",
+  "fallback_model": "tiny1dcnn_fall_50hz.onnx",
+  "anomaly_model": "cae_anomaly_50hz.onnx",
+  "thresholds": {
+    "msrlstm_prob": 0.8330529928207397,
+    "tiny1dcnn_prob": 0.7858834266662598,
+    "cae_mse": 0.005103947129100561
+  },
+  "event_trigger": {
+    "svm_trigger_g": 1.8,
+    "tilt_trigger_deg": 35.0,
+    "post_trigger_wait_sec": 2.0,
+    "cooldown_sec": 3.0
+  },
+  "onnx_verification": {
+    "ms_lstm_nores": {
+      "file": "ms_lstm_nores_50hz.onnx",
+      "size_kb": 191.78,
+      "max_abs_diff": 1.430511474609375e-06,
+      "kaggle_cpu_p50_ms": 0.219,
+      "kaggle_cpu_p95_ms": 0.271
+    },
+    "msrlstm": {
+      "file": "msrlstm_fall_50hz.onnx",
+      "size_kb": 202.48,
+      "max_abs_diff": 1.9073486328125e-06,
+      "kaggle_cpu_p50_ms": 0.233,
+      "kaggle_cpu_p95_ms": 0.336
+    },
+    "tiny_1dcnn": {
+      "file": "tiny1dcnn_fall_50hz.onnx",
+      "size_kb": 79.67,
+      "max_abs_diff": 1.6689300537109375e-06,
+      "kaggle_cpu_p50_ms": 0.08,
+      "kaggle_cpu_p95_ms": 0.101
+    },
+    "cae_anomaly": {
+      "file": "cae_anomaly_50hz.onnx",
+      "size_kb": 36.98,
+      "max_abs_diff": 2.4437904357910156e-06,
+      "kaggle_cpu_p50_ms": 0.078,
+      "kaggle_cpu_p95_ms": 0.135
+    }
+  },
+  "demo_mode_trained": false
+}

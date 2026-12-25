@@ -1,0 +1,33 @@
+{
+  "model": "yolov26n_ncnn_fp32_320",
+  "timing_scope": "ncnn_inference_only",
+  "input_size": 320,
+  "threads": 4,
+  "warmup": 30,
+  "runs": 300,
+  "repeats": 3,
+  "peak_process_rss_mb": 95.16796875,
+  "results": [
+    {
+      "repeat": 1,
+      "p50_ms": 82.075039,
+      "p95_ms": 114.531419,
+      "p99_ms": 139.393591,
+      "mean_ms": 87.81956263333333
+    },
+    {
+      "repeat": 2,
+      "p50_ms": 82.282971,
+      "p95_ms": 123.516214,
+      "p99_ms": 168.714843,
+      "mean_ms": 88.81035234333334
+    },
+    {
+      "repeat": 3,
+      "p50_ms": 82.0288805,
+      "p95_ms": 115.847691,
+      "p99_ms": 136.226209,
+      "mean_ms": 87.34023334666666
+    }
+  ]
+}

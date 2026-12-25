@@ -64,6 +64,13 @@ class TrackedItem:
         self.hits = 1
         self.age = 1
         self.time_since_update = 0
+        # Linear center velocity (px/frame) for short-term motion prediction
+        self.vx = 0.0
+        self.vy = 0.0
+        self.last_center = (
+            (bbox[0] + bbox[2]) / 2.0,
+            (bbox[1] + bbox[3]) / 2.0,
+        )
 
         # Trạng thái thông báo âm thanh (Yêu cầu 3 & HCI: Chống nói lặp)
         self.announced = False
@@ -80,8 +87,18 @@ class TrackedItem:
         self.source_description = "camera_only"
 
     def update_detection(self, bbox: Tuple[int, int, int, int], class_name: str, confidence: float):
-        """Làm mịn toạ độ BBox khi phát hiện lại ở frame mới."""
-        alpha = 0.7
+        """Làm mịn toạ độ BBox & cập nhật vận tốc tâm khi phát hiện lại."""
+        new_cx = (bbox[0] + bbox[2]) / 2.0
+        new_cy = (bbox[1] + bbox[3]) / 2.0
+        old_cx, old_cy = self.last_center
+        dt_frames = max(1, self.time_since_update)
+        inst_vx = max(-60.0, min(60.0, (new_cx - old_cx) / dt_frames))
+        inst_vy = max(-60.0, min(60.0, (new_cy - old_cy) / dt_frames))
+        self.vx = 0.55 * self.vx + 0.45 * inst_vx
+        self.vy = 0.55 * self.vy + 0.45 * inst_vy
+        self.last_center = (new_cx, new_cy)
+
+        alpha = 0.78 if self.time_since_update == 0 else 0.90
         self.bbox = (
             int(alpha * bbox[0] + (1 - alpha) * self.bbox[0]),
             int(alpha * bbox[1] + (1 - alpha) * self.bbox[1]),
@@ -113,9 +130,22 @@ class TrackedItem:
             return True
         return False
 
+    def predicted_bbox(self) -> Tuple[int, int, int, int]:
+        """BBox dự đoán theo vận tốc (chỉ dùng nội bộ để ghép nối, không vẽ box cũ)."""
+        if self.time_since_update <= 0 or (abs(self.vx) < 0.5 and abs(self.vy) < 0.5):
+            return self.bbox
+        steps = min(4, self.time_since_update)
+        dx = int(round(self.vx * steps * 0.7))
+        dy = int(round(self.vy * steps * 0.7))
+        return (self.bbox[0] + dx, self.bbox[1] + dy, self.bbox[2] + dx, self.bbox[3] + dy)
+
     def predict(self):
         self.age += 1
         self.time_since_update += 1
+        # Slowly damp velocity while lost so predicted position cannot drift off-screen
+        if self.time_since_update > 1:
+            self.vx *= 0.85
+            self.vy *= 0.85
 
 
 class LightweightTracker:
@@ -148,28 +178,47 @@ class LightweightTracker:
         if not tracks_list or not dets_list:
             return [], []
 
-        iou_matrix = np.zeros((len(tracks_list), len(dets_list)), dtype=np.float32)
+        # Combine IoU with normalized center-distance proximity (handles fast motion at low FPS)
+        score_matrix = np.zeros((len(tracks_list), len(dets_list)), dtype=np.float32)
         for i, trk in enumerate(tracks_list):
+            pred_box = trk.predicted_bbox()
+            pcx = (pred_box[0] + pred_box[2]) / 2.0
+            pcy = (pred_box[1] + pred_box[3]) / 2.0
+            diag = max(40.0, float(np.hypot(pred_box[2] - pred_box[0], pred_box[3] - pred_box[1])))
             for j, det in enumerate(dets_list):
-                iou_matrix[i, j] = compute_iou(trk.bbox, tuple(det['bbox']))
+                dbox = tuple(det['bbox'])
+                iou = compute_iou(pred_box, dbox)
+                if iou >= threshold:
+                    score_matrix[i, j] = max(iou, 0.0)
+                    continue
+                # Fallback centroid score ONLY when IoU fails (same class strongly preferred)
+                dcx = (dbox[0] + dbox[2]) / 2.0
+                dcy = (dbox[1] + dbox[3]) / 2.0
+                norm_dist = float(np.hypot(dcx - pcx, dcy - pcy)) / diag
+                same_cls = str(trk.class_name).strip().lower() == str(det.get('class_name', '')).strip().lower()
+                max_norm_dist = 0.85 if same_cls else 0.45
+                if norm_dist <= max_norm_dist:
+                    centroid_score = max(0.0, 1.0 - norm_dist / max_norm_dist) * threshold * 0.98
+                    if same_cls:
+                        centroid_score = max(centroid_score, threshold + 0.02 * (1.0 - norm_dist / max_norm_dist))
+                    score_matrix[i, j] = centroid_score
 
         matched_tracks = []
         matched_dets = []
 
         if HAS_SCIPY:
-            cost_matrix = 1.0 - iou_matrix
+            cost_matrix = 1.0 - score_matrix
             row_ind, col_ind = linear_sum_assignment(cost_matrix)
             for r, c in zip(row_ind, col_ind):
-                if iou_matrix[r, c] >= threshold:
+                if score_matrix[r, c] >= threshold:
                     matched_tracks.append(r)
                     matched_dets.append(c)
         else:
-            # Greedy matching fallback nếu không có scipy
-            matrix_copy = iou_matrix.copy()
+            matrix_copy = score_matrix.copy()
             while True:
                 idx = np.unravel_index(np.argmax(matrix_copy), matrix_copy.shape)
-                max_iou = matrix_copy[idx]
-                if max_iou < threshold:
+                max_score = matrix_copy[idx]
+                if max_score < threshold:
                     break
                 r, c = idx
                 matched_tracks.append(r)
@@ -190,7 +239,7 @@ class LightweightTracker:
 
         if not detections:
             self.tracks = [t for t in self.tracks if t.time_since_update <= self.max_age]
-            return [t for t in self.tracks if t.hits >= self.min_hits]
+            return [t for t in self.tracks if t.hits >= self.min_hits and t.time_since_update == 0]
 
         # ---------------------------------------------------------------------
         # BƯỚC 1: Phân tách detections thành 2 tầng tin cậy theo ByteTrack
@@ -273,4 +322,4 @@ class LightweightTracker:
         self.tracks = [t for t in self.tracks if t.time_since_update <= self.max_age]
 
         # Trả về các track đã đủ độ tin cậy (hits >= min_hits)
-        return [t for t in self.tracks if t.hits >= self.min_hits]
+        return [t for t in self.tracks if t.hits >= self.min_hits and t.time_since_update == 0]

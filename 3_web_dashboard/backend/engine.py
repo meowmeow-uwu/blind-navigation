@@ -10,6 +10,7 @@ engine.py - Lõi điều phối AI Pipeline + Hardware + Telemetry trên Raspber
 from __future__ import annotations
 
 import base64
+import json
 import logging
 import math
 import os
@@ -28,6 +29,7 @@ import cv2
 import numpy as np
 import yaml
 
+from .audio_arbitrator import AudioArbitrator, AudioClass, emergency_beep_interval
 from .audio_output import playback_wav
 from .config import (
     BLIND_NAV_ROOT,
@@ -52,6 +54,7 @@ from .hardware.vlm_button import GpioButtonManager
 from .model_registry import ModelRegistry, ModelSpec
 from .tracker_manager import TrackerManager
 from .tts_cache import LazyNeuralTTSCache
+from .onnx_fall_adapter import OnnxFallAdapter
 
 logger = logging.getLogger("blindnav.engine")
 
@@ -65,11 +68,12 @@ try:
         OnlineScaleCalibrator,
         TrackDistanceKalmanFilter,
     )
-    from core.free_path_advisor import FreePathAdvisor, compute_ttc, map_corridor_zone
+    from core.free_path_advisor import FreePathAdvisor, build_center_blocked_followup, compute_ttc, map_corridor_zone
     from modules.decision.track_state_manager import TrackStateManager
     from modules.tracking.byte_tracker import TrackedItem
     from modules.sensors.mpu6050_driver import MPU6050Driver
     from modules.safety.fall_detector import FallDetector, STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED
+    from modules.safety.ensemble_fall_detector import EnsembleFallDetector, load_rot
     from modules.audio.vi_labels import (
         AUDIO_CACHE_DIR,
         normalize_label_vi,
@@ -90,6 +94,8 @@ except Exception as exc:
     TrackedItem = None
     MPU6050Driver = None
     FallDetector = None
+    EnsembleFallDetector = None
+    load_rot = None
     AUDIO_CACHE_DIR = BLIND_NAV_ROOT / "audio_cache" / "vi"
     normalize_label_vi = None
     normalize_lane_vi = None
@@ -98,6 +104,7 @@ except Exception as exc:
     is_vlm_busy = lambda: False
     STATE_COUNTDOWN_SOS = "COUNTDOWN_SOS"
     STATE_SOS_TRIGGERED = "SOS_TRIGGERED"
+    build_center_blocked_followup = None
     HAS_EDGE_DECISION = False
     logger.warning("Could not import edge_device decision modules (%s); using built-in fallback.", exc)
 
@@ -109,9 +116,8 @@ _OLD_BEEP_WAV_PATHS = ("/tmp/blindnav_short_beep.wav", "/tmp/blind_nav_beep_v2.w
 
 
 def _soft_beep_interval(dist_m: Optional[float]) -> float:
-    """Spaced-out interval: 0.2m->0.65s | 0.5m->0.95s | 0.9m->1.35s (clamped 0.60s..1.50s)."""
-    d = float(dist_m) if (dist_m is not None and math.isfinite(float(dist_m))) else 0.5
-    return round(max(0.60, min(1.50, 0.45 + d * 1.0)), 2)
+    """Emergency <1.0m beep cadence: 0.50s (very close) .. 1.00s (near 1.0m)."""
+    return emergency_beep_interval(dist_m)
 
 
 def _ensure_beep_wav() -> None:
@@ -232,12 +238,12 @@ class MotionChangeGate:
     def __init__(
         self,
         *,
-        min_stable_frames: int = 3,
+        min_stable_frames: int = 1,
         max_warn_dist_m: float = 3.0,
         min_dt_s: float = 1.0,
         min_delta_d_m: float = 0.40,
         min_speed_mps: float = 0.25,
-        absent_reset_s: float = 5.0,
+        absent_reset_s: float = 2.5,
         beep_static_tol_m: float = 0.10,
         beep_static_timeout_s: float = 3.0,
     ) -> None:
@@ -280,9 +286,9 @@ class MotionChangeGate:
         if rec is None:
             self._entries[key] = {
                 "frames": 1,
-                "spoken": False,
+                "spoken": self.min_stable_frames <= 1,
                 "d_spoken": d_now,
-                "t_spoken": 0.0,
+                "t_spoken": t,
                 "last_seen_t": t,
             }
             return self.min_stable_frames <= 1
@@ -402,6 +408,7 @@ CLASS_VI_MAP: Dict[str, str] = {
     "electrical box": "Tủ điện",
     "guard rail": "Lan can",
     "traffic cone": "Cọc chắn",
+    "traffic sign": "Biển báo",
     "teraffic barrel": "Thùng chắn",
     "fire hydrant": "Trụ nước",
     "dustbin": "Thùng rác",
@@ -424,7 +431,7 @@ CLASS_VI_MAP: Dict[str, str] = {
 }
 
 # Background/non-actionable classes that should NEVER spam voice guidance
-NON_OBSTACLE_CLASSES = {"road", "building", "pedestrian crosswalk", "traffic sign", "tree", "traffic light"}
+NON_OBSTACLE_CLASSES = {"road", "building", "pedestrian crosswalk", "tree", "traffic light"}
 
 
 def _vi_label(name: str) -> str:
@@ -619,6 +626,12 @@ class EdgePipelineEngine:
         self._tts_pending: Optional[Tuple[str, str, str, int, bool, float, int]] = None
         self._tts_proc: Optional[subprocess.Popen] = None
         self._tts_proc_lock = threading.Lock()
+        self._audio_arbiter = AudioArbitrator(on_preempt=self._preempt_speech)
+        self._last_followup_ts: float = 0.0
+        self._sos_acked: bool = False
+        self._sos_acked_by: str = ""
+        self._sos_acked_ts: float = 0.0
+        self._last_caregiver_msg: Optional[Dict[str, Any]] = None
         self._speaker_bin: Optional[str] = shutil.which("espeak-ng") or shutil.which("espeak")
         self._aplay_bin: Optional[str] = shutil.which("aplay") or shutil.which("afplay")
         self._last_tts_backend: str = "browser"
@@ -710,6 +723,27 @@ class EdgePipelineEngine:
         for fk, fv in fall_overrides.items():
             if fv is not None:
                 mpu_cfg[fk] = fv
+        fall_ml_cfg = dict(self._edge_fusion_cfg.get("fall_ml", {}))
+        self._fall_mode = str(cfg.get("fall_detect_mode") or fall_ml_cfg.get("mode", "ml")).lower()
+        if self._fall_mode not in ("hybrid", "ml", "fsm"):
+            self._fall_mode = "ml"
+        axs_cfg = str(cfg.get("fall_ml_axis_path") or "").strip()
+        if not axs_cfg and fall_ml_cfg.get("axis_path"):
+            axs_cfg = str(EDGE_DEVICE_DIR / str(fall_ml_cfg["axis_path"]))
+        if not axs_cfg:
+            axs_cfg = str(EDGE_DEVICE_DIR / "modules" / "safety" / "models" / "mpu_axis.json")
+        self._mpu_axis_path = axs_cfg
+        mdl_cfg = str(cfg.get("fall_ml_model_path") or "").strip()
+        if not mdl_cfg and fall_ml_cfg.get("model_path"):
+            mdl_cfg = str(EDGE_DEVICE_DIR / str(fall_ml_cfg["model_path"]))
+        scl_cfg = str(cfg.get("fall_ml_scaler_path") or "").strip()
+        if not scl_cfg and fall_ml_cfg.get("scaler_path"):
+            scl_cfg = str(EDGE_DEVICE_DIR / str(fall_ml_cfg["scaler_path"]))
+        self._mpu_rot = None
+        if load_rot is not None:
+            r_mat, r_ok = load_rot(axs_cfg)
+            if r_ok:
+                self._mpu_rot = r_mat.tolist()
         self._mpu = (
             MPU6050Driver(
                 i2c_bus=int(mpu_cfg.get("i2c_bus", 1)),
@@ -719,10 +753,30 @@ class EdgePipelineEngine:
                 alpha=float(mpu_cfg.get("alpha", 0.96)),
                 calibrate_seconds=float(mpu_cfg.get("calibrate_seconds", 2.0)),
                 allow_simulation=True,
+                rot_matrix=self._mpu_rot,
             )
             if MPU6050Driver is not None
             else None
         )
+        if self._mpu is not None:
+            init_h = cfg.get("imu_box_height_m")
+            if init_h is None:
+                try:
+                    ap = Path(self._mpu_axis_path)
+                    if ap.exists():
+                        init_h = json.loads(ap.read_text(encoding="utf-8")).get("box_height_m", 1.0)
+                except Exception:
+                    init_h = 1.0
+            self._mpu.set_box_height(float(init_h if init_h is not None else 1.0))
+            init_vs = cfg.get("imu_vert_sign")
+            if init_vs is None:
+                try:
+                    ap = Path(self._mpu_axis_path)
+                    if ap.exists():
+                        init_vs = json.loads(ap.read_text(encoding="utf-8")).get("vert_sign", 1)
+                except Exception:
+                    init_vs = 1
+            self._mpu.set_vert_sign(int(init_vs if init_vs is not None else 1))
         self._fall_detector = (
             FallDetector(
                 mpu_cfg,
@@ -733,11 +787,38 @@ class EdgePipelineEngine:
             if FallDetector is not None
             else None
         )
+        # self._ens_fall = (
+        #     EnsembleFallDetector(
+        #         mdl_p=mdl_cfg,
+        #         scl_p=scl_cfg,
+        #         axs_p=axs_cfg,
+        #         thr=float(cfg.get("fall_ml_threshold", fall_ml_cfg.get("threshold", 0.60))),
+        #         hit_n=int(cfg.get("fall_ml_consec_hits", fall_ml_cfg.get("consec_hits", 2))),
+        #         str_s=float(cfg.get("fall_ml_stride_s", fall_ml_cfg.get("stride_s", 0.50))),
+        #         cld_s=float(fall_ml_cfg.get("cooldown_s", 10.0)),
+        #         win_n=int(fall_ml_cfg.get("window_size", 128)),
+        #         fs=float(mpu_cfg.get("sample_rate_hz", 50)),
+        #         on_fl=self._on_ml_fall,
+        #     )
+        #     if EnsembleFallDetector is not None
+        #     else None
+        # )
+        fall_onnx_dir = Path(cfg.get("fall_onnx_dir") or (Path(__file__).resolve().parents[1] / "fall_onnx"))
+        self._ens_fall = OnnxFallAdapter(
+            fall_onnx_dir,
+            model_key="primary_model",
+            thr=None,  # tự đọc ms_lstm_nores_prob (0.9624) từ model_config.json
+            cooldown_s=float(fall_ml_cfg.get("cooldown_s", 10.0)),
+            num_threads=1,
+            on_fl=self._on_ml_fall,
+        )
+
         self._sos_event: Optional[Dict[str, Any]] = None
         self._sos_latest_image_path: Optional[Path] = None
         self._last_sos_alarm_ts: float = 0.0
         self._last_sos_repeat_tts_ts: float = 0.0
         self._last_countdown_spoken_s: int = -1
+        self._low_height_since: Optional[float] = None
         # GPS Geofence alert state (hysteresis + anti-spam repeat cooldown)
         self._geofence_breached: bool = False
         self._last_geofence_alert_ts: float = 0.0
@@ -754,7 +835,7 @@ class EdgePipelineEngine:
         self._vlm_last_fallback: bool = False
         self.vlm_button = GpioButtonManager(
             pin=int(cfg.get("vlm_button_pin", 12)),
-            on_press=lambda: self.trigger_vlm_describe("toggle"),
+            on_press=self._on_hw_button_press,
             debounce_ms=250,
             poll_rate_hz=40,
             events=self.events,
@@ -825,8 +906,39 @@ class EdgePipelineEngine:
                 degraded_mode="simulated",
             )
 
+        if self._ens_fall is not None and self._fall_mode in ("hybrid", "ml"):
+            if self._ens_fall.ok:
+                self._ens_fall.start()
+                self.events.clear_warning("ai.fall_ml", resolved_msg=self._ens_fall.msg)
+            else:
+                self.events.set_warning(
+                    "ai.fall_ml",
+                    "IMU",
+                    "FALL_ML_UNAVAILABLE",
+                    self._ens_fall.msg,
+                    degraded_mode="fsm_fallback",
+                )
+
+    def _on_ml_fall(self, prob: float, info: Dict[str, Any]) -> None:
+        if self._fall_detector is None:
+            return
+        if self._fall_mode not in ("hybrid", "ml"):
+            return
+        tilt_deg = float(info.get("delta_theta_deg", 0.0))
+        impact_g = float(info.get("impact_g", 0.0))
+        if self._fall_detector.trigger_ml_fall(prob, impact_g=impact_g, tilt_deg=tilt_deg):
+            self.events.log(
+                "IMU",
+                "WARN",
+                f"AI Fall ONNX phát hiện té ngã (p={prob:.3f}, impact={impact_g:.2f}g, tilt={tilt_deg:.1f}°)",
+            )
     def _on_imu_sample(self, sample) -> None:
-        if self._fall_detector is not None:
+        use_ml = self._ens_fall is not None and self._ens_fall.ok and self._fall_mode in ("hybrid", "ml")
+        if self._ens_fall is not None and self._fall_mode in ("hybrid", "ml"):
+            self._ens_fall.push(sample.ax, sample.ay, sample.az, sample.gx, sample.gy, sample.gz)
+        if self._fall_detector is None:
+            return
+        if self._fall_mode in ("fsm", "hybrid") or not use_ml:
             self._fall_detector.update(
                 svm_g=sample.svm_g,
                 gyro_mag_dps=sample.gyro_mag_dps,
@@ -834,13 +946,212 @@ class EdgePipelineEngine:
                 roll_deg=sample.roll_deg,
                 gz_dps=sample.gz,
             )
+        elif self._fall_detector.state in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
+            self._fall_detector.tick()
+
+        # Low-height fall detection: ONLY trigger after a VERIFIED 3D free-fall drop + post-drop stillness!
+        # Prevents false positives when walking/shaking the body-worn box (no barometer/absolute altitude sensor).
+        if (
+            self._mpu is not None
+            and bool(self.config_store.get("fall_low_height_enabled", True))
+            and self._fall_detector.state not in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED)
+        ):
+            low_thr = float(self.config_store.get("fall_low_height_m", 0.50))
+            confirm_s = max(0.3, float(self.config_store.get("fall_low_height_confirm_s", 0.8)))
+            st = self._mpu.get_status()
+            est_h = float(st.get("est_height_m", st.get("box_height_m", 1.0)))
+            dz_m = float(st.get("dz_m", 0.0))
+            last_drop = float(st.get("last_drop_m", max(0.0, -dz_m)))
+            height_src = str(st.get("height_source", "imu_rel"))
+            free_fall_recent = bool(st.get("free_fall_recent", False))
+            recent_peak_g = float(st.get("recent_peak_g", 1.0))
+            tilt_abs = math.hypot(float(sample.pitch_deg), float(sample.roll_deg))
+
+            # Must have genuine free-fall drop (>= 0.35m) AND post-fall stillness (NOT actively walking!)
+            # plus either impact peak (>= 1.8g) or clear fallen orientation (>= 35 deg) or deep drop (>= 0.45m).
+            is_still_now = (abs(float(sample.svm_g) - 1.0) < 0.28) and (float(sample.gyro_mag_dps) < 30.0)
+            has_real_drop = (height_src == "free_fall+imu") and free_fall_recent and (last_drop >= 0.35)
+            has_fall_evidence = (recent_peak_g >= 1.8) or (tilt_abs >= 35.0) or (last_drop >= 0.45)
+
+            now_m = time.monotonic()
+            if est_h < low_thr and has_real_drop and has_fall_evidence and is_still_now:
+                if self._low_height_since is None:
+                    self._low_height_since = now_m
+                elif (now_m - self._low_height_since) >= confirm_s:
+                    self._low_height_since = None
+                    if self._fall_detector.trigger_low_height_fall(
+                        est_h,
+                        drop_m=last_drop,
+                        impact_g=max(float(sample.svm_g), recent_peak_g),
+                        tilt_deg=tilt_abs,
+                        now=now_m,
+                    ):
+                        self.events.log(
+                            "IMU",
+                            "WARN",
+                            f"Phát hiện té ngã do rơi xuống thấp: {est_h:.2f}m < {low_thr:.2f}m (Δh=-{last_drop:.2f}m, va chạm={recent_peak_g:.1f}g, nghiêng={tilt_abs:.0f}°).",
+                        )
+            else:
+                self._low_height_since = None
+        else:
+            self._low_height_since = None
+
+    def _on_hw_button_press(self) -> None:
+        if self._fall_detector is not None and self._fall_detector.state in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
+            self.cancel_sos(reason="gpio_button")
+            return
+        self.trigger_vlm_describe("toggle")
+
+    def imu_set_zero(self, apply_to_ai: bool = False) -> Dict[str, Any]:
+        if self._mpu is None:
+            raise ValueError("Driver MPU-6050 chưa sẵn sàng.")
+        res = self._mpu.set_zero(apply_to_ai=apply_to_ai)
+        if apply_to_ai and res.get("rot_matrix") is not None:
+            self._mpu_rot = res["rot_matrix"]
+            if self._ens_fall is not None:
+                self._ens_fall.set_rot(self._mpu_rot)
+            self.events.log("IMU", "INFO", "Đã đặt Zero 3D và cập nhật nóng ma trận xoay 1 bước (Rodrigues) cho AI.")
+        else:
+            self.events.log("IMU", "INFO", "Đã đặt tư thế hiện tại làm Zero 3D (không ảnh hưởng trục AI té ngã).")
+        return {"ok": True, **res, "imu": self._mpu.get_status()}
+
+    def imu_reset_zero(self) -> Dict[str, Any]:
+        if self._mpu is None:
+            raise ValueError("Driver MPU-6050 chưa sẵn sàng.")
+        res = self._mpu.reset_zero()
+        self.events.log("IMU", "INFO", "Đã đặt lại góc gốc 3D về mặc định theo mpu_axis.json.")
+        return {"ok": True, **res, "imu": self._mpu.get_status()}
+
+    def imu_calibrate_axes(self, step: int, duration_s: float = 1.5) -> Dict[str, Any]:
+        if self._mpu is None:
+            raise ValueError("Driver MPU-6050 chưa sẵn sàng.")
+        st = int(step)
+        if st == 1:
+            res = self._mpu.calibrate_axes_step1(duration_s=duration_s)
+            self.events.log(
+                "IMU",
+                "INFO",
+                f"Hiệu chuẩn trục Bước 1 OK: Up={res['dominant_up_axis']} ({res['alignment_pct']}%), |a|={res['acc_mag_g']}g, samples={res['samples']}",
+            )
+            return {"ok": True, **res, "imu": self._mpu.get_status()}
+        if st == 2:
+            res = self._mpu.calibrate_axes_step2(
+                duration_s=duration_s,
+                axis_json_path=self._mpu_axis_path,
+                make_backup=True,
+            )
+            self._mpu_rot = res["rot_to_pbl5_y"]
+            if self._ens_fall is not None:
+                self._ens_fall.set_rot(self._mpu_rot)
+            self.events.log(
+                "IMU",
+                "INFO",
+                f"Hiệu chuẩn trục Bước 2 OK: Up={res['dominant_up_axis']}, Fwd={res['fwd_axis']}, det={res['det']} (đã cập nhật nóng AI & lưu mpu_axis.json).",
+            )
+            return {"ok": True, **res, "imu": self._mpu.get_status()}
+        raise ValueError("Tham số step phải là 1 hoặc 2.")
+
+    def imu_calibrate_direction(
+        self,
+        direction: str,
+        height_m: Optional[float] = None,
+        duration_s: float = 1.2,
+    ) -> Dict[str, Any]:
+        if self._mpu is None:
+            raise ValueError("Driver MPU-6050 chưa sẵn sàng.")
+        res = self._mpu.calibrate_direction(
+            direction,
+            height_m=height_m,
+            duration_s=duration_s,
+            axis_json_path=self._mpu_axis_path,
+            make_backup=True,
+        )
+        d = res.get("direction")
+        if height_m is not None and d in ("zero", "apply", "reset"):
+            self.config_store.update({"imu_box_height_m": round(float(res.get("box_height_m", height_m)), 2)})
+        if d == "reset":
+            if load_rot is not None:
+                r_mat, r_ok = load_rot(self._mpu_axis_path)
+                if r_ok:
+                    self._mpu_rot = r_mat.tolist()
+                    self._mpu.set_rot_matrix(self._mpu_rot, reset_filter=True)
+                    if self._ens_fall is not None:
+                        self._ens_fall.set_rot(self._mpu_rot)
+            self.events.log("IMU", "INFO", "Đã reset hướng trục & bộ lọc về cấu hình mpu_axis.json.")
+        elif d == "apply":
+            self._mpu_rot = res["rot_to_pbl5_y"]
+            if self._ens_fall is not None:
+                self._ens_fall.set_rot(self._mpu_rot)
+            self.events.log(
+                "IMU",
+                "INFO",
+                f"Đã lưu Set trục ({','.join(res.get('recorded_directions', []))}): Up={res.get('dominant_up_axis')}, Fwd={res.get('fwd_axis')}, det={res.get('det')}, h={res.get('box_height_m')}m.",
+            )
+        elif d == "zero":
+            if res.get("rot_matrix") is not None:
+                self._mpu_rot = res["rot_matrix"]
+            self.events.log(
+                "IMU",
+                "INFO",
+                f"Đã đặt Về 0 & khử nhiễu gyro (h={res.get('box_height_m')}m, samples={res.get('samples')}).",
+            )
+        else:
+            if res.get("rot_matrix") is not None:
+                self._mpu_rot = res["rot_matrix"]
+            self.events.log(
+                "IMU",
+                "INFO",
+                f"Đã ghi hướng '{d.upper()}' (nghiêng {res.get('tilt_deg', 0):.1f}° so với đứng yên, trục={res.get('dominant_axis')}).",
+            )
+        return {"ok": True, **res, "imu": self._mpu.get_status()}
+
+    def imu_set_height(self, height_m: float) -> Dict[str, Any]:
+        if self._mpu is None:
+            raise ValueError("Driver MPU-6050 chưa sẵn sàng.")
+        h = self._mpu.set_box_height(height_m)
+        self.config_store.update({"imu_box_height_m": round(h, 2)})
+        self.events.log("IMU", "INFO", f"Đã cập nhật chiều cao hộp gốc so với mặt đất: {h:.2f} m.")
+        return {"ok": True, "box_height_m": round(h, 2), "imu": self._mpu.get_status()}
+
+    def imu_flip_vertical(self, flip_ai_axis: bool = False) -> Dict[str, Any]:
+        if self._mpu is None:
+            raise ValueError("Driver MPU-6050 chưa sẵn sàng.")
+        res = self._mpu.flip_vertical(
+            flip_ai_axis=flip_ai_axis,
+            axis_json_path=self._mpu_axis_path,
+            make_backup=True,
+        )
+        self.config_store.update({"imu_vert_sign": int(res["vert_sign"])})
+        if res.get("flip_ai_axis") and res.get("rot_matrix") is not None:
+            self._mpu_rot = res["rot_matrix"]
+            if self._ens_fall is not None:
+                self._ens_fall.set_rot(self._mpu_rot)
+            self.events.log(
+                "IMU",
+                "INFO",
+                f"Đã đổi trục lên/xuống (vert_sign={res['vert_sign']:+d}) và lật 180° trục +Y cho AI té ngã (det={res['rot_det']}).",
+            )
+        else:
+            self.events.log("IMU", "INFO", f"Đã đổi chiều lên/xuống 3D (vert_sign={res['vert_sign']:+d}).")
+        return {"ok": True, **res, "imu": self._mpu.get_status()}
 
     def _on_fall_state_change(self, old_state: str, new_state: str, info: Dict[str, Any]) -> None:
         self.events.log("IMU", "WARN" if new_state != "NORMAL" else "INFO", f"Fall FSM: {old_state} -> {new_state}")
         if new_state == STATE_COUNTDOWN_SOS:
             secs = int(round(self._fall_detector.sos_countdown_s)) if self._fall_detector else 10
             self._last_countdown_spoken_s = secs
-            self.speak_tts(f"Phát hiện té ngã! Lắc đầu để hủy trong {secs} giây.", priority="emergency", auto=True)
+            src = info.get("trigger_source", "fsm")
+            if src == "ml":
+                self.speak_tts(f"Phát hiện té ngã! Bấm nút để hủy trong {secs} giây.", priority="emergency", auto=True)
+            elif src == "low_height":
+                low_cm = int(round(float(self.config_store.get("fall_low_height_m", 0.50)) * 100))
+                self.speak_tts(
+                    f"Phát hiện té ngã! Hộp rơi thấp dưới {low_cm} xăng ti mét. Bấm nút để hủy trong {secs} giây.",
+                    priority="emergency",
+                    auto=True,
+                )
+            else:
+                self.speak_tts(f"Phát hiện té ngã! Lắc đầu hoặc bấm nút để hủy trong {secs} giây.", priority="emergency", auto=True)
 
     def _on_sos_cancelled(self, reason: str) -> None:
         with self._state_lock:
@@ -910,7 +1221,27 @@ class EdgePipelineEngine:
         }
         with self._state_lock:
             self._sos_event = sos_payload
+            self._sos_acked = False
+            self._sos_acked_by = ""
+            self._sos_acked_ts = 0.0
             self._last_sos_alarm_ts = time.time()
+        try:
+            SOS_EVENTS_DIR.mkdir(parents=True, exist_ok=True)
+            fall_prob = float(info.get("ml_prob", info.get("probability", 1.0 if info.get("source") == "manual" else 0.0)))
+            hist_rec = {
+                "id": f"fall_{int(time.time() * 1000)}",
+                "at": iso_ts,
+                "place_name": "",
+                "lat": round(lat, 6),
+                "lng": round(lon, 6),
+                "probability": round(fall_prob, 3),
+                "acked": False,
+                "snapshot_path": snapshot_path_str or "/api/sos/latest_image",
+            }
+            with (SOS_EVENTS_DIR / "fall_history.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(hist_rec, ensure_ascii=False) + "\n")
+        except Exception as exc:
+            self.events.log("IMU", "WARN", f"Không ghi được lịch sử té ngã: {exc}")
             self._last_sos_repeat_tts_ts = time.time()
             self._alert_seq += 1
             self._alerts.appendleft({
@@ -998,11 +1329,65 @@ class EdgePipelineEngine:
         fall_st = self._fall_detector.get_status() if self._fall_detector is not None else {"state": "NORMAL", "sos_active": False, "is_countdown": False, "countdown_remaining_s": 0.0}
         with self._state_lock:
             ev = dict(self._sos_event) if self._sos_event is not None else None
+            acked = self._sos_acked
+            acked_by = self._sos_acked_by
+            acked_ts = self._sos_acked_ts
         return {
             **fall_st,
+            "mode": self._fall_mode,
+            "ml_fall": self._ens_fall.get_status() if self._ens_fall is not None else {"available": False, "running": False, "last_prob": 0.0},
             "sos_event": ev,
+            "acked": acked,
+            "acked_by": acked_by,
+            "acked_ts": acked_ts,
             "has_snapshot": self._sos_latest_image_path is not None and self._sos_latest_image_path.exists(),
         }
+
+    def acknowledge_sos(self, caregiver_name: str = "Người thân") -> Dict[str, Any]:
+        """Priority 1 flow: caregiver confirms SOS receipt -> speak Class B confirmation."""
+        now = time.time()
+        name = (caregiver_name or "Người thân").strip()[:60]
+        with self._state_lock:
+            self._sos_acked = True
+            self._sos_acked_by = name
+            self._sos_acked_ts = now
+            if self._sos_event is not None:
+                self._sos_event["acked"] = True
+                self._sos_event["acked_by"] = name
+                self._sos_event["acked_ts"] = now
+        self.events.log("IMU", "INFO", f"Người thân ({name}) đã nhận tín hiệu SOS.")
+        tts_res = self.speak_tts(
+            "Người thân đã nhận được tín hiệu",
+            priority="sos_ack",
+            auto=False,
+            source="caregiver_sos_ack",
+        )
+        return {"ok": True, "tts": tts_res, **self.get_sos_status()}
+
+    def send_caregiver_message(self, text: str, sender: str = "Người thân", mode: str = "text") -> Dict[str, Any]:
+        """Priority 3 flow: caregiver text/mic message -> Class B (preempts guidance/VLM)."""
+        clean = (text or "").strip()
+        if not clean:
+            return {"ok": False, "error": "Nội dung tin nhắn trống."}
+        sender_clean = (sender or "Người thân").strip()[:60]
+        mode_clean = "voice" if str(mode).lower() == "voice" else "text"
+        payload = {
+            "text": clean,
+            "sender": sender_clean,
+            "mode": mode_clean,
+            "ts": time.time(),
+        }
+        with self._state_lock:
+            self._last_caregiver_msg = payload
+        self.events.log("CAREGIVER", "INFO", f"[{mode_clean.upper()}] {sender_clean}: \"{clean}\"")
+        tts_res = self.speak_tts(
+            clean,
+            priority="caregiver",
+            auto=False,
+            source=f"caregiver_{mode_clean}",
+            interrupt_same=True,
+        )
+        return {"ok": True, "message": payload, "tts": tts_res}
 
     def cancel_sos(self, reason: str = "manual_dashboard") -> Dict[str, Any]:
         cancelled = self._fall_detector.cancel(reason=reason) if self._fall_detector is not None else False
@@ -1136,7 +1521,7 @@ class EdgePipelineEngine:
                 else:
                     self.events.log("VLM", "WARN", f"VLM fallback ({self._vlm_last_error}): \"{speak_txt}\"")
                 if bool(self.config_store.get("tts_enabled", True)) and not cancel_ev.is_set():
-                    self.speak_tts(speak_txt, priority="vlm", auto=True)
+                    self.speak_tts(speak_txt, priority="vlm", auto=True, source="vlm_result", ttl_s=12.0)
             finally:
                 with self._vlm_lock:
                     if self._vlm_cancel_event is cancel_ev:
@@ -1147,6 +1532,9 @@ class EdgePipelineEngine:
         with self._vlm_lock:
             self._vlm_thread = t
         t.start()
+        # Instant tactile/audio confirmation so the user hears feedback immediately on press
+        if bool(self.config_store.get("tts_enabled", True)):
+            self.speak_tts("Đang quan sát xung quanh", priority="vlm", auto=False, source="vlm_ack")
         self.events.log("VLM", "INFO", f"Đã bật VLM ({cfg_vlm_model} @ {cfg_vlm_url}) — đang phân tích...")
         return {"ok": True, "action": "started", "message": "Đang mô tả cảnh bằng VLM...", "vlm": self.get_vlm_status()}
 
@@ -1167,6 +1555,8 @@ class EdgePipelineEngine:
         self.gps.stop()
         if self._mpu is not None:
             self._mpu.stop()
+        if self._ens_fall is not None:
+            self._ens_fall.stop()
         self.vlm_button.stop()
         self.events.log("SYSTEM", "SYS", "Đã dừng BlindNav Edge Backend an toàn.")
 
@@ -1396,11 +1786,12 @@ class EdgePipelineEngine:
 
     @staticmethod
     def _speech_priority_rank(priority: str) -> int:
-        if priority == "emergency":
-            return 3
-        if priority == "priority":
-            return 2
-        return 1
+        key = str(priority or "").strip().lower()
+        if key in ("emergency", "sos", "stop", "class_a"):
+            return int(AudioClass.A_EMERGENCY)
+        if key in ("priority", "caregiver", "sos_ack", "class_b"):
+            return int(AudioClass.B_IMPORTANT)
+        return int(AudioClass.C_SUPPORT)
 
     def _interrupt_non_emergency_speech(self) -> None:
         should_preempt = False
@@ -1423,6 +1814,9 @@ class EdgePipelineEngine:
                 self._tts_proc = None
 
     def _play_local_beep(self) -> None:
+        # Mutual exclusion via AudioArbitrator: never overlap beep with active TTS speech.
+        if not self._audio_arbiter.can_play_beep():
+            return
         if not os.path.exists(BEEP_WAV_PATH):
             return
         player = shutil.which("aplay") or shutil.which("afplay")
@@ -1560,6 +1954,11 @@ class EdgePipelineEngine:
         finally:
             with self._tts_state_lock:
                 self._tts_current_rank = 0
+            while True:
+                active = self._audio_arbiter.get_snapshot().get("active")
+                if not active or not active.get("id"):
+                    break
+                self._audio_arbiter.finish(int(active["id"]))
             self._tts_job_lock.release()
 
     def _allow_semantic_speech(self, label_vi: str, lane_vi: str, phrase: str, curr_dist: float, *, force_emergency: bool = False) -> bool:
@@ -1597,15 +1996,42 @@ class EdgePipelineEngine:
         self._last_phrase_time[phrase] = now
         return True
 
-    def speak_tts(self, text: str, *, priority: str = "normal", auto: bool = False) -> Dict[str, Any]:
+    def speak_tts(
+        self,
+        text: str,
+        *,
+        priority: str = "normal",
+        auto: bool = False,
+        source: str = "system",
+        ttl_s: Optional[float] = None,
+        interrupt_same: bool = False,
+    ) -> Dict[str, Any]:
         clean = (text or "").strip()
         if not clean:
             return {"ok": False, "message": "Nội dung TTS trống."}
         now = time.time()
         rank = self._speech_priority_rank(priority)
-        if self._ultrasonic_emergency_active and rank < 3:
-            self.events.log("AUDIO_TTS", "INFO", f"Bỏ qua TTS ưu tiên thấp hơn khi đang cảnh báo gần: \"{clean}\"")
-            return {"ok": False, "reason": "emergency_active", "text": clean, "priority": priority, "hardware_played": False}
+        decision, _arb_req, _arb_gen = self._audio_arbiter.submit(
+            clean,
+            priority,
+            source=source,
+            ttl_s=ttl_s,
+            tag="vlm" if str(priority).lower() == "vlm" else source,
+            auto=auto,
+            interrupt_same=interrupt_same,
+        )
+        if not decision.accepted:
+            self.events.log("AUDIO_TTS", "INFO", f"AudioArbitrator bỏ qua ({decision.reason}): \"{clean}\"")
+            return {
+                "ok": False,
+                "reason": decision.reason,
+                "decision": decision.action,
+                "audio_class": decision.audio_class.name if decision.audio_class else None,
+                "text": clean,
+                "priority": priority,
+                "hardware_played": False,
+            }
+        # Only update last_tts_* when AudioArbitrator accepts the request (prevents stale browser replay).
         with self._state_lock:
             self._last_tts_id += 1
             self._last_tts_text = clean
@@ -1851,6 +2277,24 @@ class EdgePipelineEngine:
                 "INFO",
                 f"Đã cập nhật ngưỡng té ngã: ff<{fd.free_fall_g:.2f}g ({fd.free_fall_s*1000:.0f}ms), impact>{fd.impact_g:.2f}g/{fd.strong_impact_g:.2f}g, tilt>{fd.tilt_change_deg:.0f}°, still>={fd.still_confirm_s:.1f}s, SOS={fd.sos_countdown_s:.0f}s",
             )
+        if any(k in clean for k in ("fall_detect_mode", "fall_ml_threshold", "fall_ml_consec_hits", "fall_ml_stride_s")):
+            if "fall_detect_mode" in clean:
+                nm = str(clean["fall_detect_mode"]).lower()
+                if nm in ("hybrid", "ml", "fsm"):
+                    self._fall_mode = nm
+            if self._ens_fall is not None:
+                if "fall_ml_threshold" in clean:
+                    self._ens_fall.thr = float(clean["fall_ml_threshold"])
+                if "fall_ml_consec_hits" in clean:
+                    self._ens_fall.hit_n = max(1, int(clean["fall_ml_consec_hits"]))
+                if "fall_ml_stride_s" in clean:
+                    self._ens_fall.str_s = max(0.20, float(clean["fall_ml_stride_s"]))
+                if self._fall_mode in ("hybrid", "ml") and self._ens_fall.ok:
+                    self._ens_fall.start()
+                    self.events.clear_warning("ai.fall_ml", resolved_msg=self._ens_fall.msg)
+                else:
+                    self._ens_fall.stop()
+            self.events.log("IMU", "INFO", f"Đã cập nhật Fall ML: mode={self._fall_mode}, thr={updated.get('fall_ml_threshold', 0.60)}")
         if "geofence_radius_m" in clean or "home_lat" in clean or "home_lng" in clean:
             self.gps.set_home(
                 lat=clean.get("home_lat"),
@@ -2180,19 +2624,28 @@ class EdgePipelineEngine:
                             class_name=str(trk.class_name),
                             track_hits=int(getattr(trk, "hits", 1)),
                         )
-                        if tid == us_target_tid and eff_us is not None:
-                            dist = round(eff_us, 2)
+                        cam_d = round(float(est_d), 2) if est_d is not None else None
+                        us_d = round(float(eff_us), 2) if (tid == us_target_tid and eff_us is not None) else None
+                        # Only fuse ultrasonic onto a center camera track when they are physically plausible
+                        us_plausible = (
+                            us_d is not None
+                            and (cam_d is None or abs(cam_d - us_d) <= 1.2 or us_d < emg_thresh)
+                        )
+                        if us_plausible and us_d is not None:
+                            dist = us_d
                             src = "fused_us+cam" if raw_us_dist is not None else "us_hold"
-                            is_emg = (eff_us < emg_thresh)
+                            dist_conf = 0.92 if raw_us_dist is not None else 0.72
+                            is_emg = (us_d < emg_thresh)
                         else:
-                            dist = est_d
+                            dist = cam_d
                             src = "camera_kalman"
+                            dist_conf = 0.55 if (cam_d is not None and cam_d <= 3.0) else 0.35
                             # Only allow camera to warn emergency when ultrasonic has NO valid reading at all
-                            is_emg = (eff_us is None and dist < emg_thresh and lane == "center")
+                            is_emg = (eff_us is None and dist is not None and dist < emg_thresh and lane == "center")
                             if is_emg and not cam_emg_cand:
                                 cam_emg_cand = True
                                 cam_emg_msg = f"{_vi_label(trk.class_name)} {_lane_vi(lane)} (~{dist:.2f} m, dự phòng camera)"
-                        risk = _compute_risk_score(dist, trk.class_name, bbox, img_w)
+                        risk = _compute_risk_score(dist if dist is not None else 2.5, trk.class_name, bbox, img_w)
                         obstacles.append({
                             "track_id": tid,
                             "class_name": str(trk.class_name),
@@ -2200,6 +2653,11 @@ class EdgePipelineEngine:
                             "bbox": list(bbox),
                             "lane": lane,
                             "distance_m": dist,
+                            "camera_distance_m": cam_d,
+                            "ultrasonic_distance_m": us_d,
+                            "fused_distance_m": dist if src.startswith("fused_") else None,
+                            "distance_source": src,
+                            "distance_confidence": dist_conf,
                             "risk_score": risk,
                             "is_emergency": is_emg,
                             "source": src,
@@ -2309,48 +2767,45 @@ class EdgePipelineEngine:
                     fall_state_now = self._fall_detector.state if self._fall_detector is not None else "NORMAL"
                     if fall_state_now not in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
                         if bool(self.config_store.get("tts_enabled", True)):
-                            if cue.priority == "P0":
-                                sonar_emergency = ultrasonic_emergency
-                                if sonar_emergency:
-                                    d_emg = float(us_for_fp)
-                                    allow_beep = self._motion_gate.should_beep(True, d_emg)
-                                    self._audio_mode = "emergency" if allow_beep else "safe"
-                                    self._beep_interval_s = _soft_beep_interval(d_emg) if allow_beep else 0.0
-                                    if allow_beep:
-                                        self._interrupt_non_emergency_speech()
-                                        if time.time() - self._last_beep_ts >= self._beep_interval_s:
-                                            self._last_beep_ts = time.time()
-                                            self._play_local_beep()
-                                else:
-                                    self._motion_gate.should_beep(False, None)
-                                    self._audio_mode = "guidance"
-                                    self._beep_interval_s = 0.0
-                                    d_emg = cue.top_distance_m if cue.top_distance_m is not None else 2.0
-                                lbl_vi = _vi_label(cue.top_class) if cue.top_class else "Vật cản"
-                                l_key = (cue.top_zone or "CENTER").lower()
-                                if self._motion_gate.should_speak(lbl_vi, l_key, d_emg) and cue.text:
-                                    self.speak_tts(
-                                        cue.text,
-                                        priority="emergency" if sonar_emergency else "vlm",
-                                        auto=True,
-                                    )
-                            elif cue.priority in ("P1", "P2"):
+                            if cue.priority == "P0" and ultrasonic_emergency:
+                                d_emg = float(held_us_dist if held_us_dist is not None else us_for_fp)
+                                emg_act = self._audio_arbiter.update_emergency_zone(True, d_emg)
+                                self._audio_mode = "emergency"
+                                self._beep_interval_s = emg_act["beep_interval_s"]
+                                if emg_act["speak_stop"]:
+                                    self._interrupt_non_emergency_speech()
+                                    self.speak_tts("Dừng lại", priority="stop", auto=True, source="emergency_stop")
+                                elif emg_act["play_beep"]:
+                                    self._last_beep_ts = time.time()
+                                    self._play_local_beep()
+                            elif cue.priority in ("P0", "P1", "P2"):
+                                self._audio_arbiter.update_emergency_zone(False)
                                 self._motion_gate.should_beep(False, None)
-                                self._audio_mode = "guidance"
                                 self._beep_interval_s = 0.0
-                                lbl_vi = _vi_label_whitelist(cue.top_class) if cue.top_class else None
-                                if lbl_vi is not None:
-                                    l_key = (cue.top_zone or "CENTER").lower()
-                                    l_vi = _lane_vi(l_key)
-                                    # Far zone (> 5.0m): never announce exact meters (treated as safe/far)
-                                    if cue.top_distance_m is not None and cue.top_distance_m > 5.0:
-                                        self._audio_mode = "safe"
-                                    else:
+                                # Strictly silence obstacles farther than 3.0m (PBL Priority 4 spec)
+                                if cue.top_distance_m is not None and cue.top_distance_m > 3.0:
+                                    self._audio_mode = "safe"
+                                else:
+                                    lbl_vi = _vi_label_whitelist(cue.top_class) if cue.top_class else None
+                                    if lbl_vi is not None:
+                                        self._audio_mode = "guidance"
+                                        l_key = (cue.top_zone or "CENTER").lower()
                                         d_mem = cue.top_distance_m if cue.top_distance_m is not None else 2.0
-                                        # MotionChangeGate (Δd/Δt) — stationary objects stay completely silent!
                                         if self._motion_gate.should_speak(lbl_vi, l_key, d_mem):
-                                            self.speak_tts(cue.text, priority="guidance", auto=True)
+                                            self.speak_tts(cue.text, priority="guidance", auto=True, source="navigation")
+                                            # Follow-up free-path cue ONLY when CENTER corridor is blocked (1-3m)
+                                            if (
+                                                l_key == "center"
+                                                and build_center_blocked_followup is not None
+                                                and (time.time() - self._last_followup_ts) >= 2.5
+                                            ):
+                                                self._last_followup_ts = time.time()
+                                                followup = build_center_blocked_followup(cue.zone_clear, cue.zone_distances)
+                                                self.speak_tts(followup, priority="guidance", auto=True, source="free_path", ttl_s=4.0)
+                                    else:
+                                        self._audio_mode = "safe"
                             else:
+                                self._audio_arbiter.update_emergency_zone(False)
                                 self._motion_gate.should_beep(False, None)
                                 self._motion_gate.prune_absent(time.monotonic())
                                 self._audio_mode = "safe"
@@ -2505,8 +2960,40 @@ class EdgePipelineEngine:
             "free_path": fp_cue,
             "top_ttc": fp_cue.get("top_ttc_sec"),
             "imu": {
+                "ax": mpu_status.get("ax", 0.0),
+                "ay": mpu_status.get("ay", 0.0),
+                "az": mpu_status.get("az", 1.0),
+                "gx": mpu_status.get("gx", 0.0),
+                "gy": mpu_status.get("gy", 0.0),
+                "gz": mpu_status.get("gz", 0.0),
                 "pitch_deg": mpu_status.get("pitch_deg", 0.0),
                 "roll_deg": mpu_status.get("roll_deg", 0.0),
+                "yaw_deg": mpu_status.get("yaw_deg", 0.0),
+                "display_pitch_deg": mpu_status.get("display_pitch_deg", mpu_status.get("pitch_deg", 0.0)),
+                "display_roll_deg": mpu_status.get("display_roll_deg", mpu_status.get("roll_deg", 0.0)),
+                "display_yaw_deg": mpu_status.get("display_yaw_deg", mpu_status.get("yaw_deg", 0.0)),
+                "q": mpu_status.get("q", [1.0, 0.0, 0.0, 0.0]),
+                "zero_active": mpu_status.get("zero_active", False),
+                "rot_active": mpu_status.get("rot_active", False),
+                "rot_det": mpu_status.get("rot_det", 1.0),
+                "cal_step1_ready": mpu_status.get("cal_step1_ready", False),
+                "recorded_directions": mpu_status.get("recorded_directions", []),
+                "stationary": mpu_status.get("stationary", False),
+                "box_height_m": mpu_status.get("box_height_m", 1.0),
+                "vert_sign": mpu_status.get("vert_sign", 1),
+                "dz_m": mpu_status.get("dz_m", 0.0),
+                "est_height_m": mpu_status.get("est_height_m", 1.0),
+                "min_height_m": mpu_status.get("min_height_m", mpu_status.get("box_height_m", 1.0)),
+                "last_drop_m": mpu_status.get("last_drop_m", 0.0),
+                "drop_hold_active": mpu_status.get("drop_hold_active", False),
+                "height_source": mpu_status.get("height_source", "imu_rel"),
+                "low_height_enabled": bool(self.config_store.get("fall_low_height_enabled", True)),
+                "low_height_threshold_m": float(self.config_store.get("fall_low_height_m", 0.50)),
+                "low_height_confirm_s": float(self.config_store.get("fall_low_height_confirm_s", 0.8)),
+                "low_height_alert": (
+                    float(mpu_status.get("est_height_m", 1.0)) < float(self.config_store.get("fall_low_height_m", 0.50))
+                ),
+                "calibrated": mpu_status.get("calibrated", False),
                 "svm_g": mpu_status.get("svm_g", 1.0),
                 "gyro_mag_dps": mpu_status.get("gyro_mag_dps", 0.0),
                 "available": mpu_status.get("available", False),
@@ -2543,6 +3030,9 @@ class EdgePipelineEngine:
                 "backend": self._lazy_tts.active_backend_name(),
                 "last_backend": self._last_tts_backend,
                 "enabled": bool(self.config_store.get("tts_enabled", True)),
+                "arbitration": self._audio_arbiter.get_snapshot(),
             },
+            "sos": self.get_sos_status(),
+            "caregiver_last_message": self._last_caregiver_msg,
             "vlm": self.get_vlm_status(),
         }

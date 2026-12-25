@@ -47,8 +47,19 @@ mpu6050:
   still_confirm_s: 2.5               # Bất động liên tục >= 2.5s
   post_fall_window_s: 3.0            # Cửa sổ kiểm tra tư thế sau va chạm
   sos_countdown_sec: 10              # Đếm ngược 10 giây trước khi gửi SOS
-  cancel_gyro_dps: 110.0             # Ngưỡng |gz| hủy SOS bằng cử chỉ lắc đầu
+  cancel_gyro_dps: 110.0             # Ngưỡng |gz| hủy SOS bằng cử chỉ lắc đầu (FSM)
   cancel_window_s: 1.5               # Thời gian đảo chiều 2 lần lắc đầu
+
+fall_ml:
+  mode: "ml"                         # ml | hybrid | fsm
+  model_path: "modules/safety/models/ensemble.pt"
+  scaler_path: "modules/safety/models/scaler_global.json"
+  axis_path: "modules/safety/models/mpu_axis.json"
+  threshold: 0.60
+  consec_hits: 2
+  stride_s: 0.50
+  cooldown_s: 10.0
+  window_size: 128
 
 free_path:
   left_ratio: 0.35                   # LEFT: xc < 0.35 * W
@@ -56,12 +67,12 @@ free_path:
   clear_dist_m: 2.0                  # Vùng coi là trống nếu Dz >= 2.0m
   default_clear_m: 5.0               # Khoảng cách mặc định nếu vùng không có vật
   closing_speed_min_mps: 0.25        # Ngưỡng tính TTC (v_close > 0.25 m/s)
-  p0_us_dist_m: 0.8                  # P0: d_ultrasonic < 0.8m
+  p0_us_dist_m: 1.0                  # P0: d_ultrasonic < 1.0m
   ttc_urgent_sec: 1.8                # P0: TTC < 1.8s (và d < 3.0m)
   ttc_urgent_max_dist_m: 3.0
-  p1_center_max_m: 2.5               # P1: CENTER 0.8m - 2.5m
+  p1_center_max_m: 3.0               # P1: CENTER 1.0m - 3.0m
   ttc_warn_sec: 3.5                  # P1: TTC < 3.5s
-  p2_side_max_m: 2.0                 # P2: LEFT/RIGHT <= 2.0m
+  p2_side_max_m: 3.0                 # P2: LEFT/RIGHT <= 3.0m
   track_cooldown_s: 4.0              # Cooldown theo Track ID
   redistance_delta_m: 0.5            # Báo lại khi giảm thêm >= 0.5m
 

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="vi" data-theme="light">
+<html lang="vi" data-theme="light" data-bg="on" data-bg-style="antigravity">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="/static/styles.css?v=6.8">
+<link rel="stylesheet" href="/static/styles.css?v=8.0">
 </head>
 <body>
 <canvas id="bg-canvas"></canvas>
@@ -22,39 +22,39 @@
 			</div>
 			<div>
 				<div class="ttl">BlindNav <span class="ver">Edge</span></div>
-				<div class="sub">Pi 4 AI &amp; Sensor Hub</div>
+				<div class="sub">Trợ lý dẫn đường</div>
 			</div>
 		</div>
 
 		<nav class="nav">
-			<div class="nav-lbl">Giám sát trực tiếp</div>
+			<div class="nav-lbl">Theo dõi</div>
 			<button class="tab act" data-tab="live">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-				Tổng quan &amp; AI
-			</button>
-			<button class="tab" data-tab="train">
-				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 3v12m0 0 4-4m-4 4-4-4"/><path d="M5 17v3h14v-3"/></svg>
-				Fine-tuning Model
+				Giám sát
 			</button>
 			<button class="tab" data-tab="map">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-5.6-7-11a7 7 0 1 1 14 0c0 5.4-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg>
-				Bản đồ GPS
+				Bản đồ
+			</button>
+			<button class="tab" data-tab="fall">
+				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 2a2 2 0 1 0 0 4 2 2 0 0 0 0-4Z"/><path d="M9 22l3-7 3 7M6 12l6-2 6 2M12 10V6"/></svg>
+				Té ngã
 			</button>
 			<button class="tab" data-tab="alr">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z"/><path d="M12 9v4M12 17h.01"/></svg>
-				Cảnh báo khẩn cấp
+				Cảnh báo &amp; Lịch sử
 				<span class="bdg" id="bdg_alr">0</span>
 			</button>
 
-			<div class="nav-lbl">Phần cứng &amp; Hệ thống</div>
+			<div class="nav-lbl">Hệ thống</div>
 			<button class="tab" data-tab="hw">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="4" y="4" width="16" height="16" rx="2"/><rect x="9" y="9" width="6" height="6"/><path d="M9 1v3M15 1v3M9 20v3M15 20v3M20 9h3M20 14h3M1 9h3M1 14h3"/></svg>
-				Phần cứng &amp; Cảnh báo
+				Thiết bị
 				<span class="bdg wrn hid" id="bdg_wrn">0</span>
 			</button>
 			<button class="tab" data-tab="log">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="4 17 10 11 4 5"/><line x1="12" y1="19" x2="20" y2="19"/></svg>
-				Nhật ký hệ thống
+				Nhật ký
 			</button>
 			<button class="tab" data-tab="cfg">
 				<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33h0a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51h0a1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82v0a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1Z"/></svg>
@@ -65,10 +65,13 @@
 		<div class="sb-foot">
 			<div class="sb-card">
 				<div class="sb-row"><strong id="sb_dev">BlindNav-Pi4-01</strong><span class="tag inf" id="sb_plat">EDGE</span></div>
-				<div class="sb-mono">Model: <strong id="sb_mdl" style="color:var(--tx)">--</strong></div>
-				<div class="sb-mono">Tracker: <strong id="sb_trk" style="color:var(--tx)">--</strong></div>
-				<div class="sb-mono">API: <strong id="sb_api" style="color:#f59e0b">Đang kết nối...</strong></div>
-				<button class="btn sm ok" id="b_sb_rec" style="margin-top:4px;width:100%">Kết nối lại phần cứng</button>
+				<div class="sb-mono">Kết nối: <strong id="sb_api" style="color:#f59e0b">Đang kết nối...</strong></div>
+				<details class="tech-details sb-tech">
+					<summary>Chi tiết kỹ thuật</summary>
+					<div class="sb-mono">Model: <strong id="sb_mdl" style="color:var(--tx)">--</strong></div>
+					<div class="sb-mono">Tracker: <strong id="sb_trk" style="color:var(--tx)">--</strong></div>
+				</details>
+				<button class="btn sm ok" id="b_sb_rec" style="margin-top:4px;width:100%">Kết nối lại thiết bị</button>
 			</div>
 		</div>
 	</aside>
@@ -79,15 +82,14 @@
 				<button class="m-tog" id="b_menu" aria-label="Mở menu">
 					<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M3 6h18M3 12h18M3 18h18"/></svg>
 				</button>
-				<div class="pg-h" id="pg_ttl">Tổng quan &amp; AI</div>
+				<div class="pg-h" id="pg_ttl">Giám sát</div>
 			</div>
 			<div class="sts">
 				<span class="pil wrn" id="b_con">Đang kết nối</span>
-				<span class="met">US <strong id="h_us">--</strong></span>
-				<span class="met">FPS <strong id="h_fps">--</strong></span>
-				<span class="met">CPU <strong id="h_cpu">--</strong></span>
-				<span class="met">TEMP <strong id="h_tmp">--</strong></span>
-				<button class="pill-btn on" id="b_bg" type="button"><span class="pill-dot"></span><span id="t_bg">Nền 3D</span></button>
+				<span class="met" id="h_gps_pill">GPS: <strong id="h_gps_lbl">--</strong></span>
+				<span class="met" id="h_tmp_pill">Pi: <strong id="h_tmp_lbl">--</strong></span>
+				<span class="met" id="h_dev_pill">Thiết bị: <strong id="h_dev_lbl">Ổn định</strong></span>
+				<button class="btn sm dng sos-hdr-btn hid" id="b_hdr_sos" type="button">SOS KHẨN CẤP</button>
 				<button class="pill-btn" id="b_thm" type="button"><span id="t_thm">Chế độ Tối</span></button>
 			</div>
 		</header>
@@ -106,90 +108,16 @@
 		</div>
 
 		<main class="wrp">
-			<!-- TAB 1: LIVE OVERVIEW -->
+			<!-- TAB 1: GIÁM SÁT -->
 			<section class="pg act" id="p_live">
-				<div class="kpi-top">
-					<div class="k-box">
-						<div>
-							<div class="k-lbl">Khoảng cách siêu âm</div>
-							<div class="k-val" id="kp_us">--</div>
-							<div class="k-sub" id="kp_us_st">HC-SR04</div>
-						</div>
-						<div class="k-ico"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M2 12a10 10 0 0 1 20 0"/><path d="M5 12a7 7 0 0 1 14 0"/><circle cx="12" cy="12" r="1.5"/></svg></div>
-					</div>
-					<div class="k-box">
-						<div>
-							<div class="k-lbl">Tốc độ AI / Độ trễ</div>
-							<div class="k-val" id="kp_fps">-- FPS</div>
-							<div class="k-sub" id="kp_lat">Infer: -- ms</div>
-						</div>
-						<div class="k-ico" style="color:#10b981;background:rgba(16,185,129,.14);border-color:rgba(16,185,129,.25)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg></div>
-					</div>
-					<div class="k-box">
-						<div>
-							<div class="k-lbl">CPU / RAM / Nhiệt độ</div>
-							<div class="k-val" id="kp_sys">--%</div>
-							<div class="k-sub" id="kp_sys_sub">RAM --% · Temp --°C</div>
-						</div>
-						<div class="k-ico" style="color:#f59e0b;background:rgba(245,158,11,.14);border-color:rgba(245,158,11,.25)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M14 14.76V3.5a2.5 2.5 0 0 0-5 0v11.26a4.5 4.5 0 1 0 5 0Z"/></svg></div>
-					</div>
-					<div class="k-box">
-						<div>
-							<div class="k-lbl">Trạng thái GPS</div>
-							<div class="k-val" id="kp_gps" style="font-size:17px">--</div>
-							<div class="k-sub" id="kp_gps_sub">Vệ tinh: --</div>
-						</div>
-						<div class="k-ico" style="color:#818cf8;background:rgba(129,140,248,.14);border-color:rgba(129,140,248,.25)"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M12 21s-7-5.6-7-11a7 7 0 1 1 14 0c0 5.4-7 11-7 11Z"/><circle cx="12" cy="10" r="2.5"/></svg></div>
-					</div>
-				</div>
-
-				<!-- AI MODEL & TRACKER HOT-SWAP BAR -->
-				<div class="crd mb">
-					<div class="c_hd">
-						<div class="c_tt">Điều khiển Model YOLO &amp; Thuật toán Tracking (Đổi nóng trực tiếp)</div>
-						<div class="c_ac">
-							<span class="tag" id="ai_cnt_tag">-- models</span>
-							<span class="tag inf" id="ai_rt_tag">RUNTIME: --</span>
-							<span class="tag ok" id="ai_sz_tag">IMGSZ: --</span>
-							<button class="btn xs" id="b_reload_models" type="button" title="Tải lại danh sách model">↻ Tải lại</button>
-						</div>
-					</div>
-					<div class="ai-grid">
-						<label class="fld">
-							Chọn Model AI (tự quét từ repo)
-							<select id="sel_model"><option value="">Đang tải danh sách model...</option></select>
-						</label>
-						<label class="fld">
-							Chọn Thuật toán Tracking
-							<select id="sel_tracker"><option value="">Đang tải danh sách tracker...</option></select>
-						</label>
-						<button class="btn pri" id="b_apply_ai" type="button" style="height:37px;min-width:150px">Áp dụng Model &amp; Tracker</button>
-					</div>
-					<div class="trk-cards" id="trk_cards"></div>
-					<div class="slider-row">
-						<span class="lbl">Confidence: <strong id="v_conf" style="color:var(--tx);font-family:var(--mono)">0.30</strong></span>
-						<input type="range" id="r_conf" min="0.10" max="0.90" step="0.05" value="0.30">
-						<span class="lbl" style="margin-left:8px">NMS IoU: <strong id="v_nms" style="color:var(--tx);font-family:var(--mono)">0.45</strong></span>
-						<input type="range" id="r_nms" min="0.15" max="0.90" step="0.05" value="0.45">
-						<button class="btn xs" id="b_save_thr" type="button">Cập nhật ngưỡng</button>
-					</div>
-					<div class="ai-meta" id="ai_meta"></div>
-				</div>
-
 				<div class="grd_l">
 					<div class="col_m">
 						<div class="crd">
 							<div class="c_hd">
-								<div class="c_tt">Camera Trực tuyến (MJPEG Live)</div>
+								<div class="c_tt">Camera trực tiếp</div>
 								<div class="c_ac">
 									<span class="tag" id="c_cam_mode">--</span>
-									<select id="sel_cam_mode" class="btn sm" style="background:var(--srf-in)">
-										<option value="auto">Auto (Camera → Fallback)</option>
-										<option value="camera">Chỉ Camera thật</option>
-										<option value="video">Video mẫu</option>
-										<option value="standby">Standby</option>
-									</select>
-									<button class="btn sm pri" id="b_vlm_toggle" type="button" title="Bấm để bật mô tả VLM cực ngắn; bấm lần nữa để tắt">Mô tả VLM</button>
+									<button class="btn sm pri" id="b_vlm_toggle" type="button" title="Bấm để mô tả cảnh ngắn gọn">Mô tả cảnh</button>
 									<button class="btn sm" id="b_snp" type="button">Chụp ảnh</button>
 									<button class="btn sm" id="b_ful" type="button">Toàn màn hình</button>
 								</div>
@@ -198,13 +126,13 @@
 								<img id="v_img" alt="Live AI Camera Feed">
 								<div class="v_ph hid" id="v_ph">
 									<svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="#f59e0b" stroke-width="1.6"><path d="M23 7l-7 5 7 5V7z"/><rect x="1" y="5" width="15" height="14" rx="2"/></svg>
-									<strong>Đang chờ luồng hình ảnh từ backend...</strong>
-									<span>Kiểm tra Raspberry Pi 4 backend hoặc thử tải lại.</span>
+									<strong>Đang chờ hình ảnh từ thiết bị...</strong>
+									<span>Kiểm tra kết nối camera trên Raspberry Pi 4.</span>
 								</div>
 								<div class="v_ov"><span class="dot" id="v_dot"></span><span id="v_badge">LIVE</span></div>
 								<div class="v_emg hid" id="v_alr">VẬT CẢN QUÁ GẦN</div>
 							</div>
-							<!-- Task 1: 3-Zone Corridor Clearance + TTC -->
+							<!-- 3-Zone Corridor Clearance + TTC -->
 							<div class="fp-bar" id="fp_bar">
 								<div class="fp-zones">
 									<div class="fp-z clear" id="fp_left"><span>TRÁI</span><strong id="fp_left_d">5.0m</strong></div>
@@ -217,237 +145,254 @@
 									<span class="tag inf" id="fp_ttc">TTC: ∞</span>
 								</div>
 							</div>
-							<div class="fp-meta" id="vlm_bar" style="margin-top:8px;padding:7px 10px;border-radius:8px;background:var(--srf-in);display:flex;align-items:center;gap:8px">
-								<span class="tag" id="vlm_state">VLM: TẮT</span>
-								<span id="vlm_txt" style="font-size:12.5px;color:var(--tx);flex:1">Bấm nút "Mô tả VLM" để phân tích cảnh ngắn gọn (qwen2.5vl:3b).</span>
+							<div class="fp-meta vlm-summary" id="vlm_bar">
+								<span class="tag" id="vlm_state">Mô tả: TẮT</span>
+								<span id="vlm_txt" style="font-size:12.5px;color:var(--tx);flex:1">Bấm “Mô tả cảnh” để nghe nhận xét ngắn gọn xung quanh.</span>
 							</div>
-							<div class="scn_b">
-								<span class="lbl">Test kịch bản nhanh (khi thiếu cảm biến):</span>
-								<button class="btn xs" data-scn="normal">Bình thường</button>
-								<button class="btn xs dng" data-scn="emergency">Vật cản 0.62m</button>
-								<button class="btn xs wrn" data-scn="invisible">Kính / Vô hình</button>
-								<button class="btn xs wrn" data-scn="geofence">Rời vùng an toàn</button>
-								<button class="btn xs dng" id="b_sim_fall" type="button">Test té ngã (SOS)</button>
-							</div>
+							<div class="mut tts-summary" id="tts_last">Lời nhắc gần nhất: --</div>
 						</div>
 
 						<div class="crd">
 							<div class="c_hd">
-								<div class="c_tt">Phát giọng nói tự động (Loa Pi 4 &amp; Trình duyệt)</div>
-								<div class="c_ac">
-									<button class="btn sm ok" id="b_voice_tog" type="button">🔊 Bật loa trình duyệt</button>
-									<button class="btn sm" id="b_voice_test" type="button">Đọc thử</button>
-									<span class="tag ok" id="p_st">Sẵn sàng</span>
-								</div>
+								<div class="c_tt">Cảm biến siêu âm phía trước</div>
+								<span class="tag ok" id="u_tag">An toàn</span>
 							</div>
-							<div class="mut mb" id="tts_last" style="font-family:var(--mono);font-size:11.5px">Câu cảnh báo gần nhất: --</div>
-							<label class="fld">Âm lượng loa <span id="speaker_volume_value">100%</span>
-								<input id="speaker_volume" type="range" min="0" max="100" value="100">
-							</label>
-							<div class="tts_r">
-								<input type="text" id="i_tts" placeholder="Nhập lời nhắc phát ra loa (VD: Dừng lại có xe máy phía trước)">
-								<button class="btn pri" id="b_tts" type="button">Phát TTS</button>
-							</div>
-							<div class="chp_r">
-								<button class="chp" data-tts="Dừng lại chờ một chút">Dừng lại chờ chút</button>
-								<button class="chp" data-tts="Phía trước có bậc thang">Có bậc thang</button>
-								<button class="chp" data-tts="Nép sang bên phải">Nép sang phải</button>
-								<button class="chp" data-tts="Cẩn thận xe máy đang tới">Xe máy đang tới</button>
-							</div>
-						</div>
-					</div>
-
-					<div class="col_s">
-						<div class="crd">
-							<div class="c_hd"><div class="c_tt">Cảm biến Siêu âm HC-SR04 &amp; Nguồn đo</div><span class="tag ok" id="u_tag">An toàn</span></div>
 							<div class="big" id="u_dst">-- m</div>
-							<div class="mut">Chùm sóng <span id="u_beam">30</span>° · Ngưỡng khẩn <span id="u_thr">1.0m</span></div>
+							<div class="mut">Ngưỡng cảnh báo gần: <span id="u_thr">1.0m</span></div>
 							<div class="bar_w">
 								<div class="bar_t"><div class="bar_f" id="u_bar"></div><div class="bar_m" id="u_mrk"></div></div>
 								<div class="bar_l"><span>0m</span><span>1m</span><span>2m</span><span>3m</span><span>4m</span></div>
 							</div>
-							<div class="dmode-wrap">
-								<span class="lbl">Chế độ đo khoảng cách:</span>
-								<div class="dmode-seg" id="dmode_seg">
-									<button type="button" class="dmode-btn" data-dmode="ultrasonic_only">Chỉ Siêu âm</button>
-									<button type="button" class="dmode-btn" data-dmode="camera_only">Chỉ Camera</button>
-									<button type="button" class="dmode-btn" data-dmode="auto_fusion">Tự động 2 nguồn</button>
-								</div>
-								<div class="mut" id="dmode_note" style="font-size:11px">Chỉ dùng HC-SR04 cho cảnh báo khẩn cấp — tránh cảnh báo giả từ camera.</div>
-							</div>
 						</div>
+					</div>
 
-						<div class="crd">
-							<div class="c_hd"><div class="c_tt">Cảm biến té ngã (MPU-6050)</div><span class="tag ok" id="fall_st">NORMAL</span></div>
-							<div class="imu-row">
-								<div class="imu-box"><span>Pitch</span><strong id="imu_p">0.0°</strong></div>
-								<div class="imu-box"><span>Roll</span><strong id="imu_r">0.0°</strong></div>
-								<div class="imu-box"><span>|a| (g)</span><strong id="imu_g">1.00g</strong></div>
+					<div class="col_s">
+						<div class="crd fall-sum-card">
+							<div class="c_hd">
+								<div class="c_tt">Tóm tắt an toàn té ngã</div>
+								<span class="tag ok" id="fall_sum_tag">Thấp</span>
+							</div>
+							<div class="fall-sum-grid">
+								<div><span class="k-lbl">Tư thế</span><strong id="fall_sum_posture">Đang đứng thẳng</strong></div>
+								<div><span class="k-lbl">Nguy cơ té</span><strong id="fall_sum_risk">0%</strong></div>
+								<div><span class="k-lbl">Độ cao hộp</span><strong id="fall_sum_height">1.00 m</strong></div>
 							</div>
 							<div class="c_ac" style="margin-top:8px">
-								<button class="btn xs dng" id="b_imu_fall" type="button">Mô phỏng té ngã</button>
-								<button class="btn xs ok" id="b_imu_shake" type="button">Lắc đầu hủy SOS</button>
+								<button class="btn sm pri" id="b_go_fall" type="button" style="width:100%">Xem chi tiết Té ngã &amp; 3D</button>
 							</div>
 						</div>
 
 						<div class="crd">
-							<div class="c_hd"><div class="c_tt">Vật cản đang nhận diện &amp; Tracking</div><span class="tag" id="o_cnt">0</span></div>
+							<div class="c_hd"><div class="c_tt">Radar cục bộ</div><button class="btn sm" id="b_gom" type="button">Mở Bản đồ</button></div>
+							<div class="rad_w"><canvas id="c_min" width="360" height="175"></canvas></div>
+							<div class="mut" id="m_crd" style="font-size:11.5px">Vị trí: --</div>
+						</div>
+
+						<div class="crd">
+							<div class="c_hd"><div class="c_tt">Vật cản &amp; Theo dõi</div><span class="tag" id="o_cnt">0</span></div>
 							<div class="obs_l" id="l_obs"><div class="mut">Chưa có vật cản trong khung hình.</div></div>
 						</div>
 
-						<div class="crd">
-							<div class="c_hd"><div class="c_tt">Radar cục bộ</div><button class="btn sm" id="b_gom" type="button">Bản đồ GPS</button></div>
-							<div class="rad_w"><canvas id="c_min" width="360" height="175"></canvas></div>
-							<div class="mut" id="m_crd" style="font-family:var(--mono);font-size:11px">GPS: --, --</div>
-						</div>
+						<details class="crd tech-details">
+							<summary>Chi tiết kỹ thuật</summary>
+							<div class="tech-grid">
+								<div><span>US:</span> <strong id="h_us">--</strong></div>
+								<div><span>FPS:</span> <strong id="h_fps">--</strong></div>
+								<div><span>CPU:</span> <strong id="h_cpu">--</strong></div>
+								<div><span>Temp:</span> <strong id="h_tmp">--</strong></div>
+								<div><span>Tốc độ AI:</span> <strong id="kp_fps">-- FPS</strong></div>
+								<div><span>Độ trễ:</span> <strong id="kp_lat">Infer: -- ms</strong></div>
+								<div><span>Hệ thống:</span> <strong id="kp_sys">--%</strong></div>
+								<div><span>Chi tiết:</span> <strong id="kp_sys_sub">RAM --% · Temp --°C</strong></div>
+								<div><span>GPS raw:</span> <strong id="kp_gps">--</strong></div>
+								<div><span>Vệ tinh:</span> <strong id="kp_gps_sub">Vệ tinh: --</strong></div>
+								<div><span>Chùm sóng:</span> <strong><span id="u_beam">30</span>°</strong></div>
+							</div>
+						</details>
 					</div>
 				</div>
 			</section>
 
-			<section class="pg" id="p_train">
-				<div class="cfg_top">
-					<div>
-						<h2 class="h2">Fine-tuning YOLO từ Dashboard</h2>
-						<p class="mut">Chọn một hoặc nhiều ảnh. Checkpoint đã chọn sẽ tự tạo nhãn vật thể rồi fine-tune trên các ảnh đó.</p>
-					</div>
-				</div>
-				<div class="grd_2">
-					<div class="crd">
-						<div class="c_tt mb">Cấu hình huấn luyện</div>
-						<div class="train-form">
-							<label class="fld">Ảnh huấn luyện
-								<input id="train_images" type="file" accept="image/jpeg,image/png,image/webp,image/bmp" multiple required>
-							</label>
-							<div class="mut" id="train_image_summary">Có thể chọn tối đa 200 ảnh JPG, PNG, BMP hoặc WebP. Nhãn được tạo tự động từ model đã chọn.</div>
-						<div class="mut">Class hiện có được checkpoint tự gán nhãn. Class mới được YOLO-World tự tìm bounding box.</div>
-							<label class="fld">Checkpoint PyTorch (.pt)
-								<select id="train_model"><option value="">Đang tải model...</option></select>
-							</label>
-							<label class="fld">Class mới (mỗi dòng một tên, tùy chọn)
-								<textarea id="train_new_classes" rows="3" placeholder="Ví dụ: bậc thềm"></textarea>
-							</label>
-							<label class="fld">Mô tả tiếng Anh cho từng class (cùng thứ tự, tùy chọn)
-								<textarea id="train_text_prompts" rows="3" placeholder="Ví dụ: stair step"></textarea>
-							</label>
-							<div class="mut">YOLO-World tự tạo nhãn từ mô tả. Nếu để trống, hệ thống dùng tên class. Nên dùng mô tả tiếng Anh và nhiều ảnh rõ vật thể.</div>
-							<div class="train-options">
-								<label class="fld">Epoch<input id="train_epochs" type="number" min="1" max="300" value="50"></label>
-								<label class="fld">Kích thước ảnh
-									<select id="train_imgsz"><option value="320">320 (nhẹ hơn)</option><option value="640">640</option></select>
-								</label>
-							</div>
-							<div class="mut" id="train_runtime_note">Đang kiểm tra môi trường huấn luyện...</div>
-							<button class="btn pri" id="b_start_training" type="button" disabled>Bắt đầu fine-tuning</button>
-						</div>
-					</div>
-					<div class="crd">
-						<div class="c_hd">
-							<div class="c_tt">Tiến trình</div>
-							<span class="tag" id="train_state">Chưa chạy</span>
-						</div>
-						<div id="train_job_message" class="mut">Chọn dataset, class và model để bắt đầu.</div>
-						<div class="train-progress"><div id="train_progress_bar"></div></div>
-						<div class="train-stats" id="train_job_stats"></div>
-						<div class="mut" id="train_activation"></div>
-						<div id="train_review_panel" hidden>
-							<p class="mut">Kiểm tra bounding box tự động trên từng ảnh trước khi train.</p>
-							<div class="mut" id="train_review_classes"></div>
-							<img id="train_review_image" alt="Ảnh gán nhãn tự động" style="max-width:100%;height:auto">
-							<div class="train-options">
-								<button class="btn" id="train_review_prev" type="button">Ảnh trước</button>
-								<span id="train_review_index"></span>
-								<button class="btn" id="train_review_next" type="button">Ảnh sau</button>
-							</div>
-							<button class="btn pri" id="train_review_approve" type="button">Xác nhận huấn luyện</button>
-							<button class="btn" id="train_review_cancel" type="button">Hủy</button>
-						</div>
-						<pre class="train-log" id="train_job_logs">Log fine-tuning sẽ hiển thị tại đây.</pre>
-					</div>
-				</div>
-			</section>
-
-			<!-- TAB 2: GPS MAP -->
+			<!-- TAB 2: BẢN ĐỒ -->
 			<section class="pg" id="p_map">
-				<div class="grd_m">
-					<div class="crd">
-						<div class="c_hd">
-							<div class="c_tt">Bản đồ Google Maps Thời gian thực</div>
-							<div class="c_ac">
-								<select id="sel_map_layer" class="btn sm" style="background:var(--srf-in)">
-									<option value="g_road">Google Maps (Đường phố)</option>
-									<option value="g_sat">Google Maps (Vệ tinh)</option>
-									<option value="g_hybrid">Google Maps (Lai / Hybrid)</option>
-									<option value="carto_dark">CartoDB (Tối)</option>
-								</select>
-								<button class="btn sm pri" id="b_loc" type="button">Khóa tâm: BẬT</button>
-								<button class="btn sm" id="b_hom" type="button">Đặt làm Tâm An toàn</button>
-								<a class="btn sm ok" id="a_gmap_ext" href="https://www.google.com/maps?q=16.0738,108.1499" target="_blank" rel="noopener">Mở Google Maps</a>
-							</div>
-						</div>
-						<div class="m_box">
-							<div id="m_osm"></div>
-							<div class="m_ov"><span id="m_gfs">Trong vùng an toàn</span></div>
+				<div class="crd mb">
+					<div class="c_hd">
+						<div class="c_tt">Bản đồ vị trí trực tiếp</div>
+						<div class="c_ac">
+							<select id="sel_map_layer" class="btn sm" style="background:var(--srf-in)">
+								<option value="g_road">Google (Đường phố)</option>
+								<option value="g_sat">Google (Vệ tinh)</option>
+								<option value="g_hybrid">Google (Lai / Hybrid)</option>
+								<option value="carto_dark">CartoDB (Tối)</option>
+							</select>
+							<button class="btn sm pri" id="b_loc" type="button">Khóa tâm: BẬT</button>
+							<button class="btn sm" id="b_hom" type="button">Đặt làm Nhà</button>
+							<a class="btn sm ok" id="a_gmap_ext" href="https://www.google.com/maps?q=16.0738,108.1499" target="_blank" rel="noopener">Mở Google Maps</a>
 						</div>
 					</div>
-					<div class="col_s">
-						<div class="crd">
-							<div class="c_hd"><div class="c_tt">Tọa độ GPS</div><span class="tag wrn" id="g_tag">GPS</span></div>
-							<div class="kpi_g">
-								<div class="kpi"><span>Vĩ độ</span><strong id="g_lat">--</strong></div>
-								<div class="kpi"><span>Kinh độ</span><strong id="g_lng">--</strong></div>
-								<div class="kpi"><span>Hướng nhìn</span><strong id="g_hdg">--°</strong></div>
-								<div class="kpi"><span>Tốc độ</span><strong id="g_spd">-- km/h</strong></div>
-								<div class="kpi"><span>Cách tâm</span><strong id="g_hom">-- m</strong></div>
-								<div class="kpi"><span>Vệ tinh / HDOP</span><strong id="g_sat">--</strong></div>
-							</div>
-						</div>
-						<div class="crd">
-							<div class="c_hd"><div class="c_tt">Vật cản quanh người dùng</div><span class="tag" id="o_cnt2">0</span></div>
-							<div class="obs_l" id="l_obs2"></div>
-						</div>
+					<div class="map-summary-strip">
+						<span class="tag ok" id="map_zone_lbl">Trong vùng an toàn</span>
+						<span class="mut" id="map_dist_lbl">Cách nhà: --</span>
+						<span class="mut" id="map_gps_lbl">GPS: --</span>
+						<span class="tag" id="g_tag">GPS</span>
+						<button class="btn xs hid" id="b_clear_trip" type="button">Bỏ vẽ tuyến</button>
 					</div>
+					<div class="m_box">
+						<div id="m_osm"></div>
+						<div class="m_ov"><span id="m_gfs">Trong vùng an toàn</span></div>
+					</div>
+					<details class="tech-details" style="margin-top:10px">
+						<summary>Chi tiết kỹ thuật</summary>
+						<div class="kpi_g" style="margin-top:8px">
+							<div class="kpi"><span>Vĩ độ</span><strong id="g_lat">--</strong></div>
+							<div class="kpi"><span>Kinh độ</span><strong id="g_lng">--</strong></div>
+							<div class="kpi"><span>Hướng nhìn</span><strong id="g_hdg">--°</strong></div>
+							<div class="kpi"><span>Tốc độ</span><strong id="g_spd">-- km/h</strong></div>
+							<div class="kpi"><span>Cách tâm</span><strong id="g_hom">-- m</strong></div>
+							<div class="kpi"><span>Vệ tinh / HDOP</span><strong id="g_sat">--</strong></div>
+						</div>
+					</details>
 				</div>
-			</section>
 
-			<!-- TAB 3: ALERTS -->
-			<section class="pg" id="p_alr">
 				<div class="crd">
 					<div class="c_hd">
-						<div class="c_tt">Cảnh báo khẩn cấp (Ảnh chụp thực tế từ Pipeline)</div>
+						<div class="c_tt">Lịch sử chuyến đi</div>
+						<button class="btn xs" id="b_refresh_trips" type="button">↻ Tải lại</button>
+					</div>
+					<div id="trip_list" class="hist-list">
+						<div class="empty-state">Chưa có dữ liệu — backend bổ sung sau.</div>
+					</div>
+				</div>
+				<div class="hid" aria-hidden="true"><span id="o_cnt2">0</span><div id="l_obs2"></div></div>
+			</section>
+
+			<!-- TAB 3: TÉ NGÃ -->
+			<section class="pg" id="p_fall">
+				<div class="grd_2 mb">
+					<div class="crd">
+						<div class="c_hd"><div class="c_tt">Cảm biến té ngã &amp; Hộp 3D trực tiếp</div><span class="tag ok" id="fall_st">NORMAL</span></div>
+						<div class="imu-h-hero safe" id="imu_h_hero">
+							<div class="imu-h-top">
+								<div class="imu-h-val-wrap">
+									<span class="imu-h-lbl">Độ cao hộp ước lượng từ mặt đất</span>
+									<div class="imu-h-num"><strong id="imu_h_big">1.00 m</strong><span id="imu_h_cm">(100 cm)</span></div>
+								</div>
+								<span class="tag ok imu-h-badge" id="imu_h_badge">AN TOÀN</span>
+							</div>
+							<div class="imu-h-track">
+								<div class="imu-h-fill" id="imu_h_fill" style="width:66.7%"></div>
+								<div class="imu-h-thr" id="imu_h_thr" style="left:33.3%" title="Ngưỡng báo té ngã"></div>
+							</div>
+							<div class="imu-h-scale">
+								<span>0m</span>
+								<span class="imu-h-thr-lbl" id="imu_h_thr_lbl">Ngưỡng ngã: 0.50m</span>
+								<span>1.5m</span>
+							</div>
+							<div class="imu-h-sub" id="imu_h_sub">Gốc: 1.00m · Δh: +0.00m · Thấp nhất: 1.00m</div>
+						</div>
+						<div class="fall-friendly-row">
+							<div class="ff-box"><span>Tư thế</span><strong id="fall_posture_lbl">Đang đứng thẳng</strong></div>
+							<div class="ff-box"><span>Nguy cơ té</span><strong id="fall_risk_lbl">0% · Thấp</strong></div>
+							<div class="ff-box"><span>Vị trí</span><strong id="fall_place_lbl">Đang xác định</strong></div>
+						</div>
+						<details class="tech-details" style="margin-top:8px">
+							<summary>Chi tiết kỹ thuật</summary>
+							<div class="imu-row imu-row-5" style="margin-top:8px">
+								<div class="imu-box"><span>Pitch</span><strong id="imu_p">0.0°</strong></div>
+								<div class="imu-box"><span>Roll</span><strong id="imu_r">0.0°</strong></div>
+								<div class="imu-box"><span>Yaw</span><strong id="imu_y">0.0°</strong></div>
+								<div class="imu-box"><span>Cao (m)</span><strong id="imu_h">1.00m</strong></div>
+								<div class="imu-box"><span>|a| (g)</span><strong id="imu_g">1.00g</strong></div>
+							</div>
+							<div class="mut" id="fall_ml_row" style="font-size:11px;margin-top:6px">AI Fall: <strong id="fall_ml_p">--</strong> · Chế độ: <strong id="fall_mode_lbl">ml</strong> · <span id="imu_axis_lbl">Chưa sync</span> · <span id="imu_still_lbl" class="imu-still-tag">Đang đo</span></div>
+						</details>
+					</div>
+
+					<div id="fall_3d_slot">
+						<div class="crd" id="imu_3d_card">
+							<div class="c_hd"><div class="c_tt">Mô hình hộp IMU 3D</div><span class="mut" style="font-size:11.5px">Kéo xoay · Cuộn zoom</span></div>
+							<div class="imu-3d-wrap">
+								<div id="imu_3d_mount" class="imu-3d-mount" title="Kéo chuột để xoay 360°, cuộn để zoom"></div>
+								<div class="imu-3d-ov" id="imu_3d_ov">P 0.0° · R 0.0° · Y 0.0°</div>
+								<div class="imu-3d-legend">
+									<span><i style="background:#ff5555"></i>X</span>
+									<span><i style="background:#38bdf8"></i>Y</span>
+									<span><i style="background:#4ade80"></i>Z</span>
+								</div>
+							</div>
+							<div class="imu-3d-views">
+								<button type="button" class="btn xs" data-imu-cam="front">Trước</button>
+								<button type="button" class="btn xs" data-imu-cam="back">Sau</button>
+								<button type="button" class="btn xs" data-imu-cam="left">Trái</button>
+								<button type="button" class="btn xs" data-imu-cam="right">Phải</button>
+								<button type="button" class="btn xs" data-imu-cam="iso">3/4</button>
+							</div>
+						</div>
+					</div>
+				</div>
+
+				<div class="crd">
+					<div class="c_hd">
+						<div class="c_tt">Lịch sử té ngã</div>
+						<button class="btn xs" id="b_refresh_falls" type="button">↻ Tải lại</button>
+					</div>
+					<div id="fall_hist_list" class="hist-list">
+						<div class="empty-state">Chưa có dữ liệu — backend bổ sung sau.</div>
+					</div>
+				</div>
+			</section>
+
+			<!-- TAB 4: CẢNH BÁO & LỊCH SỬ -->
+			<section class="pg" id="p_alr">
+				<div class="crd mb">
+					<div class="c_hd">
+						<div class="c_tt">Chờ xử lý</div>
 						<div class="c_ac">
 							<span class="tag dng" id="alr_cnt_lbl">0 cảnh báo chưa xem</span>
 							<button class="btn sm ok" id="b_ack_all" type="button">Đánh dấu đã xem</button>
 						</div>
 					</div>
+					<div class="alr-grid" id="alr_pending_list"><div class="mut">Không có cảnh báo đang chờ xử lý.</div></div>
+				</div>
+				<div class="crd">
+					<div class="c_hd">
+						<div class="c_tt">Lịch sử cảnh báo &amp; ảnh chụp</div>
+					</div>
 					<div class="alr-grid" id="g_alr_cards"><div class="mut">Chưa có cảnh báo khẩn cấp nào được ghi nhận.</div></div>
 				</div>
 			</section>
 
-			<!-- TAB 4: HARDWARE & WARNINGS -->
+			<!-- TAB 5: THIẾT BỊ -->
 			<section class="pg" id="p_hw">
 				<div class="cfg_top">
 					<div>
-						<h2 class="h2">Trạng thái Phần cứng &amp; Cơ chế Chống Crash</h2>
-						<p class="mut">Nếu thiếu Camera, Cảm biến siêu âm HC-SR04 hoặc Module GPS, hệ thống phát WARNING và vẫn tiếp tục vận hành an toàn.</p>
+						<h2 class="h2">Trạng thái Thiết bị &amp; Cảm biến</h2>
+						<p class="mut">Theo dõi tình trạng từng bộ phận. Khi thiếu cảm biến, thiết bị vẫn hoạt động an toàn kèm thông báo.</p>
 					</div>
-					<button class="btn pri" id="b_hw_reconnect" type="button">Thử kết nối lại toàn bộ phần cứng</button>
+					<button class="btn pri" id="b_hw_reconnect" type="button">Kết nối lại toàn bộ thiết bị</button>
 				</div>
 				<div class="grd_3 mb" id="hw_cards"></div>
 				<div class="crd">
 					<div class="c_hd">
-						<div class="c_tt">Danh sách Cảnh báo Đang hoạt động (Active Warnings)</div>
+						<div class="c_tt">Cảnh báo thiết bị đang hoạt động</div>
 						<span class="tag wrn" id="wrn_cnt_tag">0 cảnh báo</span>
 					</div>
 					<div id="wrn_list" class="obs_l" style="max-height:360px"></div>
 				</div>
 			</section>
 
-			<!-- TAB 5: LOGS -->
+			<!-- TAB 6: NHẬT KÝ -->
 			<section class="pg" id="p_log">
+				<div class="kpi-top log-stats-row">
+					<div class="k-box compact"><div class="k-lbl">Tổng dòng</div><div class="k-val" id="log_stat_total">0</div></div>
+					<div class="k-box compact"><div class="k-lbl">Cảnh báo</div><div class="k-val" style="color:var(--wrn)" id="log_stat_warn">0</div></div>
+					<div class="k-box compact"><div class="k-lbl">Lỗi</div><div class="k-val" style="color:var(--dng)" id="log_stat_err">0</div></div>
+				</div>
 				<div class="crd">
 					<div class="c_hd">
-						<div class="c_tt">Nhật ký hệ thống (Live Backend Logs)</div>
+						<div class="c_tt">Nhật ký hệ thống</div>
 						<div class="c_ac">
+							<input type="search" id="f_log_q" class="btn sm log-search" placeholder="Tìm trong nhật ký..." style="background:var(--srf-in);text-align:left">
 							<select id="f_log_src" class="btn sm" style="background:var(--srf-in)">
 								<option value="all">Tất cả nguồn</option>
 								<option value="SYSTEM">SYSTEM</option>
@@ -466,6 +411,7 @@
 								<option value="ERR">ERR</option>
 								<option value="SYS">SYS</option>
 							</select>
+							<button class="btn sm" id="b_log_pause" type="button">Tạm dừng cuộn</button>
 							<button class="btn sm pri" id="b_exp_log" type="button">Xuất .log</button>
 							<button class="btn sm dng" id="b_clr_log" type="button">Xóa log</button>
 						</div>
@@ -474,56 +420,303 @@
 				</div>
 			</section>
 
-			<!-- TAB 6: SETTINGS -->
+			<!-- TAB 7: CÀI ĐẶT (5 TAB CON) -->
 			<section class="pg" id="p_cfg">
 				<div class="cfg_top">
 					<div>
-						<h2 class="h2">Cài đặt hệ thống (Lưu xuống runtime_config.json)</h2>
-						<p class="mut">Các thay đổi được gửi qua API `PUT /api/settings` và áp dụng ngay lập tức.</p>
+						<h2 class="h2">Cài đặt hệ thống</h2>
+						<p class="mut">Tất cả cấu hình, đổi model, fine-tuning, hiệu chỉnh và kiểm thử tập trung tại đây.</p>
 					</div>
 					<div class="c_ac">
 						<button class="btn" id="b_rst_cfg" type="button">Khôi phục mặc định</button>
 						<button class="btn pri" id="b_sav_cfg" type="button">Lưu &amp; Áp dụng</button>
 					</div>
 				</div>
-				<form class="cfg_g" id="f_cfg">
-					<div class="crd">
-						<div class="c_tt mb">1. Thiết bị &amp; Stream Video</div>
-						<div class="frm_g">
-							<label class="fld">Tên thiết bị<input type="text" id="cfg_dev_name"></label>
-							<label class="fld">Target Stream FPS<input type="number" id="cfg_fps" min="2" max="25"></label>
-							<label class="fld">Chất lượng JPEG (40–92)<input type="number" id="cfg_jpg" min="40" max="92"></label>
-							<label class="fld">Alert cooldown (giây)<input type="number" step="0.5" id="cfg_cd" min="1" max="60"></label>
+
+				<div class="subtabs" id="cfg_subtabs">
+					<button type="button" class="subtab act" data-subtab="dev">Thiết bị</button>
+					<button type="button" class="subtab" data-subtab="ai">AI &amp; Camera</button>
+					<button type="button" class="subtab" data-subtab="aud">Âm thanh &amp; Cảm biến</button>
+					<button type="button" class="subtab" data-subtab="imu">Té ngã &amp; IMU</button>
+					<button type="button" class="subtab" data-subtab="test">Kiểm thử</button>
+				</div>
+
+				<form id="f_cfg">
+					<!-- Sub-tab 1: Thiết bị -->
+					<div class="subpg act" id="cfg_sub_dev">
+						<div class="crd">
+							<div class="c_tt mb">Thông tin thiết bị, Stream &amp; GPS</div>
+							<div class="frm_g">
+								<label class="fld">Tên thiết bị<input type="text" id="cfg_dev_name"></label>
+								<label class="fld">Target Stream FPS<input type="number" id="cfg_fps" min="2" max="25"></label>
+								<label class="fld">Chất lượng JPEG (40–92)<input type="number" id="cfg_jpg" min="40" max="92"></label>
+								<label class="fld">Giãn cách cảnh báo (giây)<input type="number" step="0.5" id="cfg_cd" min="1" max="60"></label>
+								<label class="fld">Bán kính vùng an toàn (m)<input type="number" id="cfg_rad" min="10" max="10000"></label>
+								<label class="fld">Cổng GPS (auto / gpsd / /dev/serial0)<input type="text" id="cfg_gps_port" placeholder="auto"></label>
+								<label class="fld">GPS Baudrate<select id="cfg_gps_baud"><option value="9600">9600 (NEO-6M/7M/8M)</option><option value="38400">38400</option><option value="115200">115200</option><option value="4800">4800</option></select></label>
+							</div>
 						</div>
 					</div>
-					<div class="crd">
-						<div class="c_tt mb">2. Ngưỡng AI, Siêu âm (BCM 27/17) &amp; GPS</div>
-						<div class="frm_g">
-							<label class="fld">Confidence Threshold<input type="number" step="0.05" id="cfg_conf" min="0.05" max="0.95"></label>
-							<label class="fld">NMS IoU Threshold<input type="number" step="0.05" id="cfg_nms" min="0.10" max="0.95"></label>
-							<label class="fld">Ngưỡng khẩn cấp HC-SR04 (m)<input type="number" step="0.05" id="cfg_emg" min="0.2" max="3.5"></label>
-							<label class="fld">Bán kính vùng an toàn (m)<input type="number" id="cfg_rad" min="10" max="10000"></label>
-							<label class="fld">Chân TRIG (BCM)<input type="number" id="cfg_trig" min="2" max="27"></label>
-							<label class="fld">Chân ECHO (BCM)<input type="number" id="cfg_echo" min="2" max="27"></label>
-							<label class="fld">Tần số đọc HC-SR04 (Hz, khuyên dùng ≤15)<input type="number" id="cfg_us_hz" min="2" max="20"></label>
-							<label class="fld">Giãn cách giọng nói dẫn hướng (giây)<input type="number" step="0.5" id="cfg_tts_cd" min="2.5" max="30"></label>
-							<label class="fld">Cổng GPS (auto / gpsd / /dev/serial0 / /dev/ttyS0)<input type="text" id="cfg_gps_port" placeholder="auto"></label>
-							<label class="fld">GPS Baudrate<select id="cfg_gps_baud"><option value="9600">9600 (NEO-6M/7M/8M)</option><option value="38400">38400</option><option value="115200">115200</option><option value="4800">4800</option></select></label>
+
+					<!-- Sub-tab 2: AI & Camera -->
+					<div class="subpg" id="cfg_sub_ai">
+						<div class="crd mb">
+							<div class="c_hd">
+								<div class="c_tt">Model AI &amp; Thuật toán Tracking (Đổi nóng)</div>
+								<div class="c_ac">
+									<span class="tag" id="ai_cnt_tag">-- models</span>
+									<span class="tag inf" id="ai_rt_tag">RUNTIME: --</span>
+									<span class="tag ok" id="ai_sz_tag">IMGSZ: --</span>
+									<button class="btn xs" id="b_reload_models" type="button">↻ Tải lại</button>
+								</div>
+							</div>
+							<div class="ai-grid">
+								<label class="fld">Chọn Model AI<select id="sel_model"><option value="">Đang tải danh sách model...</option></select></label>
+								<label class="fld">Chọn Thuật toán Tracking<select id="sel_tracker"><option value="">Đang tải danh sách tracker...</option></select></label>
+								<button class="btn pri" id="b_apply_ai" type="button" style="height:37px;min-width:150px">Áp dụng Model &amp; Tracker</button>
+							</div>
+							<div class="trk-cards" id="trk_cards"></div>
+							<div class="slider-row">
+								<span class="lbl">Confidence: <strong id="v_conf" style="color:var(--tx);font-family:var(--mono)">0.30</strong></span>
+								<input type="range" id="r_conf" min="0.10" max="0.90" step="0.05" value="0.30">
+								<span class="lbl" style="margin-left:8px">NMS IoU: <strong id="v_nms" style="color:var(--tx);font-family:var(--mono)">0.45</strong></span>
+								<input type="range" id="r_nms" min="0.15" max="0.90" step="0.05" value="0.45">
+								<button class="btn xs" id="b_save_thr" type="button">Cập nhật ngưỡng</button>
+							</div>
+							<div class="ai-meta" id="ai_meta"></div>
+							<div class="frm_g" style="margin-top:12px">
+								<label class="fld">Nguồn Camera
+									<select id="sel_cam_mode">
+										<option value="auto">Auto (Camera → Video mẫu)</option>
+										<option value="camera">Chỉ Camera thật</option>
+										<option value="video">Video mẫu</option>
+										<option value="standby">Standby</option>
+									</select>
+								</label>
+								<label class="fld">Confidence Threshold<input type="number" step="0.05" id="cfg_conf" min="0.05" max="0.95"></label>
+								<label class="fld">NMS IoU Threshold<input type="number" step="0.05" id="cfg_nms" min="0.10" max="0.95"></label>
+							</div>
+						</div>
+
+						<!-- Fine-tuning Model -->
+						<div id="p_train">
+							<div class="grd_2">
+								<div class="crd">
+									<div class="c_tt mb">Fine-tuning YOLO từ Dashboard</div>
+									<div class="train-form">
+										<label class="fld">Ảnh huấn luyện
+											<input id="train_images" type="file" accept="image/jpeg,image/png,image/webp,image/bmp" multiple>
+										</label>
+										<div class="mut" id="train_image_summary">Tối đa 200 ảnh JPG, PNG, BMP hoặc WebP. Nhãn tự động từ model đã chọn.</div>
+										<label class="fld">Checkpoint PyTorch (.pt)
+											<select id="train_model"><option value="">Đang tải model...</option></select>
+										</label>
+										<label class="fld">Class mới (mỗi dòng một tên, tùy chọn)
+											<textarea id="train_new_classes" rows="2" placeholder="Ví dụ: bậc thềm"></textarea>
+										</label>
+										<label class="fld">Mô tả tiếng Anh cho từng class (tùy chọn)
+											<textarea id="train_text_prompts" rows="2" placeholder="Ví dụ: stair step"></textarea>
+										</label>
+										<div class="train-options">
+											<label class="fld">Epoch<input id="train_epochs" type="number" min="1" max="300" value="50"></label>
+											<label class="fld">Kích thước ảnh
+												<select id="train_imgsz"><option value="320">320 (nhẹ hơn)</option><option value="640">640</option></select>
+											</label>
+										</div>
+										<div class="mut" id="train_runtime_note">Đang kiểm tra môi trường huấn luyện...</div>
+										<button class="btn pri" id="b_start_training" type="button" disabled>Bắt đầu fine-tuning</button>
+									</div>
+								</div>
+								<div class="crd">
+									<div class="c_hd">
+										<div class="c_tt">Tiến trình Fine-tuning</div>
+										<span class="tag" id="train_state">Chưa chạy</span>
+									</div>
+									<div id="train_job_message" class="mut">Chọn ảnh và model để bắt đầu.</div>
+									<div class="train-progress"><div id="train_progress_bar"></div></div>
+									<div class="train-stats" id="train_job_stats"></div>
+									<div class="mut" id="train_activation"></div>
+									<div id="train_review_panel" hidden>
+										<p class="mut">Kiểm tra bounding box tự động trước khi train.</p>
+										<div class="mut" id="train_review_classes"></div>
+										<img id="train_review_image" alt="Ảnh gán nhãn tự động" style="max-width:100%;height:auto">
+										<div class="train-options">
+											<button class="btn" id="train_review_prev" type="button">Ảnh trước</button>
+											<span id="train_review_index"></span>
+											<button class="btn" id="train_review_next" type="button">Ảnh sau</button>
+										</div>
+										<button class="btn pri" id="train_review_approve" type="button">Xác nhận huấn luyện</button>
+										<button class="btn" id="train_review_cancel" type="button">Hủy</button>
+									</div>
+									<pre class="train-log" id="train_job_logs">Log fine-tuning sẽ hiển thị tại đây.</pre>
+								</div>
+							</div>
 						</div>
 					</div>
-					<div class="crd" style="grid-column:1 / -1">
-						<div class="c_tt mb">3. Ngưỡng Cảnh báo Té ngã (MPU-6050 4 giai đoạn — áp dụng ngay)</div>
-						<div class="frm_g">
-							<label class="fld">Rơi tự do FREE_FALL |a| &lt; (g)<input type="number" step="0.05" id="cfg_fall_ff_g" min="0.05" max="0.95"></label>
-							<label class="fld">Thời gian rơi tối thiểu (ms)<input type="number" step="10" id="cfg_fall_ff_ms" min="20" max="500"></label>
-							<label class="fld">Va chạm sau rơi tự do |a| &gt; (g)<input type="number" step="0.1" id="cfg_fall_imp_g" min="1.2" max="8.0"></label>
-							<label class="fld">Va chạm cực mạnh (bỏ qua rơi) |a| &gt; (g)<input type="number" step="0.1" id="cfg_fall_strong_g" min="1.5" max="8.0"></label>
-							<label class="fld">Góc nghiêng thay đổi Δθ &gt; (°)<input type="number" step="5" id="cfg_fall_tilt" min="15" max="120"></label>
-							<label class="fld">Bất động xác nhận té ngã (giây)<input type="number" step="0.1" id="cfg_fall_still_s" min="0.2" max="10"></label>
-							<label class="fld">Sai số gia tốc bất động ||a|-1g| &lt; (g)<input type="number" step="0.05" id="cfg_fall_still_g" min="0.05" max="1.0"></label>
-							<label class="fld">Ngưỡng con quay bất động |g| &lt; (°/s)<input type="number" step="5" id="cfg_fall_still_gyro" min="5" max="120"></label>
-							<label class="fld">Đếm ngược trước khi SOS (giây)<input type="number" step="1" id="cfg_fall_countdown" min="2" max="60"></label>
-							<label class="fld">Ngưỡng lắc đầu hủy SOS |gz| &gt; (°/s)<input type="number" step="5" id="cfg_fall_cancel_gyro" min="40" max="300"></label>
+
+					<!-- Sub-tab 3: Âm thanh & Cảm biến -->
+					<div class="subpg" id="cfg_sub_aud">
+						<div class="grd_2">
+							<div class="crd">
+								<div class="c_hd">
+									<div class="c_tt">Âm thanh &amp; Giọng nói (TTS)</div>
+									<div class="c_ac">
+										<button class="btn sm ok" id="b_voice_tog" type="button">🔊 Bật loa trình duyệt</button>
+										<button class="btn sm" id="b_voice_test" type="button">Đọc thử</button>
+										<span class="tag ok" id="p_st">Sẵn sàng</span>
+									</div>
+								</div>
+								<label class="fld mb">Âm lượng loa <span id="speaker_volume_value">100%</span>
+									<input id="speaker_volume" type="range" min="0" max="100" value="100">
+								</label>
+								<div class="tts_r">
+									<input type="text" id="i_tts" placeholder="Nhập lời nhắc phát ra loa...">
+									<button class="btn pri" id="b_tts" type="button">Phát TTS</button>
+								</div>
+								<div class="chp_r">
+									<button class="chp" type="button" data-tts="Dừng lại chờ một chút">Dừng lại chờ chút</button>
+									<button class="chp" type="button" data-tts="Phía trước có bậc thang">Có bậc thang</button>
+									<button class="chp" type="button" data-tts="Nép sang bên phải">Nép sang phải</button>
+									<button class="chp" type="button" data-tts="Cẩn thận xe máy đang tới">Xe máy đang tới</button>
+								</div>
+							</div>
+							<div class="crd">
+								<div class="c_tt mb">Cảm biến siêu âm HC-SR04 &amp; Chế độ đo</div>
+								<div class="dmode-wrap mb">
+									<span class="lbl">Chế độ đo khoảng cách:</span>
+									<div class="dmode-seg" id="dmode_seg">
+										<button type="button" class="dmode-btn" data-dmode="ultrasonic_only">Chỉ Siêu âm</button>
+										<button type="button" class="dmode-btn" data-dmode="camera_only">Chỉ Camera</button>
+										<button type="button" class="dmode-btn" data-dmode="auto_fusion">Tự động 2 nguồn</button>
+									</div>
+									<div class="mut" id="dmode_note" style="font-size:11px">Chỉ dùng HC-SR04 cho cảnh báo khẩn cấp — tránh cảnh báo giả từ camera.</div>
+								</div>
+								<div class="frm_g">
+									<label class="fld">Ngưỡng khẩn cấp HC-SR04 (m)<input type="number" step="0.05" id="cfg_emg" min="0.2" max="3.5"></label>
+									<label class="fld">Chân TRIG (BCM)<input type="number" id="cfg_trig" min="2" max="27"></label>
+									<label class="fld">Chân ECHO (BCM)<input type="number" id="cfg_echo" min="2" max="27"></label>
+									<label class="fld">Tần số đọc HC-SR04 (Hz)<input type="number" id="cfg_us_hz" min="2" max="20"></label>
+									<label class="fld">Giãn cách giọng nói dẫn hướng (giây)<input type="number" step="0.5" id="cfg_tts_cd" min="2.5" max="30"></label>
+								</div>
+							</div>
+						</div>
+					</div>
+
+					<!-- Sub-tab 4: Té ngã & IMU -->
+					<div class="subpg" id="cfg_sub_imu">
+						<div class="imu-cal-layout mb">
+							<div class="crd">
+								<div class="c_hd">
+									<div class="c_tt">Hiệu chỉnh trục IMU &amp; Ngưỡng độ cao</div>
+									<button class="btn sm dng" id="b_imu_dir_reset" type="button" title="Bỏ ma trận xoay đã gán, đưa về trục gốc mặc định">Reset về gốc (bỏ ma trận)</button>
+								</div>
+
+								<div class="imu-cal-block">
+									<div class="imu-cal-sublbl">Ngưỡng té ngã độ cao</div>
+									<div class="imu-h-ctrl">
+										<input type="range" id="rng_imu_fall_thr" min="0.15" max="1.50" step="0.05" value="0.50">
+										<input type="number" id="inp_imu_fall_thr" min="0.15" max="1.50" step="0.05" value="0.50">
+										<span class="imu-h-unit">m</span>
+										<label class="imu-h-en"><input type="checkbox" id="chk_imu_fall_thr_en" checked><span>Bật</span></label>
+										<button class="btn xs pri" id="b_imu_fall_thr_save" type="button">Lưu</button>
+									</div>
+								</div>
+
+								<div class="imu-cal-block">
+									<div class="imu-cal-sublbl">Thao tác nhanh</div>
+									<div class="imu-cal-bar">
+										<button class="btn xs pri" id="b_imu_wizard" type="button">Ẩn/Hiện hướng dẫn</button>
+										<button class="btn xs wrn" id="b_imu_flip_v" type="button">↕ Đổi trục lên/xuống (+)</button>
+										<button class="btn xs" id="b_imu_zero" type="button">Zero nhanh</button>
+										<button class="btn xs" id="b_imu_reset_zero" type="button">Bỏ Zero 3D</button>
+									</div>
+									<div class="imu-opt-list">
+										<label class="imu-zero-opt">
+											<input type="checkbox" id="chk_imu_flip_ai" checked>
+											<span>Khi đổi trục lên/xuống, lật luôn trục +Y (UP) 180° cho AI &amp; lưu file</span>
+										</label>
+										<label class="imu-zero-opt">
+											<input type="checkbox" id="chk_imu_zero_ai">
+											<span>Khi Zero nhanh, xoay luôn trục AI 1 bước (Rodrigues, không ghi file)</span>
+										</label>
+									</div>
+								</div>
+
+								<div class="imu-cal-panel" id="imu_cal_panel">
+									<div class="imu-cal-head">
+										<div class="imu-cal-title">Hướng dẫn Set trục &amp; Độ cao (Khử nhiễu)</div>
+										<button class="btn xs" id="b_imu_cal_close" type="button">Thu gọn</button>
+									</div>
+									<div class="imu-height-row">
+										<label for="inp_imu_height">Độ cao hộp so với mặt đất:</label>
+										<div class="imu-height-ctrls">
+											<input type="range" id="rng_imu_height" min="0" max="2.5" step="0.05" value="1.0">
+											<input type="number" id="inp_imu_height" min="0" max="3.0" step="0.05" value="1.00">
+											<span>m</span>
+											<button class="btn xs" id="b_imu_height_set" type="button">Lưu độ cao</button>
+										</div>
+									</div>
+									<div class="imu-dir-chips" id="imu_dir_chips">
+										<button type="button" class="imu-dir-chip act" data-dir="zero">0. Về 0</button>
+										<button type="button" class="imu-dir-chip" data-dir="front">↑ Trước</button>
+										<button type="button" class="imu-dir-chip" data-dir="back">↓ Sau</button>
+										<button type="button" class="imu-dir-chip" data-dir="right">→ Phải</button>
+										<button type="button" class="imu-dir-chip" data-dir="left">← Trái</button>
+									</div>
+									<div class="imu-cal-step" id="imu_cal_desc">
+										<b>Bước 0 — Đặt đứng yên &amp; Set độ cao:</b> Đặt hộp đứng yên hoàn toàn ở độ cao đã nhập phía trên rồi bấm <b>Set OK</b>.
+									</div>
+									<div class="imu-cal-actions">
+										<button class="btn sm pri" id="b_imu_dir_ok" type="button">Set OK (Bước 0: Về 0)</button>
+										<button class="btn sm ok" id="b_imu_dir_apply" type="button">Lưu ma trận trục vào AI</button>
+									</div>
+									<div class="mut" id="imu_cal_status" style="font-size:11.5px;margin-top:6px"></div>
+								</div>
+							</div>
+
+							<div id="imu_cal_3d_slot" class="imu-cal-3d-slot"></div>
+						</div>
+
+						<div class="crd">
+							<div class="c_tt mb">Ngưỡng cảnh báo té ngã (MPU-6050 4 giai đoạn)</div>
+							<div class="frm_g">
+								<label class="fld">Rơi tự do |a| &lt; (g)<input type="number" step="0.05" id="cfg_fall_ff_g" min="0.05" max="0.95"></label>
+								<label class="fld">Thời gian rơi tối thiểu (ms)<input type="number" step="10" id="cfg_fall_ff_ms" min="20" max="500"></label>
+								<label class="fld">Va chạm sau rơi tự do |a| &gt; (g)<input type="number" step="0.1" id="cfg_fall_imp_g" min="1.2" max="8.0"></label>
+								<label class="fld">Va chạm cực mạnh |a| &gt; (g)<input type="number" step="0.1" id="cfg_fall_strong_g" min="1.5" max="8.0"></label>
+								<label class="fld">Góc nghiêng thay đổi Δθ &gt; (°)<input type="number" step="5" id="cfg_fall_tilt" min="15" max="120"></label>
+								<label class="fld">Bất động xác nhận té ngã (giây)<input type="number" step="0.1" id="cfg_fall_still_s" min="0.2" max="10"></label>
+								<label class="fld">Sai số gia tốc bất động ||a|-1g| &lt; (g)<input type="number" step="0.05" id="cfg_fall_still_g" min="0.05" max="1.0"></label>
+								<label class="fld">Ngưỡng con quay bất động |g| &lt; (°/s)<input type="number" step="5" id="cfg_fall_still_gyro" min="5" max="120"></label>
+								<label class="fld">Đếm ngược trước SOS (giây)<input type="number" step="1" id="cfg_fall_countdown" min="2" max="60"></label>
+								<label class="fld">Ngưỡng lắc đầu hủy SOS |gz| &gt; (°/s)<input type="number" step="5" id="cfg_fall_cancel_gyro" min="40" max="300"></label>
+								<label class="fld">Chế độ phát hiện té ngã<select id="cfg_fall_mode"><option value="ml">Chỉ AI Ensemble</option><option value="hybrid">Hybrid (AI + FSM)</option><option value="fsm">Chỉ FSM 4 bước</option></select></label>
+								<label class="fld">Ngưỡng xác suất AI Fall<input type="number" step="0.05" id="cfg_fall_ml_thr" min="0.10" max="0.95"></label>
+								<label class="fld">Số cửa sổ AI liên tiếp<input type="number" step="1" id="cfg_fall_ml_hits" min="1" max="5"></label>
+								<label class="fld">Chu kỳ suy luận AI (giây)<input type="number" step="0.1" id="cfg_fall_ml_stride" min="0.2" max="2.0"></label>
+								<label class="fld">Báo ngã khi độ cao thấp hơn (m)<input type="number" step="0.05" id="cfg_fall_low_h" min="0.15" max="1.50"></label>
+								<label class="fld">Giữ thấp xác nhận (giây)<input type="number" step="0.1" id="cfg_fall_low_h_s" min="0.1" max="5.0"></label>
+								<label class="fld">Bật cảnh báo độ cao thấp<select id="cfg_fall_low_h_en"><option value="true">Bật</option><option value="false">Tắt</option></select></label>
+							</div>
+						</div>
+					</div>
+
+					<!-- Sub-tab 5: Kiểm thử -->
+					<div class="subpg" id="cfg_sub_test">
+						<div class="crd">
+							<div class="c_tt mb">Kiểm thử &amp; Mô phỏng kịch bản (không cần cảm biến thật)</div>
+							<div class="scn_b" style="margin-top:0">
+								<span class="lbl">Kịch bản nhanh:</span>
+								<button class="btn sm" type="button" data-scn="normal">Bình thường</button>
+								<button class="btn sm dng" type="button" data-scn="emergency">Vật cản 0.62m</button>
+								<button class="btn sm wrn" type="button" data-scn="invisible">Kính / Vô hình</button>
+								<button class="btn sm wrn" type="button" data-scn="geofence">Rời vùng an toàn</button>
+								<button class="btn sm dng" id="b_sim_fall" type="button">Test té ngã (SOS)</button>
+							</div>
+							<div class="c_ac" style="margin-top:12px">
+								<button class="btn sm dng" id="b_imu_fall" type="button">Mô phỏng té ngã (IMU)</button>
+								<button class="btn sm ok" id="b_imu_shake" type="button">Lắc đầu hủy SOS</button>
+							</div>
 						</div>
 					</div>
 				</form>
@@ -532,7 +725,7 @@
 	</div>
 </div>
 
-<!-- Task 1: Red SOS Fall Popup -->
+<!-- Red SOS Fall Popup -->
 <div id="sos-modal" class="sos-modal hid" role="alertdialog" aria-modal="true">
 	<div class="sos-card">
 		<div class="sos-hd">
@@ -555,6 +748,7 @@
 
 <div id="toast-box"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="/static/app.js?v=6.8"></script>
+<script src="/static/app.js?v=8.0"></script>
+<script type="module" src="/static/imu3d.js?v=1.3"></script>
 </body>
 </html>

@@ -1,0 +1,35 @@
+{
+  "timestamp": "2026-11-11T10:42:05.992245Z",
+  "platform": {
+    "system": "Linux",
+    "processor": "",
+    "architecture": "64bit",
+    "python_version": "3.13.5"
+  },
+  "packages": {
+    "numpy": "2.5.3",
+    "opencv": "5.0.0",
+    "onnx": "1.23.2",
+    "onnxruntime": "1.31.1",
+    "torch": null,
+    "torchvision": null,
+    "ultralytics": null,
+    "psutil": "7.2.2",
+    "pyyaml": "6.0.3"
+  },
+  "system": {
+    "cpu": {
+      "cpu_count_logical": 4,
+      "cpu_count_physical": 4,
+      "cpu_percent": 1.5
+    },
+    "ram": {
+      "total_gb": 3.71,
+      "available_gb": 2.76,
+      "percent": 25.5
+    }
+  },
+  "git": {
+    "commit": "HEAD"
+  }
+}
