@@ -28,6 +28,15 @@ logging.basicConfig(
 logger = logging.getLogger("blindnav.kaggle.cpu_autolabel")
 
 SUPPORTED_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
+def _find_weight_file(weights_dir: Path, filename: str) -> Path:
+    direct = weights_dir / filename
+    if direct.is_file():
+        return direct
+    matches = list(weights_dir.rglob(filename))
+    if matches:
+        return matches[0]
+    raise FileNotFoundError(f"Không tìm thấy file trọng số {filename} trong {weights_dir}")
+
 def _resolve_kaggle_dir(env_key: str, default_dir: str, marker_glob: str) -> Path:
     if os.environ.get(env_key):
         return Path(os.environ[env_key])
