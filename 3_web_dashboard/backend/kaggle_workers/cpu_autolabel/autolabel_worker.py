@@ -28,8 +28,21 @@ logging.basicConfig(
 logger = logging.getLogger("blindnav.kaggle.cpu_autolabel")
 
 SUPPORTED_IMAGE_SUFFIXES = {".jpg", ".jpeg", ".png", ".bmp", ".webp"}
-JOB_INPUT_DIR = Path(os.environ.get("BLINDNAV_JOB_INPUT_DIR", "/kaggle/input/blindnav-job-input"))
-BASE_WEIGHTS_DIR = Path(os.environ.get("BLINDNAV_BASE_WEIGHTS_DIR", "/kaggle/input/blindnav-base-weights"))
+def _resolve_kaggle_dir(env_key: str, default_dir: str, marker_glob: str) -> Path:
+    if os.environ.get(env_key):
+        return Path(os.environ[env_key])
+    p = Path(default_dir)
+    if p.exists():
+        return p
+    input_root = Path("/kaggle/input")
+    if input_root.exists():
+        matches = list(input_root.rglob(marker_glob))
+        if matches:
+            return matches[0].parent
+    return p
+
+JOB_INPUT_DIR = _resolve_kaggle_dir("BLINDNAV_JOB_INPUT_DIR", "/kaggle/input/blindnav-job-input", "job_config.json")
+BASE_WEIGHTS_DIR = _resolve_kaggle_dir("BLINDNAV_BASE_WEIGHTS_DIR", "/kaggle/input/blindnav-base-weights", "*.pt")
 WORKING_DIR = Path(os.environ.get("BLINDNAV_WORKING_DIR", "/kaggle/working"))
 
 
