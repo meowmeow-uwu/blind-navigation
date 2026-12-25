@@ -36,7 +36,20 @@ const St = {
 	trainingPollTimer: null,
 	trainingCanTrain: false,
 	trainingActive: false,
+	trainingBackend: "local",
 };
+
+const ACTIVE_TRAINING_STATUSES = [
+	"queued",
+	"uploading_kaggle",
+	"kaggle_cpu_autolabel",
+	"extracting",
+	"awaiting_review",
+	"uploading_kaggle_gpu",
+	"kaggle_gpu_queued",
+	"training",
+	"downloading_artifact",
+];
 
 const MapRef = { osm: null, tile: null, usr: null, trl: null, hom: null };
 const MAP_LAYERS = {
@@ -1074,19 +1087,46 @@ async function fetchFallHistory() {
 
 async function loadTrainingModels() {
 	const select = el("train_model");
+	const badge = el("train_backend_badge");
+	const modelLabel = el("train_model_label");
+	const flowNote = el("train_flow_note");
 	try {
 		const res = await apiFetch("/api/training/models");
+		const isKaggle = res.backend === "kaggle";
+		St.trainingBackend = res.backend || "local";
+		if (badge) {
+			badge.textContent = isKaggle ? "Remote Kaggle GPU" : "Local PyTorch";
+			badge.className = "tag " + (res.training_available ? (isKaggle ? "ok" : "inf") : "wrn");
+		}
+		if (modelLabel) {
+			modelLabel.textContent = isKaggle ? "Checkpoint gốc trên Kaggle (.pt)" : "Checkpoint PyTorch (.pt)";
+		}
+		if (flowNote) {
+			flowNote.textContent = isKaggle
+				? "Tự gán nhãn: Bước 1 chạy CPU tạo ảnh duyệt nhãn → Bước 2 chạy GPU huấn luyện sau khi xác nhận. Vẽ box tay: train trực tiếp 1 mạch trên Kaggle GPU."
+				: "Tự gán nhãn: tạo ảnh duyệt nhãn cục bộ trước khi huấn luyện trên máy chủ hiện tại.";
+		}
 		const firstAvailable = res.models.find((model) => model.available);
 		select.innerHTML = res.models.length
 			? res.models.map((model) => `<option value="${esc(model.id)}" ${model.available ? "" : "disabled"} ${model.id === firstAvailable?.id ? "selected" : ""}>${esc(model.name)}${model.available ? "" : " (runtime chưa sẵn sàng)"}</option>`).join("")
 			: `<option value="">Không tìm thấy checkpoint PyTorch (.pt)</option>`;
-		el("train_runtime_note").textContent = res.training_available
-			? "Ultralytics/PyTorch sẵn sàng. Tác vụ chạy nền; model live hiện tại chỉ đổi sau khi train thành công."
-			: "Máy chủ chưa có Ultralytics/PyTorch. Hãy cài dependencies huấn luyện trên backend trước khi bắt đầu.";
+		if (isKaggle) {
+			el("train_runtime_note").textContent = res.training_available
+				? "Kaggle API & Cloudflare Tunnel sẵn sàng. Train từ xa trên GPU Kaggle, tự export ONNX/NCNN về Pi 4."
+				: "Chưa cấu hình Kaggle API (~/.kaggle/kaggle.json, BLINDNAV_KAGGLE_USERNAME, BLINDNAV_PUBLIC_URL).";
+		} else {
+			el("train_runtime_note").textContent = res.training_available
+				? "Ultralytics/PyTorch sẵn sàng. Tác vụ chạy nền; model live hiện tại chỉ đổi sau khi train thành công."
+				: "Máy chủ chưa có Ultralytics/PyTorch. Hãy cài dependencies huấn luyện trên backend trước khi bắt đầu.";
+		}
 		St.trainingCanTrain = res.training_available && res.models.some((model) => model.available);
 		el("b_start_training").disabled = !St.trainingCanTrain || St.trainingActive;
 	} catch (err) {
 		select.innerHTML = `<option value="">Lỗi tải model: ${esc(err.message)}</option>`;
+		if (badge) {
+			badge.textContent = "Lỗi kiểm tra";
+			badge.className = "tag wrn";
+		}
 		el("train_runtime_note").textContent = "Không tải được danh sách model: " + err.message;
 		St.trainingCanTrain = false;
 		St.trainingActive = false;
@@ -1122,16 +1162,22 @@ function renderTrainingJob(job) {
 	St.trainingJobId = job.id;
 	const labels = {
 		queued: "Đang chờ",
+		uploading_kaggle: "Đang đẩy dữ liệu lên Kaggle",
+		kaggle_cpu_autolabel: "Kaggle CPU đang gán nhãn",
 		extracting: "Tự gán nhãn ảnh",
 		awaiting_review: "Chờ kiểm tra nhãn",
+		uploading_kaggle_gpu: "Đang gửi nhãn sang Kaggle GPU",
+		kaggle_gpu_queued: "Đang chờ hàng đợi Kaggle GPU",
 		training: "Đang huấn luyện",
+		downloading_artifact: "Đang tải model về Pi",
 		completed: "Hoàn tất",
+		cancelled: "Đã hủy",
 		failed: "Thất bại",
 	};
 	const state = el("train_state");
 	state.textContent = labels[job.status] || job.status;
-	state.className = "tag " + (job.status === "completed" ? "ok" : (job.status === "failed" ? "dng" : "inf"));
-	St.trainingActive = ["queued", "extracting", "awaiting_review", "training"].includes(job.status);
+	state.className = "tag " + (job.status === "completed" ? "ok" : (job.status === "failed" ? "dng" : (job.status === "cancelled" ? "wrn" : "inf")));
+	St.trainingActive = ACTIVE_TRAINING_STATUSES.includes(job.status);
 	el("train_review_panel").hidden = job.status !== "awaiting_review";
 	if (job.status === "awaiting_review" && trainingReview.id !== job.id) {
 		Object.assign(trainingReview, { id: job.id, index: 0, count: job.image_count });
@@ -1151,6 +1197,7 @@ function renderTrainingJob(job) {
 		`Tiến độ: ${job.progress || 0}%`,
 		`Epoch: ${job.epoch || 0}/${job.epochs}`,
 		`Model gốc: ${job.model_name}`,
+		...(job.backend ? [`Backend: ${job.backend === "kaggle" ? "Remote Kaggle GPU" : "Local PyTorch"}`] : []),
 		...metrics,
 	];
 	if (job.trained_model_id) stats.push(`Model mới: ${job.trained_model_id}`);
@@ -1173,7 +1220,7 @@ async function pollTrainingJob() {
 			: (await apiFetch("/api/training/jobs")).jobs?.[0];
 		if (!job) return;
 		renderTrainingJob(job);
-		if (["queued", "extracting", "awaiting_review", "training"].includes(job.status)) {
+		if (ACTIVE_TRAINING_STATUSES.includes(job.status)) {
 			if (!St.trainingPollTimer) St.trainingPollTimer = setInterval(pollTrainingJob, 2000);
 		} else if (St.trainingPollTimer) {
 			clearInterval(St.trainingPollTimer);
