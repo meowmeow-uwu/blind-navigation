@@ -83,6 +83,15 @@ KAGGLE_BASE_MODELS: List[Dict[str, Any]] = [
         "classes": list(ROD_CLASSES),
     },
     {
+        "id": "kaggle_pt_yolo11n_rod",
+        "name": "YOLO11n · ROD-25 · Kaggle GPU",
+        "family": "YOLO11n",
+        "dataset": "ROD-25",
+        "imgsz": 320,
+        "weights_file": "yolo11n.pt",
+        "classes": list(ROD_CLASSES),
+    },
+    {
         "id": "kaggle_pt_yolov8n_rod",
         "name": "YOLOv8n · ROD-25 · Kaggle GPU",
         "family": "YOLOv8n",
