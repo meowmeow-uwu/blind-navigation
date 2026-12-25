@@ -70,7 +70,7 @@ KAGGLE_BASE_MODELS: List[Dict[str, Any]] = [
         "family": "YOLO26n",
         "dataset": "ROD-25",
         "imgsz": 320,
-        "weights_file": "yolo26n_best.pt",
+        "weights_file": "yolo26n.pt",
         "classes": list(ROD_CLASSES),
     },
     {
@@ -79,7 +79,7 @@ KAGGLE_BASE_MODELS: List[Dict[str, Any]] = [
         "family": "YOLO12n",
         "dataset": "ROD-25",
         "imgsz": 320,
-        "weights_file": "yolo12n_best.pt",
+        "weights_file": "yolo12n.pt",
         "classes": list(ROD_CLASSES),
     },
     {
@@ -88,7 +88,7 @@ KAGGLE_BASE_MODELS: List[Dict[str, Any]] = [
         "family": "YOLOv8n",
         "dataset": "ROD-25",
         "imgsz": 320,
-        "weights_file": "yolov8n_best.pt",
+        "weights_file": "yolov8n.pt",
         "classes": list(ROD_CLASSES),
     },
 ]
