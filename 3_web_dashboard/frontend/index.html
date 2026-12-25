@@ -502,13 +502,16 @@
 						<div id="p_train">
 							<div class="grd_2">
 								<div class="crd">
-									<div class="c_tt mb">Fine-tuning YOLO từ Dashboard</div>
+									<div class="c_hd">
+										<div class="c_tt">Fine-tuning YOLO từ Dashboard</div>
+										<span class="tag inf" id="train_backend_badge">Local PyTorch</span>
+									</div>
 									<div class="train-form">
 										<label class="fld">Ảnh huấn luyện
 											<input id="train_images" type="file" accept="image/jpeg,image/png,image/webp,image/bmp" multiple>
 										</label>
 										<div class="mut" id="train_image_summary">Tối đa 200 ảnh JPG, PNG, BMP hoặc WebP. Nhãn tự động từ model đã chọn.</div>
-										<label class="fld">Checkpoint PyTorch (.pt)
+										<label class="fld"><span id="train_model_label">Checkpoint gốc (.pt)</span>
 											<select id="train_model"><option value="">Đang tải model...</option></select>
 										</label>
 										<label class="fld">Class mới (mỗi dòng một tên, tùy chọn)
@@ -523,6 +526,7 @@
 												<select id="train_imgsz"><option value="320">320 (nhẹ hơn)</option><option value="640">640</option></select>
 											</label>
 										</div>
+										<div class="mut" id="train_flow_note">Tự gán nhãn: Bước 1 tạo ảnh duyệt nhãn → Bước 2 huấn luyện sau khi bạn xác nhận.</div>
 										<div class="mut" id="train_runtime_note">Đang kiểm tra môi trường huấn luyện...</div>
 										<button class="btn pri" id="b_start_training" type="button" disabled>Bắt đầu fine-tuning</button>
 									</div>
@@ -748,7 +752,7 @@
 
 <div id="toast-box"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="/static/app.js?v=8.0"></script>
+<script src="/static/app.js?v=8.1"></script>
 <script type="module" src="/static/imu3d.js?v=1.3"></script>
 </body>
 </html>

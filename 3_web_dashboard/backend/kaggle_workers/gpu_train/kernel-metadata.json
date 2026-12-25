@@ -1,0 +1,18 @@
+{
+  "id": "meowmeow2012/blindnav-finetune-gpu",
+  "title": "blindnav-finetune-gpu",
+  "code_file": "train_worker.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": "true",
+  "enable_gpu": "true",
+  "enable_tpu": "false",
+  "enable_internet": "true",
+  "dataset_sources": [
+    "meowmeow2012/model-pbl6-blindnav",
+    "meowmeow2012/blindnav-job-input"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}

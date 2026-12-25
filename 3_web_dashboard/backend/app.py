@@ -11,13 +11,25 @@ from __future__ import annotations
 import asyncio
 import logging
 import shutil
+import tempfile
 import time
 import uuid
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, Query, Request, UploadFile, WebSocket, WebSocketDisconnect
+from fastapi import (
+    FastAPI,
+    File,
+    Form,
+    Header,
+    HTTPException,
+    Query,
+    Request,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
@@ -27,9 +39,15 @@ from pydantic import BaseModel, Field
 from .config import FRONTEND_DIR, MODEL_DEV_DIR
 from .engine import EdgePipelineEngine
 from .exceptions import EdgeAppError
-from .model_registry import check_runtime_available
-from .training import (MAX_UPLOAD_BYTES, MAX_UPLOAD_IMAGES, SUPPORTED_IMAGE_SUFFIXES,
-                       TrainingManager, parse_new_annotations, parse_text_prompts)
+from .training import (
+    MAX_UPLOAD_BYTES,
+    MAX_UPLOAD_IMAGES,
+    MAX_WEBHOOK_PAYLOAD_BYTES,
+    SUPPORTED_IMAGE_SUFFIXES,
+    TrainingManager,
+    parse_new_annotations,
+    parse_text_prompts,
+)
 
 
 logging.basicConfig(
@@ -53,6 +71,17 @@ class SelectModelRequest(BaseModel):
 
 class TrainingReviewRequest(BaseModel):
     approved: bool
+
+
+class TrainingCallbackRequest(BaseModel):
+    stage: Optional[str] = None
+    status: Optional[str] = None
+    epoch: Optional[int] = Field(None, ge=0)
+    epochs: Optional[int] = Field(None, ge=1)
+    progress: Optional[int] = Field(None, ge=0, le=100)
+    metrics: Optional[Dict[str, Any]] = None
+    message: Optional[str] = Field(None, max_length=500)
+    error: Optional[str] = Field(None, max_length=2000)
 
 
 class SelectTrackerRequest(BaseModel):
@@ -165,6 +194,40 @@ class SettingsUpdateRequest(BaseModel):
     target_stream_fps: Optional[int] = Field(None, ge=2, le=25)
     jpeg_quality: Optional[int] = Field(None, ge=40, le=92)
     alert_cooldown_s: Optional[float] = Field(None, ge=1.0, le=60.0)
+
+
+# ------------------------------------------------------------------
+# Webhook Security & Streaming Upload Helpers
+# ------------------------------------------------------------------
+def _require_valid_job_token(job_id: str, x_job_token: Optional[str]) -> None:
+    if not x_job_token:
+        raise HTTPException(status_code=401, detail="Thiếu header xác thực X-Job-Token.")
+    if not training_manager.verify_job_token(job_id, x_job_token):
+        raise HTTPException(status_code=403, detail="X-Job-Token không hợp lệ hoặc đã hết hạn.")
+
+
+async def _stream_upload_with_limit(
+    upload: UploadFile,
+    destination: Path,
+    *,
+    max_bytes: int,
+    running_total: int = 0,
+) -> int:
+    """Stream an UploadFile to disk while enforcing strict cumulative byte limit."""
+    written = 0
+    with destination.open("wb") as handle:
+        while chunk := await upload.read(1024 * 1024):
+            written += len(chunk)
+            if running_total + written > max_bytes:
+                limit_mb = max_bytes // (1024 * 1024)
+                raise HTTPException(
+                    status_code=413,
+                    detail=f"Payload vượt quá giới hạn {limit_mb} MB cho phép qua Cloudflare Tunnel.",
+                )
+            handle.write(chunk)
+    if written == 0:
+        raise HTTPException(status_code=400, detail=f"File tải lên bị rỗng: {upload.filename or destination.name}")
+    return written
 
 
 # ------------------------------------------------------------------
@@ -302,7 +365,8 @@ async def training_models():
     models = await asyncio.to_thread(training_manager.list_models)
     return {
         "ok": True,
-        "training_available": check_runtime_available("pytorch"),
+        "backend": training_manager.get_backend_mode(),
+        "training_available": training_manager.is_available(),
         "models": models,
     }
 
@@ -317,11 +381,14 @@ async def create_training_job(
     annotations: str = Form("[]"),
     text_prompts: str = Form("[]"),
 ):
-    if not check_runtime_available("pytorch"):
-        raise HTTPException(
-            status_code=503,
-            detail="Máy chủ chưa cài Ultralytics/PyTorch nên chưa thể fine-tuning.",
+    backend_mode = training_manager.get_backend_mode()
+    if not training_manager.is_available():
+        detail = (
+            "Chưa cấu hình Kaggle API (~/.kaggle/kaggle.json, BLINDNAV_KAGGLE_USERNAME, BLINDNAV_PUBLIC_URL)."
+            if backend_mode == "kaggle"
+            else "Máy chủ chưa cài Ultralytics/PyTorch nên chưa thể fine-tuning."
         )
+        raise HTTPException(status_code=503, detail=detail)
     if imgsz not in {320, 640}:
         raise HTTPException(status_code=422, detail="imgsz chỉ hỗ trợ 320 hoặc 640.")
     if not images:
@@ -329,17 +396,19 @@ async def create_training_job(
     if len(images) > MAX_UPLOAD_IMAGES:
         raise HTTPException(status_code=413, detail=f"Mỗi lần tải tối đa {MAX_UPLOAD_IMAGES} ảnh.")
 
-    await asyncio.to_thread(engine.registry.refresh)
-    spec = engine.registry.get(model_id)
-    if spec is None or spec.runtime != "pytorch":
-        raise HTTPException(status_code=400, detail="Chọn một model PyTorch (.pt) để fine-tuning.")
-    if not spec.available or not Path(spec.path).is_file():
-        raise HTTPException(status_code=503, detail=f"Model {spec.name} không sẵn sàng trên máy chủ.")
-    if not spec.classes:
-        raise HTTPException(status_code=503, detail=f"Model {spec.name} thiếu thông tin class để tự gán nhãn.")
+    model_info = await asyncio.to_thread(training_manager.get_model_for_training, model_id)
+    if model_info is None:
+        raise HTTPException(status_code=400, detail="Chọn một model hợp lệ để fine-tuning.")
+    if not model_info.get("available"):
+        raise HTTPException(status_code=503, detail=f"Model {model_info['name']} không sẵn sàng trên máy chủ.")
+    base_classes = list(model_info.get("classes") or [])
+    if not base_classes:
+        raise HTTPException(status_code=503, detail=f"Model {model_info['name']} thiếu thông tin class để tự gán nhãn.")
+
     try:
         added_names, manual_boxes = parse_new_annotations(
-            new_classes, annotations, list(spec.classes), len(images), allow_unlabeled=True)
+            new_classes, annotations, base_classes, len(images), allow_unlabeled=True
+        )
         prompts = parse_text_prompts(text_prompts, added_names)
         if manual_boxes:
             prompts = []
@@ -368,15 +437,17 @@ async def create_training_job(
             if image_size == 0:
                 raise HTTPException(status_code=400, detail=f"Ảnh {image.filename or index + 1} bị rỗng.")
             image_paths.append(image_path)
+
+        model_path = Path(model_info.get("path") or model_info["weights_file"])
         try:
             job = training_manager.start(
                 image_paths=image_paths,
-                model_id=spec.id,
-                model_path=Path(spec.path),
-                model_name=spec.name,
-                model_family=spec.family,
-                class_names=list(spec.classes) + added_names,
-                existing_count=len(spec.classes),
+                model_id=str(model_info["id"]),
+                model_path=model_path,
+                model_name=str(model_info["name"]),
+                model_family=str(model_info["family"]),
+                class_names=base_classes + added_names,
+                existing_count=len(base_classes),
                 manual_boxes=manual_boxes,
                 text_prompts=prompts,
                 epochs=epochs,
@@ -419,6 +490,108 @@ async def review_training(job_id: str, req: TrainingReviewRequest):
     if not training_manager.review(job_id, req.approved):
         raise HTTPException(status_code=409, detail="Tác vụ không chờ xác nhận nhãn.")
     return {"ok": True}
+
+
+# ------------------------------------------------------------------
+# Kaggle Remote Worker Webhook Endpoints (Cloudflare Tunnel)
+# ------------------------------------------------------------------
+@app.post("/api/training/jobs/{job_id}/callback")
+async def training_kaggle_callback(
+    job_id: str,
+    req: TrainingCallbackRequest,
+    x_job_token: Optional[str] = Header(None, alias="X-Job-Token"),
+):
+    _require_valid_job_token(job_id, x_job_token)
+    try:
+        job = training_manager.handle_callback(job_id, req.model_dump(exclude_none=True))
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    return {"ok": True, "job": job}
+
+
+@app.post("/api/training/jobs/{job_id}/autolabel_result")
+async def training_kaggle_autolabel_result(
+    job_id: str,
+    labels_zip: UploadFile = File(...),
+    previews_zip: UploadFile = File(...),
+    summary_json: str = Form("{}"),
+    x_job_token: Optional[str] = Header(None, alias="X-Job-Token"),
+):
+    _require_valid_job_token(job_id, x_job_token)
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f"blindnav_autolabel_{job_id}_"))
+    try:
+        labels_path = tmp_dir / "labels_bundle.zip"
+        previews_path = tmp_dir / "previews_bundle.zip"
+        total_written = await _stream_upload_with_limit(
+            labels_zip,
+            labels_path,
+            max_bytes=MAX_WEBHOOK_PAYLOAD_BYTES,
+            running_total=0,
+        )
+        await _stream_upload_with_limit(
+            previews_zip,
+            previews_path,
+            max_bytes=MAX_WEBHOOK_PAYLOAD_BYTES,
+            running_total=total_written,
+        )
+        try:
+            job = await asyncio.to_thread(
+                training_manager.handle_autolabel_result,
+                job_id,
+                labels_path,
+                previews_path,
+                summary_json,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "job": job}
+    finally:
+        await labels_zip.close()
+        await previews_zip.close()
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+
+
+@app.post("/api/training/jobs/{job_id}/artifact")
+async def training_kaggle_artifact(
+    job_id: str,
+    artifact_file: UploadFile = File(...),
+    metadata_json: str = Form(...),
+    x_job_token: Optional[str] = Header(None, alias="X-Job-Token"),
+):
+    _require_valid_job_token(job_id, x_job_token)
+    raw_name = Path(artifact_file.filename or "artifact.onnx").name
+    suffix = Path(raw_name).suffix.lower()
+    if suffix not in {".onnx", ".zip"}:
+        await artifact_file.close()
+        raise HTTPException(status_code=415, detail="Artifact chỉ chấp nhận định dạng .onnx hoặc .zip (NCNN).")
+
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f"blindnav_artifact_{job_id}_"))
+    try:
+        artifact_path = tmp_dir / raw_name
+        await _stream_upload_with_limit(
+            artifact_file,
+            artifact_path,
+            max_bytes=MAX_WEBHOOK_PAYLOAD_BYTES,
+            running_total=0,
+        )
+        try:
+            job = await asyncio.to_thread(
+                training_manager.handle_artifact,
+                job_id,
+                artifact_path,
+                raw_name,
+                metadata_json,
+            )
+        except KeyError as exc:
+            raise HTTPException(status_code=404, detail=str(exc)) from exc
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return {"ok": True, "job": job}
+    finally:
+        await artifact_file.close()
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 @app.get("/api/trackers")

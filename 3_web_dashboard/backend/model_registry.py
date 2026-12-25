@@ -8,6 +8,7 @@ Quét tất cả các nguồn model thực tế:
 - `1_model_development/weights/pytorch` (PyTorch .pt)
 - `1_model_development/artifacts/pi_phase_a/weights/onnx` (Phase A COCO-80 320)
 - `1_model_development/runs/improvement/*/weights` (KD / SAT / KD+SAT / Winner runs)
+- `1_model_development/runs/dashboard_finetuning/*/weights` (NCNN / ONNX / PyTorch)
 - `2_edge_device/modules/vision_local/models` (Edge COCO-80 NCNN/ONNX/PT)
 - `rod-paper/*` (Best NCNN / INT8 ONNX / PT từ thực nghiệm bài báo ROD)
 """
@@ -483,12 +484,14 @@ class ModelRegistry:
                 note=note + ("" if has_pt else " (cần ultralytics)"),
             ))
 
+        # 8) Dashboard fine-tuned runs: priority order NCNN -> ONNX -> PyTorch
         dashboard_runs = MODEL_DEV_DIR / "runs" / "dashboard_finetuning"
         if dashboard_runs.exists():
             for run_dir in sorted(dashboard_runs.iterdir()):
-                checkpoint = run_dir / "weights" / "best.pt"
+                if not run_dir.is_dir():
+                    continue
                 metadata_path = run_dir / "training_metadata.json"
-                if not checkpoint.is_file() or not metadata_path.is_file():
+                if not metadata_path.is_file():
                     continue
                 try:
                     metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -499,25 +502,84 @@ class ModelRegistry:
                         raise ValueError("class_names must be a non-empty list of strings")
                     family = str(metadata.get("model_family") or "YOLO")
                     imgsz = int(metadata.get("imgsz", 320))
+                    base_name = str(metadata.get("model_name") or f"{family} · Fine-tuned · Dashboard")
                 except (OSError, ValueError, TypeError) as exc:
                     logger.warning("Could not read dashboard model metadata in %s: %s", run_dir, exc)
                     continue
-                register(ModelSpec(
-                    id=_slugify(f"pt_dashboard_finetuned_{run_dir.name}"),
-                    name=str(metadata.get("model_name") or f"{family} · Fine-tuned · Dashboard"),
-                    family=family,
-                    runtime="pytorch",
-                    precision="fp32",
-                    dataset=f"Custom-{len(classes)}",
-                    imgsz=imgsz,
-                    num_classes=len(classes),
-                    classes=classes,
-                    path=str(checkpoint),
-                    group="Fine-tuned trên Dashboard",
-                    size_mb=_file_mb(checkpoint),
-                    available=has_pt,
-                    note=f"Fine-tuned từ dashboard · {len(classes)} class",
-                ))
+
+                weights_dir = run_dir / "weights"
+
+                # Priority 1: NCNN FP32 (best_ncnn_model/*.param + *.bin)
+                ncnn_sub = weights_dir / "best_ncnn_model"
+                if ncnn_sub.is_dir():
+                    param = ncnn_sub / "model.ncnn.param"
+                    binf = ncnn_sub / "model.ncnn.bin"
+                    if not (param.is_file() and binf.is_file()):
+                        params = sorted(ncnn_sub.glob("*.param"))
+                        bins = sorted(ncnn_sub.glob("*.bin"))
+                        param = params[0] if params else param
+                        binf = bins[0] if bins else binf
+                    if param.is_file() and binf.is_file():
+                        display_name = base_name if "ncnn" in base_name.lower() else f"{base_name} · NCNN ({imgsz})"
+                        register(ModelSpec(
+                            id=_slugify(f"ncnn_dashboard_finetuned_{run_dir.name}"),
+                            name=display_name,
+                            family=family,
+                            runtime="ncnn",
+                            precision="fp32",
+                            dataset=f"Custom-{len(classes)}",
+                            imgsz=imgsz,
+                            num_classes=len(classes),
+                            classes=list(classes),
+                            path=str(ncnn_sub),
+                            group="Fine-tuned trên Dashboard",
+                            param_path=str(param),
+                            bin_path=str(binf),
+                            size_mb=round(_file_mb(param) + _file_mb(binf), 2),
+                            available=has_ncnn,
+                            note=f"Fine-tuned từ dashboard (NCNN) · {len(classes)} class",
+                        ))
+
+                # Priority 2: ONNX FP32 (best.onnx)
+                onnx_fp = weights_dir / "best.onnx"
+                if onnx_fp.is_file():
+                    display_name = base_name if "onnx" in base_name.lower() else f"{base_name} · ONNX ({imgsz})"
+                    register(ModelSpec(
+                        id=_slugify(f"onnx_dashboard_finetuned_{run_dir.name}"),
+                        name=display_name,
+                        family=family,
+                        runtime="onnx",
+                        precision="fp32",
+                        dataset=f"Custom-{len(classes)}",
+                        imgsz=imgsz,
+                        num_classes=len(classes),
+                        classes=list(classes),
+                        path=str(onnx_fp),
+                        group="Fine-tuned trên Dashboard",
+                        size_mb=_file_mb(onnx_fp),
+                        available=has_onnx,
+                        note=f"Fine-tuned từ dashboard (ONNX) · {len(classes)} class",
+                    ))
+
+                # Priority 3: PyTorch (.pt)
+                pt_fp = weights_dir / "best.pt"
+                if pt_fp.is_file():
+                    register(ModelSpec(
+                        id=_slugify(f"pt_dashboard_finetuned_{run_dir.name}"),
+                        name=base_name,
+                        family=family,
+                        runtime="pytorch",
+                        precision="fp32",
+                        dataset=f"Custom-{len(classes)}",
+                        imgsz=imgsz,
+                        num_classes=len(classes),
+                        classes=list(classes),
+                        path=str(pt_fp),
+                        group="Fine-tuned trên Dashboard",
+                        size_mb=_file_mb(pt_fp),
+                        available=has_pt,
+                        note=f"Fine-tuned từ dashboard (.pt) · {len(classes)} class",
+                    ))
 
         self._models = models
 
