@@ -42,6 +42,7 @@ VI_OBJECT_NAMES: Dict[str, str] = {
     "electrical box": "tủ điện",
     "guard rail": "lan can",
     "traffic cone": "cọc chắn",
+    "traffic sign": "biển báo",
     "teraffic barrel": "thùng chắn",
     "fire hydrant": "trụ nước",
     "dustbin": "thùng rác",
@@ -63,7 +64,7 @@ VI_OBJECT_NAMES: Dict[str, str] = {
     "vật cản (siêu âm)": "vật cản",
 }
 
-IGNORED_CLASSES = {"road", "building", "pedestrian crosswalk", "traffic sign", "tree", "traffic light"}
+IGNORED_CLASSES = {"road", "building", "pedestrian crosswalk", "tree", "traffic light"}
 
 ZONE_VI = {"LEFT": "bên trái", "CENTER": "trước mặt", "RIGHT": "bên phải"}
 

@@ -58,6 +58,7 @@ OBSTACLE_WHITELIST: Set[str] = {
     "suitcase",
     "backpack",
     "stop sign",
+    "traffic sign",
     "train",
     # Synthetic / ultrasonic unlabeled obstacle
     "vật cản",
@@ -104,6 +105,7 @@ CLASS_VI_MAP: Dict[str, str] = {
     "suitcase": "Vali",
     "backpack": "Ba lô",
     "stop sign": "Biển dừng",
+    "traffic sign": "Biển báo",
     "vật cản": "Vật cản",
     "vật cản (siêu âm)": "Vật cản",
     "vat can": "Vật cản",

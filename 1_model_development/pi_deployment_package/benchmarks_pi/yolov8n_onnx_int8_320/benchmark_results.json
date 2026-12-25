@@ -1,0 +1,88 @@
+{
+  "yolov8n": {
+    "model": "yolov8n",
+    "status": "valid",
+    "stability_warning": null,
+    "preflight": {
+      "status": "passed",
+      "errors": [],
+      "warnings": [],
+      "platform": "Linux-6.18.50+rpt-rpi-v8-aarch64-with-glibc2.41",
+      "machine": "aarch64",
+      "is_64bit": true,
+      "is_raspberry_pi": true,
+      "cpu_governor": "ondemand",
+      "threads_configured": 4,
+      "initial_temperature_c": 40.89,
+      "free_disk_gb": 40.5,
+      "model_sha256": "34e8fd11c869020e495dd7488ccd7296db5852469ec6ebf74da7b73a7e1dfbc3",
+      "available_providers": [
+        "AzureExecutionProvider",
+        "CPUExecutionProvider"
+      ]
+    },
+    "git_commit": "HEAD",
+    "repeats": [
+      {
+        "repeat": 1,
+        "status": "valid",
+        "invalid_reasons": [],
+        "measured_runs": 300,
+        "latency": {
+          "mean_ms": 112.636,
+          "p50_ms": 106.948,
+          "p95_ms": 145.004,
+          "p99_ms": 173.875
+        },
+        "environment_sample": {
+          "cpu_util_avg": 99.3,
+          "ram_peak_mb": 126.7,
+          "start_temperature_c": 47.23,
+          "end_temperature_c": 52.58,
+          "throttling_code": 0
+        },
+        "raw_csv": "yolov8n_pi_rep1_raw.csv"
+      },
+      {
+        "repeat": 2,
+        "status": "valid",
+        "invalid_reasons": [],
+        "measured_runs": 300,
+        "latency": {
+          "mean_ms": 113.696,
+          "p50_ms": 107.653,
+          "p95_ms": 147.182,
+          "p99_ms": 177.898
+        },
+        "environment_sample": {
+          "cpu_util_avg": 99.8,
+          "ram_peak_mb": 127.2,
+          "start_temperature_c": 52.09,
+          "end_temperature_c": 53.56,
+          "throttling_code": 0
+        },
+        "raw_csv": "yolov8n_pi_rep2_raw.csv"
+      },
+      {
+        "repeat": 3,
+        "status": "valid",
+        "invalid_reasons": [],
+        "measured_runs": 300,
+        "latency": {
+          "mean_ms": 112.598,
+          "p50_ms": 107.039,
+          "p95_ms": 143.869,
+          "p99_ms": 178.037
+        },
+        "environment_sample": {
+          "cpu_util_avg": 100.0,
+          "ram_peak_mb": 127.2,
+          "start_temperature_c": 53.56,
+          "end_temperature_c": 54.53,
+          "throttling_code": 0
+        },
+        "raw_csv": "yolov8n_pi_rep3_raw.csv"
+      }
+    ]
+  }
+}

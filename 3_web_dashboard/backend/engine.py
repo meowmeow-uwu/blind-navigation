@@ -54,6 +54,7 @@ from .hardware.vlm_button import GpioButtonManager
 from .model_registry import ModelRegistry, ModelSpec
 from .tracker_manager import TrackerManager
 from .tts_cache import LazyNeuralTTSCache
+from .onnx_fall_adapter import OnnxFallAdapter
 
 logger = logging.getLogger("blindnav.engine")
 
@@ -407,6 +408,7 @@ CLASS_VI_MAP: Dict[str, str] = {
     "electrical box": "Tủ điện",
     "guard rail": "Lan can",
     "traffic cone": "Cọc chắn",
+    "traffic sign": "Biển báo",
     "teraffic barrel": "Thùng chắn",
     "fire hydrant": "Trụ nước",
     "dustbin": "Thùng rác",
@@ -429,7 +431,7 @@ CLASS_VI_MAP: Dict[str, str] = {
 }
 
 # Background/non-actionable classes that should NEVER spam voice guidance
-NON_OBSTACLE_CLASSES = {"road", "building", "pedestrian crosswalk", "traffic sign", "tree", "traffic light"}
+NON_OBSTACLE_CLASSES = {"road", "building", "pedestrian crosswalk", "tree", "traffic light"}
 
 
 def _vi_label(name: str) -> str:
@@ -785,22 +787,32 @@ class EdgePipelineEngine:
             if FallDetector is not None
             else None
         )
-        self._ens_fall = (
-            EnsembleFallDetector(
-                mdl_p=mdl_cfg,
-                scl_p=scl_cfg,
-                axs_p=axs_cfg,
-                thr=float(cfg.get("fall_ml_threshold", fall_ml_cfg.get("threshold", 0.60))),
-                hit_n=int(cfg.get("fall_ml_consec_hits", fall_ml_cfg.get("consec_hits", 2))),
-                str_s=float(cfg.get("fall_ml_stride_s", fall_ml_cfg.get("stride_s", 0.50))),
-                cld_s=float(fall_ml_cfg.get("cooldown_s", 10.0)),
-                win_n=int(fall_ml_cfg.get("window_size", 128)),
-                fs=float(mpu_cfg.get("sample_rate_hz", 50)),
-                on_fl=self._on_ml_fall,
-            )
-            if EnsembleFallDetector is not None
-            else None
+        # self._ens_fall = (
+        #     EnsembleFallDetector(
+        #         mdl_p=mdl_cfg,
+        #         scl_p=scl_cfg,
+        #         axs_p=axs_cfg,
+        #         thr=float(cfg.get("fall_ml_threshold", fall_ml_cfg.get("threshold", 0.60))),
+        #         hit_n=int(cfg.get("fall_ml_consec_hits", fall_ml_cfg.get("consec_hits", 2))),
+        #         str_s=float(cfg.get("fall_ml_stride_s", fall_ml_cfg.get("stride_s", 0.50))),
+        #         cld_s=float(fall_ml_cfg.get("cooldown_s", 10.0)),
+        #         win_n=int(fall_ml_cfg.get("window_size", 128)),
+        #         fs=float(mpu_cfg.get("sample_rate_hz", 50)),
+        #         on_fl=self._on_ml_fall,
+        #     )
+        #     if EnsembleFallDetector is not None
+        #     else None
+        # )
+        fall_onnx_dir = Path(cfg.get("fall_onnx_dir") or (Path(__file__).resolve().parents[1] / "fall_onnx"))
+        self._ens_fall = OnnxFallAdapter(
+            fall_onnx_dir,
+            model_key="primary_model",
+            thr=None,  # tự đọc ms_lstm_nores_prob (0.9624) từ model_config.json
+            cooldown_s=float(fall_ml_cfg.get("cooldown_s", 10.0)),
+            num_threads=1,
+            on_fl=self._on_ml_fall,
         )
+
         self._sos_event: Optional[Dict[str, Any]] = None
         self._sos_latest_image_path: Optional[Path] = None
         self._last_sos_alarm_ts: float = 0.0
@@ -912,9 +924,14 @@ class EdgePipelineEngine:
             return
         if self._fall_mode not in ("hybrid", "ml"):
             return
-        if self._fall_detector.trigger_ml_fall(prob, impact_g=float(info.get("impact_g", 0.0))):
-            self.events.log("IMU", "WARN", f"AI Ensemble phát hiện té ngã (p={prob:.3f}, impact={info.get('impact_g', 0)}g)")
-
+        tilt_deg = float(info.get("delta_theta_deg", 0.0))
+        impact_g = float(info.get("impact_g", 0.0))
+        if self._fall_detector.trigger_ml_fall(prob, impact_g=impact_g, tilt_deg=tilt_deg):
+            self.events.log(
+                "IMU",
+                "WARN",
+                f"AI Fall ONNX phát hiện té ngã (p={prob:.3f}, impact={impact_g:.2f}g, tilt={tilt_deg:.1f}°)",
+            )
     def _on_imu_sample(self, sample) -> None:
         use_ml = self._ens_fall is not None and self._ens_fall.ok and self._fall_mode in ("hybrid", "ml")
         if self._ens_fall is not None and self._fall_mode in ("hybrid", "ml"):
@@ -1208,6 +1225,23 @@ class EdgePipelineEngine:
             self._sos_acked_by = ""
             self._sos_acked_ts = 0.0
             self._last_sos_alarm_ts = time.time()
+        try:
+            SOS_EVENTS_DIR.mkdir(parents=True, exist_ok=True)
+            fall_prob = float(info.get("ml_prob", info.get("probability", 1.0 if info.get("source") == "manual" else 0.0)))
+            hist_rec = {
+                "id": f"fall_{int(time.time() * 1000)}",
+                "at": iso_ts,
+                "place_name": "",
+                "lat": round(lat, 6),
+                "lng": round(lon, 6),
+                "probability": round(fall_prob, 3),
+                "acked": False,
+                "snapshot_path": snapshot_path_str or "/api/sos/latest_image",
+            }
+            with (SOS_EVENTS_DIR / "fall_history.jsonl").open("a", encoding="utf-8") as fh:
+                fh.write(json.dumps(hist_rec, ensure_ascii=False) + "\n")
+        except Exception as exc:
+            self.events.log("IMU", "WARN", f"Không ghi được lịch sử té ngã: {exc}")
             self._last_sos_repeat_tts_ts = time.time()
             self._alert_seq += 1
             self._alerts.appendleft({

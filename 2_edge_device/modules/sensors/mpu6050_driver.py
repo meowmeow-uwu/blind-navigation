@@ -1110,13 +1110,7 @@ class MPU6050Driver:
         if count == 0:
             return False
         self._gyro_bias = [s / count for s in sum_g]
-        mean_a = [s / count for s in sum_a]
-        dom_idx = max(range(3), key=lambda i: abs(mean_a[i]))
-        dom_sgn = 1.0 if mean_a[dom_idx] >= 0.0 else -1.0
-        self._accel_bias = [
-            mean_a[i] - (dom_sgn if i == dom_idx else 0.0)
-            for i in range(3)
-        ]
+        self._accel_bias = [0.0, 0.0, 0.0]
         self.calibrated = True
         return True
 
@@ -1428,8 +1422,8 @@ class MPU6050Driver:
 
     def _loop(self) -> None:
         fail_count = 0
+        next_t = time.monotonic()
         while self._running:
-            t0 = time.perf_counter()
             if self._bus is None:
                 break
             try:
@@ -1458,8 +1452,12 @@ class MPU6050Driver:
                     self.status = "warning"
                     self.message = f"Mất kết nối I2C MPU-6050 ({exc}). Chuyển sang dự phòng."
                     break
-            elapsed = time.perf_counter() - t0
-            time.sleep(max(0.002, self.sample_interval - elapsed))
+            next_t += self.sample_interval
+            sleep_s = next_t - time.monotonic()
+            if sleep_s > 0.0:
+                time.sleep(sleep_s)
+            elif sleep_s < -0.2:
+                next_t = time.monotonic()
 
     def stop(self) -> None:
         self._running = False

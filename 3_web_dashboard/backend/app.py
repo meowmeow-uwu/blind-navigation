@@ -31,6 +31,7 @@ from .model_registry import check_runtime_available
 from .training import (MAX_UPLOAD_BYTES, MAX_UPLOAD_IMAGES, SUPPORTED_IMAGE_SUFFIXES,
                        TrainingManager, parse_new_annotations, parse_text_prompts)
 
+
 logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s | %(levelname)-7s | %(name)s | %(message)s",
@@ -170,10 +171,13 @@ class SettingsUpdateRequest(BaseModel):
 # Lifespan & FastAPI App
 # ------------------------------------------------------------------
 @asynccontextmanager
-async def lifespan(_app: FastAPI):
+async def lifespan(app: FastAPI):
     engine.start()
-    yield
-    engine.stop()
+    app.state.engine = engine
+    try:
+        yield
+    finally:
+        engine.stop()
 
 
 app = FastAPI(
@@ -455,6 +459,46 @@ async def hardware_status():
 @app.get("/api/sos/status")
 async def sos_status():
     return {"ok": True, **engine.get_sos_status()}
+
+
+@app.get("/api/trips")
+async def list_trips(limit: int = Query(50, ge=1, le=200)):
+    _ = limit
+    return {"ok": True, "trips": []}
+
+
+@app.get("/api/falls/history")
+async def falls_history(limit: int = Query(50, ge=1, le=200)):
+    import json
+    from .engine import SOS_EVENTS_DIR
+    hist_file = SOS_EVENTS_DIR / "fall_history.jsonl"
+    events: List[Dict[str, Any]] = []
+    if hist_file.exists():
+        try:
+            lines = hist_file.read_text(encoding="utf-8").splitlines()
+            for line in reversed(lines):
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    item = json.loads(line)
+                    if isinstance(item, dict):
+                        events.append({
+                            "id": item.get("id", ""),
+                            "at": item.get("at", ""),
+                            "place_name": item.get("place_name", ""),
+                            "lat": item.get("lat"),
+                            "lng": item.get("lng"),
+                            "probability": item.get("probability"),
+                            "acked": bool(item.get("acked", False)),
+                        })
+                except Exception:
+                    continue
+                if len(events) >= limit:
+                    break
+        except Exception:
+            events = []
+    return {"ok": True, "events": events}
 
 
 @app.post("/api/sos/cancel")

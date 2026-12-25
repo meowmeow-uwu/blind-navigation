@@ -1,0 +1,68 @@
+{
+  "demo_mode": false,
+  "fs_hz": 50,
+  "window_samples": 150,
+  "subjects": {
+    "train": [
+      "SA02",
+      "SA03",
+      "SA06",
+      "SA07",
+      "SA10",
+      "SA11",
+      "SA12",
+      "SA13",
+      "SA14",
+      "SA15",
+      "SA16",
+      "SA17",
+      "SA18",
+      "SA20",
+      "SA22",
+      "SA23",
+      "SE01",
+      "SE02",
+      "SE03",
+      "SE04",
+      "SE05",
+      "SE06",
+      "SE08",
+      "SE10",
+      "SE13",
+      "SE14"
+    ],
+    "valid": [
+      "SA05",
+      "SA08",
+      "SA19",
+      "SE07",
+      "SE09"
+    ],
+    "test": [
+      "SA01",
+      "SA04",
+      "SA09",
+      "SA21",
+      "SE11",
+      "SE12",
+      "SE15"
+    ]
+  },
+  "counts": {
+    "train": {
+      "total": 38535,
+      "fall": 6365,
+      "adl": 32170
+    },
+    "valid": {
+      "total": 6377,
+      "fall": 225,
+      "adl": 6152
+    },
+    "test": {
+      "total": 8879,
+      "fall": 300,
+      "adl": 8579
+    }
+  }
+}

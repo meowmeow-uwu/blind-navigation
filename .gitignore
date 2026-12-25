@@ -241,3 +241,23 @@ runs/
 Kịch bản /
 .DS_Store
 *.zip
+# Archives, logs & TTS cache
+*.tar.gz
+logs/
+audio_cache/lazy/
+
+# Calibration backups
+*.bak.json
+
+# Chỉ chặn file nặng/nhị phân; giữ lại csv/json/png báo cáo trong fall_detection_out/
+*.onnx
+*.pt
+*.pth
+*.pkl
+*.bin
+*.param
+1_model_development/fall_detection_out/checkpoints/
+
+# Gói deploy trùng lặp & symlink trên Pi
+#1_model_development/pi_deployment_package/
+3_web_dashboard/fall_onnx
