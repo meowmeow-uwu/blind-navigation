@@ -604,9 +604,16 @@ class KaggleTrainingBackend:
             encoding="utf-8",
         )
 
-        res = self.run_cli(["kernels", "push", "-p", str(staging_kernel_dir)], timeout=180.0)
-        if res.returncode != 0:
-            raise RuntimeError(f"Kaggle kernels push ({stage}) thất bại: {(res.stderr or res.stdout).strip()}")
+        last_err = ""
+        for attempt in range(1, 4):
+            res = self.run_cli(["kernels", "push", "-p", str(staging_kernel_dir)], timeout=180.0)
+            if res.returncode == 0:
+                break
+            last_err = (res.stderr or res.stdout).strip()
+            if attempt < 3:
+                time.sleep(5.0)
+        else:
+            raise RuntimeError(f"Kaggle kernels push ({stage}) thất bại sau 3 lần thử: {last_err}")
         return kernel_slug
 
     def get_kernel_status(self, kernel_slug: str) -> str:
@@ -1215,7 +1222,7 @@ class TrainingManager:
                 job_config = {
                     "job_id": job_id,
                     "base_weights_file": ctx["base_weights_file"],
-                    "world_weights_file": "yolov8s-worldv2.pt",
+                    "world_weights_file": "yolov8m-worldv2.pt",
                     "class_names": ctx["class_names"],
                     "existing_count": ctx["existing_count"],
                     "text_prompts": ctx["text_prompts"],
@@ -1491,7 +1498,7 @@ class TrainingManager:
                 weights = Path(
                     os.environ.get(
                         "BLINDNAV_YOLO_WORLD_WEIGHTS",
-                        str(MODEL_DEV_DIR / "weights" / "yolov8s-worldv2.pt"),
+                        str(MODEL_DEV_DIR / "weights" / "yolov8m-worldv2.pt"),
                     )
                 )
                 weights.parent.mkdir(parents=True, exist_ok=True)

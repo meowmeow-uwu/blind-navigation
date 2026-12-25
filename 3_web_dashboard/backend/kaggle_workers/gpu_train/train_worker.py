@@ -236,7 +236,7 @@ def _prepare_dataset_manual(
         results = base_model.predict(
             source=str(source_path),
             imgsz=imgsz,
-            conf=0.20,
+            conf=0.45,
             verbose=False,
             save=False,
         )
@@ -287,8 +287,16 @@ def _prepare_dataset_reviewed_autolabel(
 ) -> tuple[Path, int]:
     """Build YOLO dataset for mode='reviewed_autolabel' directly from approved labels_bundle.zip."""
     labels_zip = input_dir / "labels_bundle.zip"
+    unpacked_dir = input_dir / "labels_bundle"
+    if not labels_zip.is_file() and unpacked_dir.is_dir():
+        # Kaggle CLI --dir-mode zip tự bung nén labels_bundle.zip thành thư mục labels_bundle/ (input chỉ đọc nên lưu zip vào WORKING_DIR)
+        labels_zip = WORKING_DIR / "labels_bundle.zip"
+        with zipfile.ZipFile(labels_zip, "w", compression=zipfile.ZIP_DEFLATED) as zf:
+            for item in unpacked_dir.rglob("*"):
+                if item.is_file():
+                    zf.write(item, arcname=item.relative_to(unpacked_dir))
     if not labels_zip.is_file():
-        raise FileNotFoundError(f"Không tìm thấy {labels_zip} cho chế độ reviewed_autolabel.")
+        raise FileNotFoundError(f"Không tìm thấy {labels_zip} hoặc thư mục {unpacked_dir} cho chế độ reviewed_autolabel.")
 
     extracted_labels_dir = WORKING_DIR / "_extracted_reviewed_labels"
     if extracted_labels_dir.exists():

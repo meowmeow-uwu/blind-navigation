@@ -245,7 +245,7 @@ def main() -> None:
     config: dict[str, Any] = json.loads(config_path.read_text(encoding="utf-8"))
     job_id = str(config["job_id"])
     base_weights_file = str(config["base_weights_file"])
-    world_weights_file = str(config.get("world_weights_file") or "yolov8s-worldv2.pt")
+    world_weights_file = str(config.get("world_weights_file") or "yolov8m-worldv2.pt")
     class_names: list[str] = list(config["class_names"])
     existing_count: int = int(config["existing_count"])
     text_prompts: list[str] = list(config.get("text_prompts") or [])
@@ -326,7 +326,7 @@ def main() -> None:
             base_results = base_model.predict(
                 source=str(source_path),
                 imgsz=imgsz,
-                conf=0.20,
+                conf=0.45,
                 verbose=False,
                 save=False,
             )
