@@ -2,6 +2,7 @@
 model_registry.py - Tự động phát hiện ĐẦY ĐỦ toàn bộ model YOLO trong workspace
 ===============================================================================
 Quét tất cả các nguồn model thực tế:
+- `1_model_development/new_fine_tuning/best_models/*` (ROD-29 mới nhất: NCNN / ONNX INT8 / ONNX FP32 / PT)
 - `1_model_development/weights/ncnn` (ROD-25 NCNN 320 & 640)
 - `1_model_development/weights/improved` (KD+SAT NCNN, ONNX FP32 & INT8)
 - `1_model_development/weights/int8` & `weights/onnx` (ROD-25 & COCO-80 320/640)
@@ -25,7 +26,14 @@ from typing import Dict, List, Optional
 
 import yaml
 
-from .config import COCO_CLASSES, EDGE_DEVICE_DIR, MODEL_DEV_DIR, ROD_CLASSES, WORKSPACE_ROOT
+from .config import (
+    COCO_CLASSES,
+    EDGE_DEVICE_DIR,
+    MODEL_DEV_DIR,
+    ROD_29_CLASSES,
+    ROD_CLASSES,
+    WORKSPACE_ROOT,
+)
 
 logger = logging.getLogger("blindnav.models")
 
@@ -59,7 +67,7 @@ class ModelSpec:
     family: str
     runtime: str        # "ncnn" | "onnx" | "pytorch"
     precision: str      # "fp32" | "int8"
-    dataset: str        # "ROD-25" | "COCO-80"
+    dataset: str        # "ROD-29" | "ROD-25" | "COCO-80"
     imgsz: int
     num_classes: int
     classes: List[str]
@@ -137,14 +145,15 @@ def _slugify(value: str) -> str:
 
 
 GROUP_ORDER = {
-    "NCNN · ROD-25 (Khuyên dùng Pi 4)": 0,
-    "Improved KD+SAT (ROD-25)": 1,
-    "ONNX INT8 · ROD-25": 2,
-    "ONNX FP32 · ROD-25": 3,
-    "COCO-80 (NCNN / ONNX)": 4,
-    "ROD Paper (NCNN / ONNX)": 5,
-    "PyTorch (.pt)": 6,
-    "Fine-tuned trên Dashboard": 7,
+    "Fine-tuned ROD-29 (Mới nhất · Khuyên dùng Pi 4)": 0,
+    "NCNN · ROD-25 (Khuyên dùng Pi 4)": 1,
+    "Improved KD+SAT (ROD-25)": 2,
+    "ONNX INT8 · ROD-25": 3,
+    "ONNX FP32 · ROD-25": 4,
+    "COCO-80 (NCNN / ONNX)": 5,
+    "ROD Paper (NCNN / ONNX)": 6,
+    "PyTorch (.pt)": 7,
+    "Fine-tuned trên Dashboard": 8,
 }
 
 
@@ -180,6 +189,111 @@ class ModelRegistry:
             spec.id = mid
             models[mid] = spec
 
+        # 0) New fine-tuning ROD-29 models in 1_model_development/new_fine_tuning/best_models/*/
+        new_ft_dir = MODEL_DEV_DIR / "new_fine_tuning" / "best_models"
+        if new_ft_dir.exists():
+            grp_29 = "Fine-tuned ROD-29 (Mới nhất · Khuyên dùng Pi 4)"
+            for model_dir in sorted(new_ft_dir.iterdir()):
+                if not model_dir.is_dir():
+                    continue
+                family = _infer_family(model_dir.name)
+                imgsz = 320
+                classes = list(ROD_29_CLASSES)
+
+                # Prefer metadata from NCNN folder if present
+                ncnn_sub = model_dir / "best_ncnn_fp32"
+                if not ncnn_sub.is_dir():
+                    ncnn_candidates = sorted(model_dir.glob("*ncnn*"))
+                    ncnn_sub = next((p for p in ncnn_candidates if p.is_dir()), ncnn_sub)
+
+                if ncnn_sub.is_dir():
+                    param = ncnn_sub / "model.ncnn.param"
+                    binf = ncnn_sub / "model.ncnn.bin"
+                    if param.is_file() and binf.is_file():
+                        imgsz, meta_classes = _read_ncnn_metadata(ncnn_sub)
+                        if meta_classes:
+                            classes = meta_classes
+                        ds_tag = f"ROD-{len(classes)}"
+                        register(ModelSpec(
+                            id=_slugify(f"ncnn_{family}_rod{len(classes)}_{imgsz}_fp32"),
+                            name=f"{family} · {ds_tag} · NCNN FP32 ({imgsz})",
+                            family=family,
+                            runtime="ncnn",
+                            precision="fp32",
+                            dataset=ds_tag,
+                            imgsz=imgsz,
+                            num_classes=len(classes),
+                            classes=list(classes),
+                            path=str(ncnn_sub),
+                            group=grp_29,
+                            param_path=str(param),
+                            bin_path=str(binf),
+                            size_mb=round(_file_mb(param) + _file_mb(binf), 2),
+                            available=has_ncnn,
+                            recommended=(family == "YOLO26n" and imgsz == 320),
+                            note="Fine-tune 29 lớp (+Board, Door, Road Barrier, Table) · NCNN tối ưu Pi 4",
+                        ))
+
+                ds_tag = f"ROD-{len(classes)}"
+                onnx_int8 = model_dir / "best_int8.onnx"
+                if onnx_int8.is_file():
+                    register(ModelSpec(
+                        id=_slugify(f"onnx_{family}_rod{len(classes)}_{imgsz}_int8"),
+                        name=f"{family} · {ds_tag} · ONNX INT8 ({imgsz})",
+                        family=family,
+                        runtime="onnx",
+                        precision="int8",
+                        dataset=ds_tag,
+                        imgsz=imgsz,
+                        num_classes=len(classes),
+                        classes=list(classes),
+                        path=str(onnx_int8),
+                        group=grp_29,
+                        size_mb=_file_mb(onnx_int8),
+                        available=has_onnx,
+                        recommended=(family == "YOLO26n" and imgsz == 320 and not has_ncnn),
+                        note="Fine-tune 29 lớp · Static QDQ INT8 nhẹ & nhanh",
+                    ))
+
+                onnx_fp32 = model_dir / "best.onnx"
+                if onnx_fp32.is_file():
+                    register(ModelSpec(
+                        id=_slugify(f"onnx_{family}_rod{len(classes)}_{imgsz}_fp32"),
+                        name=f"{family} · {ds_tag} · ONNX FP32 ({imgsz})",
+                        family=family,
+                        runtime="onnx",
+                        precision="fp32",
+                        dataset=ds_tag,
+                        imgsz=imgsz,
+                        num_classes=len(classes),
+                        classes=list(classes),
+                        path=str(onnx_fp32),
+                        group=grp_29,
+                        size_mb=_file_mb(onnx_fp32),
+                        available=has_onnx,
+                        recommended=False,
+                        note="Fine-tune 29 lớp · ONNX FP32",
+                    ))
+
+                pt_fp = model_dir / "best.pt"
+                if pt_fp.is_file():
+                    register(ModelSpec(
+                        id=_slugify(f"pt_{family}_rod{len(classes)}_{imgsz}_fp32"),
+                        name=f"{family} · {ds_tag} · PyTorch (.pt)",
+                        family=family,
+                        runtime="pytorch",
+                        precision="fp32",
+                        dataset=ds_tag,
+                        imgsz=imgsz,
+                        num_classes=len(classes),
+                        classes=list(classes),
+                        path=str(pt_fp),
+                        group="PyTorch (.pt)",
+                        size_mb=_file_mb(pt_fp),
+                        available=has_pt,
+                        note="Fine-tune 29 lớp (.pt)" + ("" if has_pt else " (cần ultralytics)"),
+                    ))
+
         # 1) NCNN ROD models in 1_model_development/weights/ncnn/*/
         ncnn_dir = MODEL_DEV_DIR / "weights" / "ncnn"
         if ncnn_dir.exists():
@@ -194,7 +308,7 @@ class ModelRegistry:
                 family = _infer_family(sub.name)
                 dataset = "ROD-25" if len(classes) == 25 else f"COCO-{len(classes)}"
                 mid = _slugify(f"ncnn_{family}_{'rod' if len(classes) == 25 else 'coco'}_{imgsz}_fp32")
-                is_rec = (family == "YOLOv8n" and imgsz == 320 and len(classes) == 25)
+                is_rec = False
                 register(ModelSpec(
                     id=mid,
                     name=f"{family} · {dataset} · NCNN FP32 ({imgsz})",
@@ -304,7 +418,7 @@ class ModelRegistry:
                     group=grp,
                     size_mb=_file_mb(fp),
                     available=has_onnx,
-                    recommended=(family == "YOLO26n" and precision == "int8" and imgsz == 320 and not has_ncnn),
+                    recommended=False,
                     note=(
                         "Lượng tử hóa INT8, nhẹ và nhanh" if precision == "int8"
                         else ("Pretrained COCO-80" if is_pretrained_coco else "Fine-tuned ROD-25 FP32")
@@ -610,6 +724,8 @@ class ModelRegistry:
             return None
         for pred in (
             lambda m: m.recommended,
+            lambda m: m.runtime == "ncnn" and m.imgsz == 320 and m.dataset == "ROD-29",
+            lambda m: m.runtime == "onnx" and m.imgsz == 320 and m.dataset == "ROD-29",
             lambda m: m.runtime == "ncnn" and m.imgsz == 320 and m.dataset == "ROD-25",
             lambda m: m.runtime == "ncnn" and m.imgsz == 320,
             lambda m: m.runtime == "onnx" and m.imgsz == 320 and m.dataset == "ROD-25",

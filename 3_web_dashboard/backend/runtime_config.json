@@ -1,6 +1,6 @@
 {
   "device_name": "BlindNav-Pi4-01",
-  "model_id": "ncnn_yolo26n_kdsat_320_fp32",
+  "model_id": "ncnn_yolo26n_rod29_320_fp32",
   "tracker_id": "edge_bytetrack",
   "conf_threshold": 0.5,
   "per_class_conf_enabled": true,
@@ -41,7 +41,7 @@
   "ultrasonic_beam_angle_deg": 30.0,
   "ultrasonic_poll_rate_hz": 15,
   "emergency_distance_m": 1.0,
-  "distance_mode": "camera_only",
+  "distance_mode": "auto_fusion",
   "gps_port": "auto",
   "gps_baudrate": 9600,
   "home_lat": 16.073869,

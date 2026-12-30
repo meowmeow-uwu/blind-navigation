@@ -2,10 +2,11 @@
 detectors.py - Bộ suy luận hợp nhất (ONNX FP32/INT8 + NCNN ROD/COCO-DFL + Fallback)
 ===================================================================================
 Hỗ trợ đầy đủ mọi định dạng output thực tế trong repo:
+- ONNX [1, 33, N]  -> ROD-29 chuẩn [cx, cy, w, h, cls0..cls28]
 - ONNX [1, 29, N]  -> ROD-25 chuẩn [cx, cy, w, h, cls0..cls24]
 - ONNX [1, 84, N]  -> COCO-80 chuẩn [cx, cy, w, h, cls0..cls79]
 - ONNX [1, 300, 6] -> YOLO26n end-to-end NMS-free [x1, y1, x2, y2, conf, cls_id]
-- NCNN in0/out0   -> ROD-25 [29, N] hoặc [300, 6]
+- NCNN in0/out0   -> ROD-29 [33, N], ROD-25 [29, N] hoặc [300, 6]
 - NCNN images/out  -> COCO-80 DFL [N, 144] (từ 2_edge_device)
 """
 
@@ -19,7 +20,7 @@ from typing import Any, Dict, List, Optional, Tuple
 import cv2
 import numpy as np
 
-from .config import COCO_CLASSES, ROD_CLASSES
+from .config import COCO_CLASSES, ROD_29_CLASSES, ROD_CLASSES
 from .exceptions import InferenceError, ModelLoadError
 from .model_registry import ModelSpec
 
@@ -141,6 +142,8 @@ def _decode_standard_yolo(
     palette = classes
     if num_out_cls == 80 and len(classes) != 80:
         palette = COCO_CLASSES
+    elif num_out_cls == 29 and len(classes) != 29:
+        palette = ROD_29_CLASSES
     elif num_out_cls == 25 and len(classes) != 25:
         palette = ROD_CLASSES
 
@@ -310,7 +313,7 @@ class UniversalOnnxDetector(BaseEdgeDetector):
 
 
 class UniversalNcnnDetector(BaseEdgeDetector):
-    """Hỗ trợ cả NCNN ROD-25 (in0/out0) lẫn NCNN Edge COCO-80 DFL (images/output)."""
+    """Hỗ trợ cả NCNN ROD-29/ROD-25 (in0/out0) lẫn NCNN Edge COCO-80 DFL (images/output)."""
 
     def __init__(
         self,

@@ -57,6 +57,14 @@ ROD_CLASSES: List[str] = [
     "Bicycle Rack",
 ]
 
+ROD_29_CLASSES: List[str] = [
+    *ROD_CLASSES,
+    "Board",         # 25
+    "Door",          # 26
+    "Road Barrier",  # 27
+    "Table",         # 28
+]
+
 COCO_CLASSES: List[str] = [
     "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat", "traffic light",
     "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat", "dog", "horse", "sheep", "cow",
@@ -78,6 +86,7 @@ DEFAULT_CLASS_DANGER_WEIGHTS: Dict[str, float] = {
     "bicycle": 0.80,
     "bike": 0.80,
     "manhole": 0.88,
+    "road barrier": 0.80,
     "guard rail": 0.72,
     "electrical pole": 0.80,
     "pole": 0.80,
@@ -86,6 +95,9 @@ DEFAULT_CLASS_DANGER_WEIGHTS: Dict[str, float] = {
     "person": 0.75,
     "dog": 0.70,
     "fire hydrant": 0.65,
+    "door": 0.65,
+    "table": 0.60,
+    "board": 0.55,
     "dustbin": 0.55,
     "bench": 0.55,
     "chair": 0.50,
@@ -117,6 +129,10 @@ DEFAULT_PER_CLASS_CONF: Dict[str, float] = {
     "bicycle": 0.45,
     "dog": 0.45,
     "guard rail": 0.45,
+    "road barrier": 0.45,
+    "door": 0.48,
+    "table": 0.48,
+    "board": 0.48,
     "dustbin": 0.48,
     "tree": 0.50,
     "chair": 0.48,
@@ -130,7 +146,7 @@ DEFAULT_PER_CLASS_CONF: Dict[str, float] = {
 
 DEFAULT_SETTINGS: Dict[str, Any] = {
     "device_name": os.getenv("BLINDNAV_DEVICE_NAME", "BlindNav-Pi4-01"),
-    "model_id": os.getenv("BLINDNAV_MODEL_ID", "ncnn_yolo26n_kdsat_320_fp32"),
+    "model_id": os.getenv("BLINDNAV_MODEL_ID", "ncnn_yolo26n_rod29_320_fp32"),
     "tracker_id": os.getenv("BLINDNAV_TRACKER_ID", "edge_bytetrack"),
     "conf_threshold": 0.50,
     "per_class_conf_enabled": True,
