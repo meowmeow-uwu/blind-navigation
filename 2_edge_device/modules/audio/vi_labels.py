@@ -50,6 +50,9 @@ OBSTACLE_WHITELIST: Set[str] = {
     "fence",
     "dog",
     "bicycle rack",
+    # ROD-29 bổ sung
+    "board",
+    "road barrier",
     # COCO-80 bổ sung
     "couch",
     "bed",
@@ -84,6 +87,8 @@ CLASS_VI_MAP: Dict[str, str] = {
     "electrical box": "Tủ điện",
     "guard rail": "Lan can",
     "fence": "Hàng rào",
+    "road barrier": "Rào chắn",
+    "board": "Bảng",
     "traffic cone": "Cọc chắn",
     "teraffic barrel": "Thùng chắn",
     "traffic barrel": "Thùng chắn",
