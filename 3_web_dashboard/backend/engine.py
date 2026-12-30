@@ -2908,17 +2908,6 @@ class EdgePipelineEngine:
             cv2.rectangle(out, (x1, ty - th - 6), (x1 + tw + 8, ty), color, -1)
             cv2.putText(out, label, (x1 + 4, ty - 4), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (10, 14, 22), 1, cv2.LINE_AA)
 
-        # HUD top bar
-        overlay = out.copy()
-        cv2.rectangle(overlay, (0, 0), (w, 30), (10, 14, 24), -1)
-        cv2.addWeighted(overlay, 0.72, out, 0.28, 0, out)
-        mdl_lbl = f"{spec.family} {spec.runtime.upper()} {spec.imgsz}" if spec else "NO MODEL"
-        trk_lbl = self.tracker.tracker_id
-        dm_tag = {"ultrasonic_only": "US", "camera_only": "CAM", "auto_fusion": "AUTO"}.get(self._distance_mode, "US")
-        us_lbl = f"{us_dist:.2f}m" if us_dist is not None else "--"
-        hud = f"{mdl_lbl} | {trk_lbl} | {fps:.1f} FPS ({inf_ms:.0f}ms) | [{dm_tag}] US {us_lbl}"
-        cv2.putText(out, hud, (10, 20), cv2.FONT_HERSHEY_SIMPLEX, 0.48, (220, 240, 255), 1, cv2.LINE_AA)
-
         # Warning badge if any hardware is degraded
         if self.camera.simulated or self.ultrasonic.simulated or self.gps.simulated:
             degraded_parts = []
