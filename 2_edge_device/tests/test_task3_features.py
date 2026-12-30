@@ -250,7 +250,7 @@ def test_offline_native_wav_cache_covers_all_urgent_phrases():
 
     urgent_phrases = [
         "Dừng lại!",
-        "Phát hiện té ngã! Lắc đầu để hủy trong 10 giây.",
+        "Phát hiện té ngã! Bấm nút để hủy trong 10 giây.",
         "Đã hủy cảnh báo",
         "Đã gửi tín hiệu cấp cứu",
         "Đã phát hiện té ngã! Cần trợ giúp khẩn cấp!",

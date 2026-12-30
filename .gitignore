@@ -261,3 +261,4 @@ audio_cache/lazy/
 # Gói deploy trùng lặp & symlink trên Pi
 #1_model_development/pi_deployment_package/
 3_web_dashboard/fall_onnx
+3_web_dashboard/backend/users.json

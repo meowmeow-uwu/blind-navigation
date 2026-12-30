@@ -485,3 +485,34 @@ html[data-theme="dark"][data-bg-style="antigravity"] .hdr{background:rgba(7,11,2
 	.imu-cal-layout{grid-template-columns:1fr}
 	.imu-cal-3d-slot .crd{position:static}
 }
+
+/* ===== AUTH GATE & USER SIMPLE VIEW ===== */
+.auth-gate{position:fixed;inset:0;z-index:280;display:grid;place-items:center;padding:20px;background:rgba(15,23,42,.38);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
+[data-theme="dark"] .auth-gate{background:rgba(6,10,20,.62)}
+.auth-card{width:100%;max-width:410px;border-radius:20px;padding:26px;background:var(--srf);border:1px solid var(--bd);box-shadow:var(--shd);display:flex;flex-direction:column;gap:16px}
+.auth-hd{display:flex;align-items:center;justify-content:space-between;gap:10px}
+.auth-form{display:flex;flex-direction:column;gap:12px}
+.auth-submit{width:100%;padding:10px 14px;font-size:14px;margin-top:4px}
+.auth-err{padding:9px 12px;border-radius:10px;font-size:12.5px;font-weight:600;background:rgba(239,68,68,.14);border:1px solid rgba(239,68,68,.4);color:#dc2626}
+[data-theme="dark"] .auth-err{color:#fca5a5}
+.auth-note{font-size:12px;line-height:1.45;text-align:center}
+
+.u-status-grid{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.u-stat-box{padding:12px 14px;border-radius:12px;background:var(--srf-in);border:1px solid var(--bd);display:flex;flex-direction:column;gap:3px}
+.u-stat-box span{font-size:11.5px;color:var(--mt)}
+.u-stat-box strong{font-size:15px;color:var(--tx)}
+.u-quick-links{display:flex;gap:8px;flex-wrap:wrap;margin-top:12px}
+
+.u-cfg-wrap{max-width:640px}
+.u-cfg-item{padding:16px 0;border-bottom:1px solid var(--bd)}
+.u-cfg-top{display:flex;align-items:center;justify-content:space-between;gap:12px;margin-bottom:8px}
+.u-range{width:100%;accent-color:var(--pri);cursor:pointer}
+.u-toggle-row{display:flex;align-items:center;justify-content:space-between;gap:16px;cursor:pointer}
+.u-toggle-row input[type="checkbox"]{width:20px;height:20px;accent-color:var(--pri);cursor:pointer;flex-shrink:0}
+.u-inline-save{display:flex;gap:8px;align-items:center}
+.u-inline-save input{flex:1}
+
+@media(max-width:600px){
+	.u-status-grid{grid-template-columns:1fr}
+	.auth-card{padding:20px}
+}

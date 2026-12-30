@@ -36,6 +36,14 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
+from .auth import (
+    AuthManager,
+    SESSION_COOKIE_NAME,
+    SESSION_TTL_S,
+    USER_WRITE_SETTINGS_KEYS,
+    filter_settings_for_role,
+    filter_telemetry_for_user,
+)
 from .config import FRONTEND_DIR, MODEL_DEV_DIR
 from .engine import EdgePipelineEngine
 from .exceptions import EdgeAppError
@@ -56,8 +64,14 @@ logging.basicConfig(
 )
 logger = logging.getLogger("blindnav.api")
 
+auth_manager = AuthManager()
 engine = EdgePipelineEngine()
 training_manager = TrainingManager(engine.registry, lambda model_id: engine.select_model(model_id))
+
+
+class LoginRequest(BaseModel):
+    username: str = Field(..., min_length=1, max_length=64)
+    password: str = Field(..., min_length=1, max_length=128)
 
 
 # ------------------------------------------------------------------
@@ -110,7 +124,7 @@ class DistanceModeRequest(BaseModel):
 
 
 class SosSimulateRequest(BaseModel):
-    action: str = Field("fall", pattern="^(fall|trigger|head_shake)$")
+    action: str = Field("fall", pattern="^(fall)$")
 
 
 class ImuSetZeroRequest(BaseModel):
@@ -176,7 +190,6 @@ class SettingsUpdateRequest(BaseModel):
     fall_still_gyro_dps: Optional[float] = Field(None, ge=5.0, le=120.0)
     fall_still_confirm_s: Optional[float] = Field(None, ge=0.2, le=10.0)
     fall_sos_countdown_s: Optional[float] = Field(None, ge=2.0, le=60.0)
-    fall_cancel_gyro_dps: Optional[float] = Field(None, ge=40.0, le=300.0)
     fall_detect_mode: Optional[str] = Field(None, pattern="^(hybrid|ml|fsm)$")
     fall_ml_threshold: Optional[float] = Field(None, ge=0.10, le=0.95)
     fall_ml_consec_hits: Optional[int] = Field(None, ge=1, le=5)
@@ -334,13 +347,50 @@ async def health():
     }
 
 
+@app.post("/api/auth/login")
+async def auth_login(req: LoginRequest, response: Response):
+    res = auth_manager.login(req.username, req.password)
+    if res is None:
+        raise HTTPException(status_code=401, detail="Sai tên đăng nhập hoặc mật khẩu.")
+    token, profile = res
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=SESSION_TTL_S,
+        path="/",
+    )
+    engine.events.log("AUTH", "INFO", f"Đăng nhập: {profile['username']} ({profile['role']})")
+    return {"ok": True, "user": profile, "token": token}
+
+
+@app.post("/api/auth/logout")
+async def auth_logout(request: Request, response: Response):
+    token = auth_manager.extract_token_from_request(request)
+    auth_manager.logout(token)
+    response.delete_cookie(key=SESSION_COOKIE_NAME, path="/")
+    return {"ok": True}
+
+
+@app.get("/api/auth/me")
+async def auth_me(request: Request):
+    user = auth_manager.require_user(request)
+    return {"ok": True, "user": user}
+
+
 @app.get("/api/status")
-async def status():
-    return {"ok": True, "data": engine.get_telemetry()}
+async def status(request: Request):
+    user = auth_manager.require_user(request)
+    data = engine.get_telemetry()
+    if user["role"] != "admin":
+        data = filter_telemetry_for_user(data)
+    return {"ok": True, "data": data}
 
 
 @app.get("/api/models")
-async def list_models():
+async def list_models(request: Request):
+    auth_manager.require_admin(request)
     await asyncio.to_thread(engine.registry.refresh)
     active = engine.get_active_model_info()
     items = engine.registry.list_models()
@@ -350,7 +400,8 @@ async def list_models():
 
 
 @app.post("/api/models/select")
-async def select_model(req: SelectModelRequest):
+async def select_model(req: SelectModelRequest, request: Request):
+    auth_manager.require_admin(request)
     info = await asyncio.to_thread(
         engine.select_model,
         req.model_id,
@@ -361,7 +412,8 @@ async def select_model(req: SelectModelRequest):
 
 
 @app.get("/api/training/models")
-async def training_models():
+async def training_models(request: Request):
+    auth_manager.require_admin(request)
     models = await asyncio.to_thread(training_manager.list_models)
     return {
         "ok": True,
@@ -373,6 +425,7 @@ async def training_models():
 
 @app.post("/api/training/jobs", status_code=202)
 async def create_training_job(
+    request: Request,
     images: List[UploadFile] = File(...),
     model_id: str = Form(..., min_length=1),
     epochs: int = Form(50, ge=1, le=300),
@@ -381,6 +434,7 @@ async def create_training_job(
     annotations: str = Form("[]"),
     text_prompts: str = Form("[]"),
 ):
+    auth_manager.require_admin(request)
     backend_mode = training_manager.get_backend_mode()
     if not training_manager.is_available():
         detail = (
@@ -465,12 +519,14 @@ async def create_training_job(
 
 
 @app.get("/api/training/jobs")
-async def list_training_jobs():
+async def list_training_jobs(request: Request):
+    auth_manager.require_admin(request)
     return {"ok": True, "jobs": training_manager.list_jobs()}
 
 
 @app.get("/api/training/jobs/{job_id}")
-async def get_training_job(job_id: str):
+async def get_training_job(job_id: str, request: Request):
+    auth_manager.require_admin(request)
     job = training_manager.get(job_id)
     if job is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy tác vụ fine-tuning.")
@@ -478,7 +534,8 @@ async def get_training_job(job_id: str):
 
 
 @app.get("/api/training/jobs/{job_id}/preview/{index}")
-async def training_preview(job_id: str, index: int):
+async def training_preview(job_id: str, index: int, request: Request):
+    auth_manager.require_admin(request)
     image = await asyncio.to_thread(training_manager.preview, job_id, index)
     if image is None:
         raise HTTPException(status_code=404, detail="Không tìm thấy ảnh xem nhãn.")
@@ -486,7 +543,8 @@ async def training_preview(job_id: str, index: int):
 
 
 @app.post("/api/training/jobs/{job_id}/review")
-async def review_training(job_id: str, req: TrainingReviewRequest):
+async def review_training(job_id: str, req: TrainingReviewRequest, request: Request):
+    auth_manager.require_admin(request)
     if not training_manager.review(job_id, req.approved):
         raise HTTPException(status_code=409, detail="Tác vụ không chờ xác nhận nhãn.")
     return {"ok": True}
@@ -595,13 +653,15 @@ async def training_kaggle_artifact(
 
 
 @app.get("/api/trackers")
-async def list_trackers():
+async def list_trackers(request: Request):
+    auth_manager.require_admin(request)
     active = engine.tracker.get_active_info()
     return {"ok": True, "active_tracker_id": active["id"], "active": active, "trackers": engine.tracker.get_catalog()}
 
 
 @app.post("/api/trackers/select")
-async def select_tracker(req: SelectTrackerRequest):
+async def select_tracker(req: SelectTrackerRequest, request: Request):
+    auth_manager.require_admin(request)
     info = engine.select_tracker(
         req.tracker_id,
         max_age=req.max_age,
@@ -612,7 +672,8 @@ async def select_tracker(req: SelectTrackerRequest):
 
 
 @app.get("/api/hardware")
-async def hardware_status():
+async def hardware_status(request: Request):
+    auth_manager.require_admin(request)
     return {
         "ok": True,
         "camera": engine.camera.get_status(),
@@ -630,18 +691,35 @@ async def hardware_status():
 
 
 @app.get("/api/sos/status")
-async def sos_status():
-    return {"ok": True, **engine.get_sos_status()}
+async def sos_status(request: Request):
+    user = auth_manager.require_user(request)
+    info = engine.get_sos_status()
+    if user["role"] != "admin":
+        info = {
+            "state": info.get("state", "NORMAL"),
+            "is_countdown": bool(info.get("is_countdown", False)),
+            "sos_active": bool(info.get("sos_active", False)),
+            "countdown_remaining_s": info.get("countdown_remaining_s", 0.0),
+            "countdown_total_s": info.get("countdown_total_s", 10.0),
+            "sos_event": info.get("sos_event"),
+            "acked": bool(info.get("acked", False)),
+            "acked_by": info.get("acked_by", ""),
+            "acked_ts": info.get("acked_ts", 0.0),
+            "has_snapshot": bool(info.get("has_snapshot", False)),
+        }
+    return {"ok": True, **info}
 
 
 @app.get("/api/trips")
-async def list_trips(limit: int = Query(50, ge=1, le=200)):
+async def list_trips(request: Request, limit: int = Query(50, ge=1, le=200)):
+    auth_manager.require_user(request)
     _ = limit
     return {"ok": True, "trips": []}
 
 
 @app.get("/api/falls/history")
-async def falls_history(limit: int = Query(50, ge=1, le=200)):
+async def falls_history(request: Request, limit: int = Query(50, ge=1, le=200)):
+    auth_manager.require_user(request)
     import json
     from .engine import SOS_EVENTS_DIR
     hist_file = SOS_EVENTS_DIR / "fall_history.jsonl"
@@ -675,23 +753,29 @@ async def falls_history(limit: int = Query(50, ge=1, le=200)):
 
 
 @app.post("/api/sos/cancel")
-async def sos_cancel():
-    return engine.cancel_sos(reason="manual_dashboard")
+async def sos_cancel(request: Request):
+    user = auth_manager.require_user(request)
+    reason = "admin_dashboard" if user["role"] == "admin" else "caregiver_dashboard"
+    return engine.cancel_sos(reason=reason)
 
 
 @app.post("/api/sos/ack")
-async def sos_ack(req: Optional[SosAckRequest] = None):
-    name = req.caregiver_name if req is not None else "Người thân"
+async def sos_ack(request: Request, req: Optional[SosAckRequest] = None):
+    user = auth_manager.require_user(request)
+    name = (req.caregiver_name if req is not None else "") or user.get("display_name") or "Người thân"
     return engine.acknowledge_sos(caregiver_name=name)
 
 
 @app.post("/api/caregiver/message")
-async def caregiver_message(req: CaregiverMessageRequest):
-    return engine.send_caregiver_message(req.text, sender=req.sender, mode=req.mode)
+async def caregiver_message(req: CaregiverMessageRequest, request: Request):
+    user = auth_manager.require_user(request)
+    sender = req.sender if req.sender != "Người thân" else user.get("display_name", "Người thân")
+    return engine.send_caregiver_message(req.text, sender=sender, mode=req.mode)
 
 
 @app.post("/api/sos/simulate")
-async def sos_simulate(req: SosSimulateRequest):
+async def sos_simulate(req: SosSimulateRequest, request: Request):
+    auth_manager.require_admin(request)
     try:
         return engine.simulate_sos(req.action)
     except ValueError as exc:
@@ -699,7 +783,8 @@ async def sos_simulate(req: SosSimulateRequest):
 
 
 @app.post("/api/imu/set_zero")
-async def imu_set_zero(req: Optional[ImuSetZeroRequest] = None):
+async def imu_set_zero(request: Request, req: Optional[ImuSetZeroRequest] = None):
+    auth_manager.require_admin(request)
     apply_to_ai = bool(req.apply_to_ai) if req is not None else False
     try:
         return engine.imu_set_zero(apply_to_ai=apply_to_ai)
@@ -708,7 +793,8 @@ async def imu_set_zero(req: Optional[ImuSetZeroRequest] = None):
 
 
 @app.post("/api/imu/reset_zero")
-async def imu_reset_zero():
+async def imu_reset_zero(request: Request):
+    auth_manager.require_admin(request)
     try:
         return engine.imu_reset_zero()
     except ValueError as exc:
@@ -716,7 +802,8 @@ async def imu_reset_zero():
 
 
 @app.post("/api/imu/calibrate_axes")
-async def imu_calibrate_axes(req: ImuCalibrateAxesRequest):
+async def imu_calibrate_axes(req: ImuCalibrateAxesRequest, request: Request):
+    auth_manager.require_admin(request)
     try:
         return await asyncio.to_thread(engine.imu_calibrate_axes, req.step, req.duration_s)
     except ValueError as exc:
@@ -724,7 +811,8 @@ async def imu_calibrate_axes(req: ImuCalibrateAxesRequest):
 
 
 @app.post("/api/imu/calibrate_direction")
-async def imu_calibrate_direction(req: ImuCalibrateDirectionRequest):
+async def imu_calibrate_direction(req: ImuCalibrateDirectionRequest, request: Request):
+    auth_manager.require_admin(request)
     try:
         return await asyncio.to_thread(
             engine.imu_calibrate_direction,
@@ -737,7 +825,8 @@ async def imu_calibrate_direction(req: ImuCalibrateDirectionRequest):
 
 
 @app.post("/api/imu/set_height")
-async def imu_set_height(req: ImuSetHeightRequest):
+async def imu_set_height(req: ImuSetHeightRequest, request: Request):
+    auth_manager.require_admin(request)
     try:
         return engine.imu_set_height(req.height_m)
     except ValueError as exc:
@@ -745,7 +834,8 @@ async def imu_set_height(req: ImuSetHeightRequest):
 
 
 @app.post("/api/imu/flip_vertical")
-async def imu_flip_vertical(req: Optional[ImuFlipVerticalRequest] = None):
+async def imu_flip_vertical(request: Request, req: Optional[ImuFlipVerticalRequest] = None):
+    auth_manager.require_admin(request)
     flip_ai = bool(req.flip_ai_axis) if req is not None else False
     try:
         return engine.imu_flip_vertical(flip_ai_axis=flip_ai)
@@ -754,18 +844,21 @@ async def imu_flip_vertical(req: Optional[ImuFlipVerticalRequest] = None):
 
 
 @app.get("/api/vlm/status")
-async def vlm_status():
+async def vlm_status(request: Request):
+    auth_manager.require_admin(request)
     return {"ok": True, "vlm": engine.get_vlm_status()}
 
 
 @app.post("/api/vlm/describe")
-async def vlm_describe(req: Optional[VlmDescribeRequest] = None):
+async def vlm_describe(request: Request, req: Optional[VlmDescribeRequest] = None):
+    auth_manager.require_user(request)
     act = req.action if req is not None else "describe"
     return engine.trigger_vlm_describe(action=act)
 
 
 @app.get("/api/sos/latest_image")
-async def sos_latest_image():
+async def sos_latest_image(request: Request):
+    auth_manager.require_user(request)
     p = engine.get_sos_latest_image_path()
     if p is not None and p.exists():
         return FileResponse(str(p), media_type="image/jpeg")
@@ -777,13 +870,15 @@ async def sos_latest_image():
 
 
 @app.post("/api/hardware/reconnect")
-async def hardware_reconnect():
+async def hardware_reconnect(request: Request):
+    auth_manager.require_admin(request)
     result = await asyncio.to_thread(engine.reconnect_hardware)
     return {"ok": True, "message": "Đã hoàn tất thử kết nối lại phần cứng.", **result}
 
 
 @app.post("/api/hardware/camera/source")
-async def camera_source(req: CameraSourceRequest):
+async def camera_source(req: CameraSourceRequest, request: Request):
+    auth_manager.require_admin(request)
     try:
         st = await asyncio.to_thread(engine.camera.set_source, req.mode, req.device_id)
     except ValueError as exc:
@@ -792,7 +887,8 @@ async def camera_source(req: CameraSourceRequest):
 
 
 @app.post("/api/hardware/simulate")
-async def hardware_simulate(req: SimulateRequest):
+async def hardware_simulate(req: SimulateRequest, request: Request):
+    auth_manager.require_admin(request)
     try:
         res = engine.set_scenario(req.scenario, distance_m=req.distance_m)
     except ValueError as exc:
@@ -801,7 +897,8 @@ async def hardware_simulate(req: SimulateRequest):
 
 
 @app.post("/api/distance/mode")
-async def set_distance_mode(req: DistanceModeRequest):
+async def set_distance_mode(req: DistanceModeRequest, request: Request):
+    auth_manager.require_admin(request)
     try:
         res = engine.set_distance_mode(req.mode)
     except ValueError as exc:
@@ -810,7 +907,8 @@ async def set_distance_mode(req: DistanceModeRequest):
 
 
 @app.post("/api/gps/set_home")
-async def gps_set_home():
+async def gps_set_home(request: Request):
+    auth_manager.require_user(request)
     engine.gps.set_home()
     data = engine.gps.get_data()
     engine.config_store.update({"home_lat": data["home_lat"], "home_lng": data["home_lng"]})
@@ -819,58 +917,80 @@ async def gps_set_home():
 
 
 @app.get("/api/warnings")
-async def get_warnings():
+async def get_warnings(request: Request):
+    auth_manager.require_admin(request)
     warnings = engine.events.get_warnings()
     return {"ok": True, "count": len(warnings), "warnings": warnings}
 
 
 @app.get("/api/logs")
 async def get_logs(
+    request: Request,
     source: Optional[str] = Query(None),
     level: Optional[str] = Query(None),
     limit: int = Query(120, ge=1, le=400),
 ):
+    auth_manager.require_admin(request)
     return {"ok": True, "logs": engine.events.get_logs(source=source, level=level, limit=limit)}
 
 
 @app.delete("/api/logs")
-async def clear_logs():
+async def clear_logs(request: Request):
+    auth_manager.require_admin(request)
     engine.events.clear_logs()
     return {"ok": True, "message": "Đã xóa nhật ký."}
 
 
 @app.get("/api/alerts")
-async def get_alerts():
+async def get_alerts(request: Request):
+    auth_manager.require_user(request)
     return {"ok": True, **engine.get_alerts()}
 
 
 @app.post("/api/alerts/ack")
-async def ack_alerts():
+async def ack_alerts(request: Request):
+    auth_manager.require_user(request)
     unacked = engine.acknowledge_alerts()
     return {"ok": True, "unacked": unacked}
 
 
 @app.get("/api/settings")
-async def get_settings():
-    return {"ok": True, "settings": engine.config_store.get_all()}
+async def get_settings(request: Request):
+    user = auth_manager.require_user(request)
+    settings = filter_settings_for_role(engine.config_store.get_all(), user["role"])
+    return {"ok": True, "settings": settings}
 
 
 @app.put("/api/settings")
-async def update_settings(req: SettingsUpdateRequest):
+async def update_settings(req: SettingsUpdateRequest, request: Request):
+    user = auth_manager.require_user(request)
     patch = req.model_dump(exclude_none=True)
+    if user["role"] != "admin":
+        forbidden = sorted(set(patch.keys()) - USER_WRITE_SETTINGS_KEYS)
+        if forbidden:
+            raise HTTPException(
+                status_code=403,
+                detail="Tài khoản người thân chỉ được chỉnh âm lượng loa, giọng nói và bán kính vùng an toàn.",
+            )
     updated = engine.update_settings(patch)
-    return {"ok": True, "settings": updated, "message": "Đã lưu & áp dụng cài đặt thành công."}
+    return {
+        "ok": True,
+        "settings": filter_settings_for_role(updated, user["role"]),
+        "message": "Đã lưu & áp dụng cài đặt thành công.",
+    }
 
 
 @app.post("/api/settings/reset")
-async def reset_settings():
+async def reset_settings(request: Request):
+    auth_manager.require_admin(request)
     data = engine.config_store.reset()
     engine.events.log("SYSTEM", "WARN", "Đã khôi phục cài đặt mặc định.")
     return {"ok": True, "settings": data, "message": "Đã khôi phục cài đặt mặc định."}
 
 
 @app.post("/api/tts")
-async def tts_speak(req: TtsRequest):
+async def tts_speak(req: TtsRequest, request: Request):
+    auth_manager.require_user(request)
     res = engine.speak_tts(req.text, priority="priority", auto=False)
     return res
 
@@ -879,7 +999,8 @@ async def tts_speak(req: TtsRequest):
 # Video Stream & Snapshot
 # ------------------------------------------------------------------
 @app.get("/api/snapshot")
-async def snapshot():
+async def snapshot(request: Request):
+    auth_manager.require_user(request)
     jpg, _fid = engine.get_latest_jpeg()
     if not jpg:
         return JSONResponse(
@@ -890,7 +1011,8 @@ async def snapshot():
 
 
 @app.get("/api/video_feed")
-async def video_feed():
+async def video_feed(request: Request):
+    auth_manager.require_user(request)
     async def frame_generator():
         last_id = -1
         while True:
@@ -917,10 +1039,17 @@ async def video_feed():
 # ------------------------------------------------------------------
 @app.websocket("/ws/telemetry")
 async def ws_telemetry(ws: WebSocket):
+    user = auth_manager.get_session(auth_manager.extract_token_from_ws(ws))
+    if user is None:
+        await ws.close(code=4401)
+        return
+    is_admin = user.get("role") == "admin"
     await ws.accept()
     try:
         while True:
             payload = engine.get_telemetry()
+            if not is_admin:
+                payload = filter_telemetry_for_user(payload)
             await ws.send_json(payload)
             await asyncio.sleep(0.10)
     except WebSocketDisconnect:

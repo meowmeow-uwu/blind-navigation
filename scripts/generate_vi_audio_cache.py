@@ -38,7 +38,7 @@ OBJECTS: List[Tuple[str, str]] = [
     ("xe_tai", "Xe tải"),
     ("cau_thang", "Cầu thang"),
     ("ho_ga", "Hố ga"),
-    ("cot_dien", "Cột điện"),
+    ("cot", "Cột"),
     ("tu_dien", "Tủ điện"),
     ("lan_can", "Lan can"),
     ("coc_chan", "Cọc chắn"),
@@ -63,10 +63,7 @@ LANES: List[Tuple[str, str]] = [
 
 FIXED_PHRASES: List[Tuple[str, str]] = [
     ("urgent_stop", "Dừng lại!"),
-    ("free_left", "Bên trái trống"),
-    ("free_right", "Bên phải trống"),
-    ("all_blocked", "Hai bên hẹp, đi chậm"),
-    ("sos_countdown", "Phát hiện té ngã! Lắc đầu để hủy trong 10 giây."),
+    ("sos_countdown", "Phát hiện té ngã! Bấm nút để hủy trong 10 giây."),
     ("sos_cancelled", "Đã hủy cảnh báo"),
     ("sos_sent", "Đã gửi tín hiệu cấp cứu"),
     ("sos_repeat", "Đã phát hiện té ngã! Cần trợ giúp khẩn cấp!"),

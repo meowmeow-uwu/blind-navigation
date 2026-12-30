@@ -43,7 +43,8 @@ def test_t1_whitelist_ignores_non_obstacles_and_no_english_leak():
     assert normalize_label_vi("Motorcycle") == "Xe máy"
     assert normalize_label_vi("Stairs") == "Cầu thang"
     assert normalize_label_vi("Manhole") == "Hố ga"
-    assert normalize_label_vi("Electrical Pole") == "Cột điện"
+    assert normalize_label_vi("Electrical Pole") == "Cột"
+    assert normalize_label_vi("pole") == "Cột"
     assert normalize_label_vi("dining table") == "Bàn"
     assert normalize_label_vi("potted plant") == "Chậu cây"
 

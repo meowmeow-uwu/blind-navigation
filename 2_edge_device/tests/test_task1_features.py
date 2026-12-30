@@ -10,7 +10,7 @@ EDGE_ROOT = Path(__file__).resolve().parents[1]
 if str(EDGE_ROOT) not in sys.path:
     sys.path.insert(0, str(EDGE_ROOT))
 
-from core.free_path_advisor import FreePathAdvisor, compute_ttc, map_corridor_zone
+from core.free_path_advisor import FreePathAdvisor, build_center_blocked_followup, compute_ttc, map_corridor_zone
 from modules.safety.fall_detector import (
     FallDetector,
     STATE_COUNTDOWN_SOS,
@@ -37,8 +37,9 @@ def test_tc02_free_path_p1_and_cooldown():
     assert cue1.priority == "P1"
     assert cue1.free_direction == "RIGHT"
     assert cue1.should_speak is True
-    assert "bạn đang đến gần người" in cue1.text.lower()
-    assert "cách 1,2 mét" in cue1.text.lower() and "phải trống" in cue1.text.lower()
+    assert "có người phía trước" in cue1.text.lower()
+    assert "trống" not in cue1.text.lower()
+    assert build_center_blocked_followup(cue1.zone_clear, cue1.zone_distances) == ""
 
     # Same stationary obstacle within 4s -> suppressed
     cue2 = adv.advise(obs, frame_width=640, us_distance_m=1.2, now=12.0)
@@ -61,8 +62,7 @@ def test_tc03_ttc_p0_priority():
     assert cue.beep_pattern == "rapid"
     assert cue.top_track_id == 10
     assert cue.top_ttc_sec == 1.2
-    assert "bạn đang đến gần ô tô" in cue.text.lower()
-    assert "cách 2,4 mét" in cue.text.lower()
+    assert "có ô tô phía trước" in cue.text.lower()
     assert "lao tới" not in cue.text.lower()
 
 
@@ -75,14 +75,16 @@ def test_all_three_zones_blocked_and_p2():
     ]
     cue = adv.advise(blocked, frame_width=640, us_distance_m=0.9, now=1.0)
     assert cue.priority == "P1" and cue.free_direction == "STOP_OR_SLOW"
-    assert "đi chậm" in cue.text.lower()
+    assert "có người" in cue.text.lower()
+    assert "trống" not in cue.text.lower()
+    assert "hẹp" not in cue.text.lower()
 
     adv.reset()
     side = [{"track_id": 5, "class_name": "car", "bbox": [10, 100, 120, 300], "distance_m": 1.5}]
     cue_p2 = adv.advise(side, frame_width=640, now=1.0)
     assert cue_p2.priority == "P2"
-    assert "bạn đang đến gần ô tô bên trái" in cue_p2.text.lower()
-    assert "cách 1,5 mét" in cue_p2.text.lower()
+    assert "có ô tô bên trái" in cue_p2.text.lower()
+    assert "trống" not in cue_p2.text.lower()
 
 
 def test_tc04_fall_fsm_full_sequence_and_sos():
@@ -126,7 +128,7 @@ def test_tc04_fall_fsm_full_sequence_and_sos():
     assert sos_calls[0]["impact_g"] >= 2.9
 
 
-def test_tc05_head_shake_cancels_sos():
+def test_tc05_button_cancel_and_no_shake_cancel():
     cancelled = []
     fd = FallDetector(on_sos_cancelled=lambda r: cancelled.append(r))
     t = 0.0
@@ -134,8 +136,11 @@ def test_tc05_head_shake_cancels_sos():
     assert fd.state == STATE_COUNTDOWN_SOS
     assert fd.update(1.0, 150.0, 0.0, 0.0, gz_dps=150.0, now=t + 0.1) == STATE_COUNTDOWN_SOS
     assert fd.update(1.0, 160.0, 0.0, 0.0, gz_dps=-160.0, now=t + 0.35) == STATE_COUNTDOWN_SOS
-    assert fd.update(1.0, 155.0, 0.0, 0.0, gz_dps=155.0, now=t + 0.6) == STATE_NORMAL
-    assert cancelled == ["head_shake"]
+    assert fd.update(1.0, 155.0, 0.0, 0.0, gz_dps=155.0, now=t + 0.6) == STATE_COUNTDOWN_SOS
+    assert cancelled == []
+    assert fd.cancel(reason="gpio_button") is True
+    assert fd.state == STATE_NORMAL
+    assert cancelled == ["gpio_button"]
 
 
 def test_tc06_no_false_positive_walking_and_recover():

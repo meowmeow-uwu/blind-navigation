@@ -1,0 +1,137 @@
+from __future__ import annotations
+
+import sys
+from pathlib import Path
+
+import pytest
+from fastapi.testclient import TestClient
+
+DASH_DIR = Path(__file__).resolve().parents[1]
+EDGE_DIR = DASH_DIR.parent / "2_edge_device"
+for p in (str(DASH_DIR), str(EDGE_DIR)):
+    if p not in sys.path:
+        sys.path.insert(0, p)
+
+from backend import app as app_mod
+from backend.auth import AuthManager
+from core.free_path_advisor import build_center_blocked_followup, vi_name
+from modules.audio.vi_labels import normalize_label_vi, resolve_audio_cache_path
+from modules.safety.fall_detector import FallDetector, STATE_COUNTDOWN_SOS, STATE_NORMAL, STATE_SOS_TRIGGERED
+
+
+@pytest.fixture()
+def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> TestClient:
+    monkeypatch.setattr(app_mod, "auth_manager", AuthManager(users_path=tmp_path / "users.json"))
+    return TestClient(app_mod.app)
+
+
+def test_pole_label_and_no_free_side_phrase():
+    assert normalize_label_vi("Electrical Pole") == "Cột"
+    assert normalize_label_vi("pole") == "Cột"
+    assert vi_name("electrical pole") == "cột"
+    assert build_center_blocked_followup({"LEFT": True, "RIGHT": True}, {"LEFT": 5.0, "RIGHT": 5.0}) == ""
+    assert build_center_blocked_followup({"LEFT": True, "RIGHT": False}, {"LEFT": 5.0, "RIGHT": 1.0}) == ""
+    assert build_center_blocked_followup({"LEFT": False, "RIGHT": True}, {"LEFT": 1.0, "RIGHT": 5.0}) == ""
+    assert resolve_audio_cache_path("bên trái trống") is None
+    assert resolve_audio_cache_path("bên phải trống") is None
+
+
+def test_hw_button_cancels_countdown_or_triggers_vlm():
+    eng = app_mod.engine
+    fd = FallDetector()
+    old_fd = eng._fall_detector
+    old_vlm = eng.trigger_vlm_describe
+    calls = []
+    eng._fall_detector = fd
+    eng.trigger_vlm_describe = lambda action="describe": calls.append(action) or {"ok": True}
+    try:
+        # Normal state -> button triggers VLM toggle
+        assert fd.state == STATE_NORMAL
+        eng._on_hw_button_press()
+        assert calls == ["toggle"]
+
+        # Countdown state -> button cancels fall alert, does NOT trigger VLM
+        calls.clear()
+        fd.trigger_simulated_fall(now=1.0)
+        assert fd.state == STATE_COUNTDOWN_SOS
+        # Head-shake must NOT cancel
+        fd.update(1.0, 200.0, 0.0, 0.0, gz_dps=200.0, now=1.1)
+        fd.update(1.0, 200.0, 0.0, 0.0, gz_dps=-200.0, now=1.3)
+        fd.update(1.0, 200.0, 0.0, 0.0, gz_dps=200.0, now=1.5)
+        assert fd.state == STATE_COUNTDOWN_SOS
+        eng._on_hw_button_press()
+        assert fd.state == STATE_NORMAL
+        assert fd.last_cancel_reason == "gpio_button"
+        assert calls == []
+
+        # SOS triggered state -> button must NOT trigger VLM or auto-dismiss real SOS
+        fd.trigger_simulated_fall(now=5.0)
+        fd.tick(now=20.0)
+        assert fd.state == STATE_SOS_TRIGGERED
+        eng._on_hw_button_press()
+        assert fd.state == STATE_SOS_TRIGGERED
+        assert calls == []
+    finally:
+        eng._fall_detector = old_fd
+        eng.trigger_vlm_describe = old_vlm
+
+
+def test_rbac_auth_user_and_admin(client: TestClient):
+    # Unauthenticated access blocked
+    assert client.get("/api/health").status_code == 200
+    assert client.get("/api/status").status_code == 401
+    assert client.get("/api/models").status_code == 401
+    assert client.get("/api/settings").status_code == 401
+    assert client.post("/api/auth/login", json={"username": "user", "password": "wrong"}).status_code == 401
+
+    # Login as relative user
+    r = client.post("/api/auth/login", json={"username": "user", "password": "user123"})
+    assert r.status_code == 200
+    assert r.json()["user"]["role"] == "user"
+
+    # User sees sanitized telemetry only
+    st = client.get("/api/status")
+    assert st.status_code == 200
+    data = st.json()["data"]
+    assert "model" not in data
+    assert "tracker" not in data
+    assert "hardware" not in data
+    assert "system" not in data
+    assert "warnings" not in data
+    assert "tts" in data and "gps" in data
+
+    # User sees & updates simple settings only
+    us = client.get("/api/settings")
+    assert us.status_code == 200
+    s_keys = set(us.json()["settings"].keys())
+    assert "speaker_volume" in s_keys
+    assert "ultrasonic_trig_pin" not in s_keys
+    assert "vlm_url" not in s_keys
+
+    assert client.put("/api/settings", json={"speaker_volume": 75}).status_code == 200
+    assert client.put("/api/settings", json={"ultrasonic_trig_pin": 18}).status_code == 403
+    assert client.put("/api/settings", json={"conf_threshold": 0.4}).status_code == 403
+
+    # User blocked from admin endpoints
+    for path in ("/api/models", "/api/trackers", "/api/hardware", "/api/logs", "/api/warnings", "/api/training/models", "/api/vlm/status"):
+        assert client.get(path).status_code == 403, f"user must not GET {path}"
+    assert client.post("/api/sos/simulate", json={"action": "fall"}).status_code == 403
+    assert client.post("/api/hardware/reconnect").status_code == 403
+    assert client.post("/api/imu/set_zero").status_code == 403
+
+    # Logout and login as admin
+    client.post("/api/auth/logout")
+    assert client.get("/api/auth/me").status_code == 401
+
+    ra = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+    assert ra.status_code == 200
+    assert ra.json()["user"]["role"] == "admin"
+
+    assert client.get("/api/models").status_code == 200
+    assert client.get("/api/hardware").status_code == 200
+    assert client.get("/api/logs").status_code == 200
+    assert "ultrasonic_trig_pin" in client.get("/api/settings").json()["settings"]
+
+    # head_shake and direct trigger simulation removed
+    assert client.post("/api/sos/simulate", json={"action": "head_shake"}).status_code == 422
+    assert client.post("/api/sos/simulate", json={"action": "trigger"}).status_code == 422

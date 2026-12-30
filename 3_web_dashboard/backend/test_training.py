@@ -131,6 +131,8 @@ def kaggle_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any
     monkeypatch.setattr(app_module, "training_manager", manager)
 
     client = TestClient(app_module.app)
+    login_resp = client.post("/api/auth/login", json={"username": "admin", "password": "admin123"})
+    assert login_resp.status_code == 200
     yield {
         "client": client,
         "manager": manager,

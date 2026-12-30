@@ -37,7 +37,7 @@ VI_OBJECT_NAMES: Dict[str, str] = {
     "train": "tàu",
     "stairs": "cầu thang",
     "manhole": "hố ga",
-    "electrical pole": "cột điện",
+    "electrical pole": "cột",
     "pole": "cột",
     "electrical box": "tủ điện",
     "guard rail": "lan can",
@@ -449,17 +449,6 @@ class FreePathAdvisor:
 
 
 def build_center_blocked_followup(zone_clear: Dict[str, bool], zone_distances: Optional[Dict[str, float]] = None) -> str:
-    """Return follow-up navigation phrase ONLY when CENTER corridor is blocked (1-3m)."""
-    left_ok = bool(zone_clear.get("LEFT", False))
-    right_ok = bool(zone_clear.get("RIGHT", False))
-    if left_ok and right_ok:
-        zd = zone_distances or {}
-        diff = float(zd.get("RIGHT", 0.0)) - float(zd.get("LEFT", 0.0))
-        if abs(diff) < 0.3:
-            return "Hai bên trống."
-        return "Bên phải trống." if diff > 0 else "Bên trái trống."
-    if left_ok:
-        return "Bên trái trống."
-    if right_ok:
-        return "Bên phải trống."
-    return "Hai bên hẹp, đi chậm."
+    """Deprecated: system only announces detected obstacles, never announces which side is clear."""
+    _ = (zone_clear, zone_distances)
+    return ""

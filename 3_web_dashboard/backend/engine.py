@@ -68,7 +68,7 @@ try:
         OnlineScaleCalibrator,
         TrackDistanceKalmanFilter,
     )
-    from core.free_path_advisor import FreePathAdvisor, build_center_blocked_followup, compute_ttc, map_corridor_zone
+    from core.free_path_advisor import FreePathAdvisor, compute_ttc, map_corridor_zone
     from modules.decision.track_state_manager import TrackStateManager
     from modules.tracking.byte_tracker import TrackedItem
     from modules.sensors.mpu6050_driver import MPU6050Driver
@@ -104,7 +104,6 @@ except Exception as exc:
     is_vlm_busy = lambda: False
     STATE_COUNTDOWN_SOS = "COUNTDOWN_SOS"
     STATE_SOS_TRIGGERED = "SOS_TRIGGERED"
-    build_center_blocked_followup = None
     HAS_EDGE_DECISION = False
     logger.warning("Could not import edge_device decision modules (%s); using built-in fallback.", exc)
 
@@ -403,7 +402,7 @@ CLASS_VI_MAP: Dict[str, str] = {
     "train": "Tàu",
     "stairs": "Cầu thang",
     "manhole": "Hố ga",
-    "electrical pole": "Cột điện",
+    "electrical pole": "Cột",
     "pole": "Cột",
     "electrical box": "Tủ điện",
     "guard rail": "Lan can",
@@ -718,7 +717,6 @@ class EdgePipelineEngine:
             "still_gyro_dps": cfg.get("fall_still_gyro_dps"),
             "still_confirm_s": cfg.get("fall_still_confirm_s"),
             "sos_countdown_sec": cfg.get("fall_sos_countdown_s"),
-            "cancel_gyro_dps": cfg.get("fall_cancel_gyro_dps"),
         }
         for fk, fv in fall_overrides.items():
             if fv is not None:
@@ -997,8 +995,10 @@ class EdgePipelineEngine:
             self._low_height_since = None
 
     def _on_hw_button_press(self) -> None:
-        if self._fall_detector is not None and self._fall_detector.state in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
+        if self._fall_detector is not None and self._fall_detector.state == STATE_COUNTDOWN_SOS:
             self.cancel_sos(reason="gpio_button")
+            return
+        if self._fall_detector is not None and self._fall_detector.state == STATE_SOS_TRIGGERED:
             return
         self.trigger_vlm_describe("toggle")
 
@@ -1151,7 +1151,7 @@ class EdgePipelineEngine:
                     auto=True,
                 )
             else:
-                self.speak_tts(f"Phát hiện té ngã! Lắc đầu hoặc bấm nút để hủy trong {secs} giây.", priority="emergency", auto=True)
+                self.speak_tts(f"Phát hiện té ngã! Bấm nút để hủy trong {secs} giây.", priority="emergency", auto=True)
 
     def _on_sos_cancelled(self, reason: str) -> None:
         with self._state_lock:
@@ -1399,13 +1399,6 @@ class EdgePipelineEngine:
         act = (action or "fall").lower()
         if act == "fall":
             self._fall_detector.trigger_simulated_fall()
-        elif act == "trigger":
-            self._fall_detector.trigger_immediate_sos()
-        elif act == "head_shake":
-            # Simulate 2 rapid opposite-sign yaw shakes (>110 deg/s)
-            t0 = time.monotonic()
-            for dt, gz in ((0.0, 150.0), (0.2, -160.0), (0.4, 155.0)):
-                self._fall_detector.update(1.0, abs(gz), 0.0, 0.0, gz_dps=gz, now=t0 + dt)
         else:
             raise ValueError(f"Hành động mô phỏng SOS không hợp lệ: {action}")
         return {"ok": True, "action": act, **self.get_sos_status()}
@@ -2270,8 +2263,6 @@ class EdgePipelineEngine:
                 fd.still_confirm_s = float(clean["fall_still_confirm_s"])
             if "fall_sos_countdown_s" in clean:
                 fd.sos_countdown_s = float(clean["fall_sos_countdown_s"])
-            if "fall_cancel_gyro_dps" in clean:
-                fd.cancel_gyro_dps = float(clean["fall_cancel_gyro_dps"])
             self.events.log(
                 "IMU",
                 "INFO",
@@ -2793,15 +2784,6 @@ class EdgePipelineEngine:
                                         d_mem = cue.top_distance_m if cue.top_distance_m is not None else 2.0
                                         if self._motion_gate.should_speak(lbl_vi, l_key, d_mem):
                                             self.speak_tts(cue.text, priority="guidance", auto=True, source="navigation")
-                                            # Follow-up free-path cue ONLY when CENTER corridor is blocked (1-3m)
-                                            if (
-                                                l_key == "center"
-                                                and build_center_blocked_followup is not None
-                                                and (time.time() - self._last_followup_ts) >= 2.5
-                                            ):
-                                                self._last_followup_ts = time.time()
-                                                followup = build_center_blocked_followup(cue.zone_clear, cue.zone_distances)
-                                                self.speak_tts(followup, priority="guidance", auto=True, source="free_path", ttl_s=4.0)
                                     else:
                                         self._audio_mode = "safe"
                             else:

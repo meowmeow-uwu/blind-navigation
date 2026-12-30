@@ -150,7 +150,7 @@ class GpioButtonManager:
             self._last_fire_mono = now_mono
             self.press_count += 1
             self.last_press_ts = time.time()
-        self._log("INFO", f"Nhấn nút VLM ({source} GPIO{self.pin}) -> toggle.")
+        self._log("INFO", f"Nhấn nút GPIO{self.pin} ({source}).")
         if self.on_press is not None:
             try:
                 self.on_press()
