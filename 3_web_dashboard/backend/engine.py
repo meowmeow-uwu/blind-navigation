@@ -1003,7 +1003,7 @@ class EdgePipelineEngine:
         self.trigger_vlm_describe("toggle")
 
     def silence_fall_alarm(self, reason: str = "gpio_button") -> bool:
-        """Stop fall warning speech/beep immediately while keeping alert saved in history."""
+        """Stop fall warning speech/beep, reset FallDetector to NORMAL so obstacle guidance resumes, and keep alert in history."""
         now = time.time()
         with self._state_lock:
             self._sos_silenced = True
@@ -1011,7 +1011,9 @@ class EdgePipelineEngine:
             self._last_sos_alarm_ts = now
             self._last_sos_repeat_tts_ts = now
         self._stop_all_speech()
-        self.events.log("IMU", "INFO", f"Đã dừng phát cảnh báo té ngã (reason={reason}), cảnh báo vẫn lưu trong lịch sử.")
+        if self._fall_detector is not None:
+            self._fall_detector.reset_for_resume(reason=reason)
+        self.events.log("IMU", "INFO", f"Đã tắt cảnh báo té ngã trên hộp (reason={reason}), tiếp tục nhận diện vật cản và giữ nguyên lịch sử.")
         return True
 
     def imu_set_zero(self, apply_to_ai: bool = False) -> Dict[str, Any]:
@@ -1302,6 +1304,7 @@ class EdgePipelineEngine:
             silence_seq = self._sos_silence_seq
         return {
             **fall_st,
+            "sos_active": bool(fall_st.get("sos_active") or ev is not None),
             "mode": self._fall_mode,
             "ml_fall": self._ens_fall.get_status() if self._ens_fall is not None else {"available": False, "running": False, "last_prob": 0.0},
             "sos_event": ev,
@@ -1364,6 +1367,15 @@ class EdgePipelineEngine:
 
     def cancel_sos(self, reason: str = "manual_dashboard") -> Dict[str, Any]:
         cancelled = self._fall_detector.cancel(reason=reason) if self._fall_detector is not None else False
+        if not cancelled:
+            with self._state_lock:
+                had_ev = self._sos_event is not None
+                self._sos_event = None
+                self._sos_silenced = True
+                self._sos_silence_seq += 1
+            if had_ev:
+                self._stop_all_speech()
+                cancelled = True
         return {"ok": True, "cancelled": cancelled, **self.get_sos_status()}
 
     def simulate_sos(self, action: str) -> Dict[str, Any]:
@@ -2771,7 +2783,7 @@ class EdgePipelineEngine:
                         self._last_cue = cue.to_dict()
                     # Prioritize Fall SOS speech over obstacle guidance while in countdown/SOS
                     fall_state_now = self._fall_detector.state if self._fall_detector is not None else "NORMAL"
-                    if fall_state_now not in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
+                    if (fall_state_now not in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED)) or self._sos_silenced:
                         if bool(self.config_store.get("tts_enabled", True)):
                             if cue.priority == "P0" and ultrasonic_emergency:
                                 d_emg = float(held_us_dist if held_us_dist is not None else us_for_fp)

@@ -115,6 +115,15 @@ class FallDetector:
         self._countdown_start_ts = None
         self._transition(STATE_NORMAL)
 
+    def reset_for_resume(self, reason: str = "gpio_button") -> bool:
+        """Return FSM to NORMAL so obstacle guidance and future fall detection resume without firing on_sos_cancelled."""
+        with self._lock:
+            if self.state == STATE_NORMAL:
+                return False
+            self.last_cancel_reason = reason
+            self._reset_to_normal()
+            return True
+
     def cancel(self, reason: str = "manual_dashboard") -> bool:
         """Cancel active COUNTDOWN_SOS or dismiss SOS_TRIGGERED."""
         with self._lock:

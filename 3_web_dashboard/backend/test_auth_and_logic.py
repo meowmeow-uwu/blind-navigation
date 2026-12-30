@@ -80,20 +80,27 @@ def test_hw_button_silences_sos_and_keeps_history(tmp_path: Path, monkeypatch: p
         assert (tmp_path / "fall_history.jsonl").exists()
         assert len(spoken) == 1
 
-        # First button press silences speech/beep, keeps SOS active & saved in history, no VLM
+        # First button press stops speech/beep, resumes NORMAL detection state, keeps SOS event & history, no VLM
         prev_seq = eng._sos_silence_seq
         eng._on_hw_button_press()
-        assert fd.state == STATE_SOS_TRIGGERED
+        assert fd.state == STATE_NORMAL
         assert eng._sos_silenced is True
         assert eng._sos_silence_seq == prev_seq + 1
         assert len(stop_calls) == 1
         assert eng._sos_event is not None
+        assert eng.get_sos_status()["sos_active"] is True
         assert len(eng._alerts) == 1
         assert calls == []
 
-        # Second button press after silenced toggles VLM normally
+        # Second button press after resuming toggles VLM normally
         eng._on_hw_button_press()
         assert calls == ["toggle"]
+
+        # Dashboard cancel clears active popup even after device resumed NORMAL, history stays saved
+        assert eng.cancel_sos(reason="caregiver_dashboard")["cancelled"] is True
+        assert eng._sos_event is None
+        assert eng.get_sos_status()["sos_active"] is False
+        assert len(eng._alerts) == 1
     finally:
         eng._fall_detector = old_fd
         eng.trigger_vlm_describe = old_vlm
