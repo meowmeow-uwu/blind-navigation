@@ -539,7 +539,7 @@ async function loadSettings() {
 
 		if (el("cfg_fall_mode")) el("cfg_fall_mode").value = s.fall_detect_mode ?? "ml";
 		if (el("cfg_fall_ml_thr")) el("cfg_fall_ml_thr").value = s.fall_ml_threshold ?? 0.60;
-		if (el("cfg_fall_low_h")) el("cfg_fall_low_h").value = s.fall_low_height_m ?? 0.50;
+		if (el("cfg_fall_low_h")) el("cfg_fall_low_h").value = s.fall_low_height_m ?? 0.65;
 		if (el("cfg_fall_low_h_en")) el("cfg_fall_low_h_en").value = String(s.fall_low_height_enabled ?? true);
 	} catch (_) {}
 }
@@ -583,7 +583,7 @@ async function saveFallSettings() {
 	const payload = {
 		fall_detect_mode: el("cfg_fall_mode")?.value || "ml",
 		fall_ml_threshold: parseFloat(el("cfg_fall_ml_thr")?.value || "0.60"),
-		fall_low_height_m: parseFloat(el("cfg_fall_low_h")?.value || "0.50"),
+		fall_low_height_m: parseFloat(el("cfg_fall_low_h")?.value || "0.65"),
 		fall_low_height_enabled: (el("cfg_fall_low_h_en")?.value ?? "true") === "true",
 	};
 	try {
@@ -1160,7 +1160,7 @@ function updateUI(d) {
 	el("fall_imu_err_box")?.classList.toggle("hid", imuOk);
 	setText("fall_imu_err_txt", imu.message || imu.last_error || "Kiểm tra kết nối ở mục Phần cứng → Cảm biến IMU.");
 
-	const lowThr = Number(imu.low_height_threshold_m ?? 0.50);
+	const lowThr = Number(imu.low_height_threshold_m ?? 0.65);
 	const editingThr = (document.activeElement === el("rng_imu_fall_thr") || document.activeElement === el("inp_imu_fall_thr"));
 	if (!editingThr) {
 		if (el("rng_imu_fall_thr")) el("rng_imu_fall_thr").value = lowThr.toFixed(2);

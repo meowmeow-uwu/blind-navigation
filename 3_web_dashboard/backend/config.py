@@ -211,7 +211,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "imu_box_height_m": 1.0,
     "imu_vert_sign": 1,
     "fall_low_height_enabled": True,
-    "fall_low_height_m": 0.45,
+    "fall_low_height_m": 0.65,
     "fall_low_height_confirm_s": 0.6,
     "language": "vi",
     # TTS (Task 3): strictly ONE natural native Vietnamese female voice (HoaiMyNeural):

@@ -959,8 +959,8 @@ class EdgePipelineEngine:
             and bool(self.config_store.get("fall_low_height_enabled", True))
             and self._fall_detector.state not in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED)
         ):
-            low_thr = float(self.config_store.get("fall_low_height_m", 0.50))
-            confirm_s = max(0.3, float(self.config_store.get("fall_low_height_confirm_s", 0.8)))
+            low_thr = float(self.config_store.get("fall_low_height_m", 0.65))
+            confirm_s = max(0.3, float(self.config_store.get("fall_low_height_confirm_s", 0.6)))
             st = self._mpu.get_status()
             est_h = float(st.get("est_height_m", st.get("box_height_m", 1.0)))
             dz_m = float(st.get("dz_m", 0.0))
@@ -970,10 +970,10 @@ class EdgePipelineEngine:
             recent_peak_g = float(st.get("recent_peak_g", 1.0))
             tilt_abs = math.hypot(float(sample.pitch_deg), float(sample.roll_deg))
 
-            # Must have genuine free-fall drop (>= 0.35m) AND post-fall stillness (NOT actively walking!)
-            # plus either impact peak (>= 1.8g) or clear fallen orientation (>= 35 deg) or deep drop (>= 0.45m).
+            # Must have genuine free-fall drop (>= 0.25m) AND post-fall stillness (NOT actively walking!)
+            # plus either impact peak (>= 1.65g) or clear fallen orientation (>= 32 deg) or deep drop (>= 0.40m).
             is_still_now = (abs(float(sample.svm_g) - 1.0) < 0.32) and (float(sample.gyro_mag_dps) < 35.0)
-            has_real_drop = (height_src == "free_fall+imu") and free_fall_recent and (last_drop >= 0.28)
+            has_real_drop = (height_src == "free_fall+imu") and free_fall_recent and (last_drop >= 0.25)
             has_fall_evidence = (recent_peak_g >= 1.65) or (tilt_abs >= 32.0) or (last_drop >= 0.40)
 
             now_m = time.monotonic()
