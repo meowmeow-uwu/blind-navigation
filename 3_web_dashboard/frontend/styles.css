@@ -325,6 +325,9 @@ html,body{margin:0;min-height:100%;background:var(--bg);color:var(--tx);font-fam
 .sos-title{font-size:19px;font-weight:800;color:#fecaca}
 .sos-sub{font-size:12.5px;color:#fca5a5;margin-top:3px}
 .sos-badge{min-width:58px;height:58px;border-radius:50%;display:grid;place-items:center;background:#ef4444;color:#fff;font-family:var(--mono);font-size:18px;font-weight:800;animation:pls .8s infinite alternate}
+.sos-hd-r{display:flex;align-items:center;gap:8px;flex-shrink:0}
+.sos-close{width:34px;height:34px;border-radius:50%;border:1px solid rgba(255,255,255,.28);background:rgba(255,255,255,.10);color:#fff;font-size:20px;line-height:1;cursor:pointer;display:grid;place-items:center;transition:.15s}
+.sos-close:hover{background:rgba(255,255,255,.24)}
 .sos-body{display:flex;flex-direction:column;gap:10px}
 .sos-img{width:100%;max-height:240px;object-fit:cover;border-radius:11px;border:1px solid rgba(255,255,255,.18);background:#05070e}
 .sos-meta{font-family:var(--mono);font-size:12px;color:#fde68a;background:rgba(0,0,0,.35);padding:9px 11px;border-radius:9px;border:1px solid rgba(255,255,255,.12)}

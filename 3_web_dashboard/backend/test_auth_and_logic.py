@@ -36,44 +36,76 @@ def test_pole_label_and_no_free_side_phrase():
     assert resolve_audio_cache_path("bên phải trống") is None
 
 
-def test_hw_button_cancels_countdown_or_triggers_vlm():
+def test_hw_button_silences_sos_and_keeps_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    from backend import engine as eng_mod
+
     eng = app_mod.engine
-    fd = FallDetector()
+    monkeypatch.setattr(eng_mod, "SOS_EVENTS_DIR", tmp_path)
+    fd = FallDetector(on_sos_triggered=lambda info: eng._on_sos_triggered(info))
     old_fd = eng._fall_detector
     old_vlm = eng.trigger_vlm_describe
+    old_speak = eng.speak_tts
+    old_beep = eng._play_local_beep
+    old_stop = eng._stop_all_speech
+    old_alerts = list(eng._alerts)
+    old_unacked = eng._unacked_alerts
+    old_sil = eng._sos_silenced
+    old_seq = eng._sos_silence_seq
+    old_ev = eng._sos_event
+
     calls = []
+    spoken = []
+    stop_calls = []
     eng._fall_detector = fd
+    eng._alerts.clear()
+    eng._unacked_alerts = 0
+    eng._sos_silenced = False
     eng.trigger_vlm_describe = lambda action="describe": calls.append(action) or {"ok": True}
+    eng.speak_tts = lambda text, **kw: spoken.append(text) or {"ok": True}
+    eng._play_local_beep = lambda: None
+    eng._stop_all_speech = lambda: stop_calls.append(True)
     try:
         # Normal state -> button triggers VLM toggle
         assert fd.state == STATE_NORMAL
         eng._on_hw_button_press()
         assert calls == ["toggle"]
 
-        # Countdown state -> button cancels fall alert, does NOT trigger VLM
+        # Fall triggers SOS_TRIGGERED immediately (no 10s wait) and saves alert + history
         calls.clear()
         fd.trigger_simulated_fall(now=1.0)
-        assert fd.state == STATE_COUNTDOWN_SOS
-        # Head-shake must NOT cancel
-        fd.update(1.0, 200.0, 0.0, 0.0, gz_dps=200.0, now=1.1)
-        fd.update(1.0, 200.0, 0.0, 0.0, gz_dps=-200.0, now=1.3)
-        fd.update(1.0, 200.0, 0.0, 0.0, gz_dps=200.0, now=1.5)
-        assert fd.state == STATE_COUNTDOWN_SOS
+        assert fd.state == STATE_SOS_TRIGGERED
+        assert eng._sos_event is not None
+        assert len(eng._alerts) == 1
+        assert eng._alerts[0]["class_name"] == "FALL_SOS"
+        assert (tmp_path / "fall_history.jsonl").exists()
+        assert len(spoken) == 1
+
+        # First button press silences speech/beep, keeps SOS active & saved in history, no VLM
+        prev_seq = eng._sos_silence_seq
         eng._on_hw_button_press()
-        assert fd.state == STATE_NORMAL
-        assert fd.last_cancel_reason == "gpio_button"
+        assert fd.state == STATE_SOS_TRIGGERED
+        assert eng._sos_silenced is True
+        assert eng._sos_silence_seq == prev_seq + 1
+        assert len(stop_calls) == 1
+        assert eng._sos_event is not None
+        assert len(eng._alerts) == 1
         assert calls == []
 
-        # SOS triggered state -> button must NOT trigger VLM or auto-dismiss real SOS
-        fd.trigger_simulated_fall(now=5.0)
-        fd.tick(now=20.0)
-        assert fd.state == STATE_SOS_TRIGGERED
+        # Second button press after silenced toggles VLM normally
         eng._on_hw_button_press()
-        assert fd.state == STATE_SOS_TRIGGERED
-        assert calls == []
+        assert calls == ["toggle"]
     finally:
         eng._fall_detector = old_fd
         eng.trigger_vlm_describe = old_vlm
+        eng.speak_tts = old_speak
+        eng._play_local_beep = old_beep
+        eng._stop_all_speech = old_stop
+        eng._alerts.clear()
+        eng._alerts.extend(old_alerts)
+        eng._unacked_alerts = old_unacked
+        eng._sos_silenced = old_sil
+        eng._sos_silence_seq = old_seq
+        eng._sos_event = old_ev
 
 
 def test_rbac_auth_user_and_admin(client: TestClient):

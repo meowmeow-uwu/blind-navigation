@@ -80,6 +80,8 @@ const St = {
 	selectedViVoice: null,
 	lastSpokenTtsId: 0,
 	lastBeepMs: 0,
+	dismissedSosKey: "",
+	lastSilenceSeq: 0,
 	audioCtx: null,
 	mapLayer: "g_road",
 	tripLine: null,
@@ -473,7 +475,6 @@ async function loadSettings() {
 		setText("v_nms", fmt(s.nms_threshold ?? 0.45, 2));
 
 		if (el("cfg_fall_mode")) el("cfg_fall_mode").value = s.fall_detect_mode ?? "ml";
-		if (el("cfg_fall_countdown")) el("cfg_fall_countdown").value = s.fall_sos_countdown_s ?? 10;
 		if (el("cfg_fall_ml_thr")) el("cfg_fall_ml_thr").value = s.fall_ml_threshold ?? 0.60;
 		if (el("cfg_fall_low_h")) el("cfg_fall_low_h").value = s.fall_low_height_m ?? 0.50;
 		if (el("cfg_fall_low_h_en")) el("cfg_fall_low_h_en").value = String(s.fall_low_height_enabled ?? true);
@@ -518,7 +519,6 @@ async function saveFallSettings() {
 	if (!isAdmin()) return;
 	const payload = {
 		fall_detect_mode: el("cfg_fall_mode")?.value || "ml",
-		fall_sos_countdown_s: parseFloat(el("cfg_fall_countdown")?.value || "10"),
 		fall_ml_threshold: parseFloat(el("cfg_fall_ml_thr")?.value || "0.60"),
 		fall_low_height_m: parseFloat(el("cfg_fall_low_h")?.value || "0.50"),
 		fall_low_height_enabled: (el("cfg_fall_low_h_en")?.value ?? "true") === "true",
@@ -714,50 +714,56 @@ function syncVoiceOutput(d, emg) {
 }
 
 function updateSosModal(fall, emg) {
+	const silSeq = Number(fall.silence_seq || 0);
+	if (silSeq > St.lastSilenceSeq) {
+		St.lastSilenceSeq = silSeq;
+		try { window.speechSynthesis?.cancel(); } catch (_) {}
+	}
 	const sosModal = el("sos-modal");
 	if (!sosModal) return;
 	const showSos = Boolean(fall.is_countdown || fall.sos_active);
-	sosModal.classList.toggle("hid", !showSos);
-	el("b_hdr_sos")?.classList.toggle("hid", !showSos && !emg);
-	if (!showSos) return;
-	if (fall.is_countdown) {
-		setText("sos_title", "PHÁT HIỆN TÉ NGÃ - ĐẾM NGƯỢC");
-		setText("sos_sub", "Bấm nút trên hộp hoặc bấm nút Hủy bên dưới nếu không sao.");
-		setText("sos_badge", `${Math.ceil(fall.countdown_remaining_s || 0)}s`);
-		el("sos_body")?.classList.add("hid");
-		el("sos_maps_link")?.classList.add("hid");
-		el("b_sos_ack")?.classList.add("hid");
-	} else {
-		const ev = fall.sos_event || {};
-		const gp = ev.gps || {};
-		const im = ev.imu || {};
-		setText("sos_title", "CẢNH BÁO TÉ NGÃ KHẨN CẤP");
-		setText("sos_sub", `Ghi nhận lúc ${ev.timestamp || "--"} · ${gp.fix ? "Có định vị" : "Không có tọa độ GPS"}`);
-		setText("sos_badge", "SOS");
-		el("sos_body")?.classList.remove("hid");
-		const imgEl = el("sos_img");
-		if (imgEl) {
-			const snapUrl = apiUrl(`${ev.snapshot_path || "/api/sos/latest_image"}?t=${encodeURIComponent(ev.timestamp || Date.now())}`);
-			if (imgEl.dataset.ts !== (ev.timestamp || "1")) {
-				imgEl.dataset.ts = ev.timestamp || "1";
-				imgEl.src = snapUrl;
-			}
-		}
-		const gpsMeta = gp.lat != null && gp.lon != null ? `${fmt(gp.lat, 6)}, ${fmt(gp.lon, 6)}` : "Không có GPS";
-		setText("sos_meta", isAdmin()
-			? `GPS: ${gpsMeta} | Va đập: ${fmt(im.impact_g, 2)}g | Nghiêng: ${fmt(im.tilt_change_deg, 1)}°`
-			: `Tọa độ: ${gpsMeta}${fall.acked ? ` · Đã xác nhận bởi ${fall.acked_by || "Người thân"}` : ""}`);
-		const mapLink = el("sos_maps_link");
-		if (mapLink) {
-			if (gp.maps_url) {
-				mapLink.href = gp.maps_url;
-				mapLink.classList.remove("hid");
-			} else {
-				mapLink.classList.add("hid");
-			}
-		}
-		el("b_sos_ack")?.classList.toggle("hid", Boolean(fall.acked));
+	const ev = fall.sos_event || {};
+	const sosKey = showSos ? (ev.timestamp || "active") : "";
+	if (!showSos) {
+		St.dismissedSosKey = "";
+		sosModal.classList.add("hid");
+		el("b_hdr_sos")?.classList.toggle("hid", !emg);
+		return;
 	}
+	const isDismissed = St.dismissedSosKey !== "" && St.dismissedSosKey === sosKey;
+	sosModal.classList.toggle("hid", isDismissed);
+	el("b_hdr_sos")?.classList.remove("hid");
+	if (isDismissed) return;
+
+	const gp = ev.gps || {};
+	const im = ev.imu || {};
+	setText("sos_title", "CẢNH BÁO TÉ NGÃ KHẨN CẤP");
+	const silNote = fall.silenced ? " · Đã tắt âm trên hộp" : "";
+	setText("sos_sub", `Ghi nhận lúc ${ev.timestamp || "--"} · ${gp.fix ? "Có định vị" : "Không có tọa độ GPS"}${silNote}`);
+	setText("sos_badge", "SOS");
+	el("sos_body")?.classList.remove("hid");
+	const imgEl = el("sos_img");
+	if (imgEl) {
+		const snapUrl = apiUrl(`${ev.snapshot_path || "/api/sos/latest_image"}?t=${encodeURIComponent(ev.timestamp || Date.now())}`);
+		if (imgEl.dataset.ts !== (ev.timestamp || "1")) {
+			imgEl.dataset.ts = ev.timestamp || "1";
+			imgEl.src = snapUrl;
+		}
+	}
+	const gpsMeta = gp.lat != null && gp.lon != null ? `${fmt(gp.lat, 6)}, ${fmt(gp.lon, 6)}` : "Không có GPS";
+	setText("sos_meta", isAdmin()
+		? `GPS: ${gpsMeta} | Va đập: ${fmt(im.impact_g, 2)}g | Nghiêng: ${fmt(im.tilt_change_deg, 1)}°`
+		: `Tọa độ: ${gpsMeta}${fall.acked ? ` · Đã xác nhận bởi ${fall.acked_by || "Người thân"}` : ""}`);
+	const mapLink = el("sos_maps_link");
+	if (mapLink) {
+		if (gp.maps_url) {
+			mapLink.href = gp.maps_url;
+			mapLink.classList.remove("hid");
+		} else {
+			mapLink.classList.add("hid");
+		}
+	}
+	el("b_sos_ack")?.classList.toggle("hid", Boolean(fall.acked));
 }
 
 /* ===== HONEST GPS LABEL ===== */
@@ -1724,7 +1730,15 @@ async function init() {
 	el("b_thm")?.addEventListener("click", toggleTheme);
 	el("b_auth_thm")?.addEventListener("click", toggleTheme);
 	el("b_u_thm")?.addEventListener("click", toggleTheme);
-	el("b_hdr_sos")?.addEventListener("click", () => setTab(isAdmin() ? "cfg_ai_fall" : "alr"));
+	el("b_hdr_sos")?.addEventListener("click", () => {
+		const fall = St.lastTel?.fall || {};
+		if (fall.sos_active || fall.is_countdown) {
+			St.dismissedSosKey = "";
+			updateSosModal(fall, Boolean(St.lastTel?.emergency));
+			return;
+		}
+		setTab(isAdmin() ? "cfg_ai_fall" : "alr");
+	});
 
 	// User controls
 	el("b_vlm_toggle_u")?.addEventListener("click", toggleVlm);
@@ -1774,6 +1788,17 @@ async function init() {
 	el("b_emg_ack")?.addEventListener("click", () => el("b_emg")?.classList.add("hid"));
 
 	// SOS popup buttons
+	const dismissSosModal = () => {
+		const fall = St.lastTel?.fall || {};
+		const ev = fall.sos_event || {};
+		St.dismissedSosKey = ev.timestamp || "active";
+		el("sos-modal")?.classList.add("hid");
+	};
+	el("b_sos_close")?.addEventListener("click", dismissSosModal);
+	el("b_sos_dismiss")?.addEventListener("click", dismissSosModal);
+	el("sos-modal")?.addEventListener("click", (e) => {
+		if (e.target === el("sos-modal")) dismissSosModal();
+	});
 	el("b_sos_ack")?.addEventListener("click", async () => {
 		try {
 			await apiFetch("/api/sos/ack", { method: "POST", body: JSON.stringify({}) });
@@ -1783,6 +1808,7 @@ async function init() {
 	el("b_sos_cancel")?.addEventListener("click", async () => {
 		try {
 			await apiFetch("/api/sos/cancel", { method: "POST" });
+			St.dismissedSosKey = "";
 			el("sos-modal")?.classList.add("hid");
 			toast("Đã hủy cảnh báo.", "ok");
 		} catch (err) { toast(err.message, "err"); }
@@ -1889,7 +1915,8 @@ async function init() {
 	el("b_sim_fall")?.addEventListener("click", async () => {
 		try {
 			await apiFetch("/api/sos/simulate", { method: "POST", body: JSON.stringify({ action: "fall" }) });
-			toast("Đã kích hoạt mô phỏng té ngã đếm ngược 10 giây.", "wrn");
+			St.dismissedSosKey = "";
+			toast("Đã kích hoạt mô phỏng té ngã và gửi cảnh báo ngay.", "wrn");
 		} catch (err) { toast(err.message, "err"); }
 	});
 

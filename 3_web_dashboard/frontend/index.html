@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="/static/styles.css?v=10.4">
+<link rel="stylesheet" href="/static/styles.css?v=10.5">
 </head>
 <body>
 <canvas id="bg-canvas"></canvas>
@@ -519,7 +519,7 @@
 							<label class="fld" style="grid-column:1/-1">VLM Model<input type="text" id="cfg_vlm_model" placeholder="google/gemma-4-26b-a4b-it:free"></label>
 						</div>
 						<div class="mut" id="cfg_vlm_key_status" style="margin-top:8px"></div>
-						<div class="mut" style="margin-top:10px">Khi đang đếm ngược té ngã, bấm nút GPIO sẽ hủy cảnh báo. Ở trạng thái bình thường, bấm nút sẽ kích hoạt hoặc tắt mô tả VLM.</div>
+						<div class="mut" style="margin-top:10px">Khi có cảnh báo té ngã, bấm nút GPIO sẽ dừng ngay âm thanh cảnh báo và vẫn giữ bản ghi trong lịch sử. Ở trạng thái bình thường, bấm nút sẽ kích hoạt hoặc tắt mô tả VLM.</div>
 					</div>
 					<div class="crd">
 						<div class="c_hd">
@@ -656,7 +656,7 @@
 				<div class="cfg-page-head">
 					<div>
 						<h2 class="h2">Phát hiện té ngã</h2>
-						<p class="mut">Cấu hình mô hình phát hiện té ngã, ngưỡng xác suất AI, ngưỡng độ cao thấp và thời gian đếm ngược SOS.</p>
+						<p class="mut">Cấu hình mô hình phát hiện té ngã, ngưỡng xác suất AI và ngưỡng độ cao thấp. Khi phát hiện té ngã, cảnh báo được gửi ngay lập tức.</p>
 					</div>
 					<span class="tag ok" id="fall_st">NORMAL</span>
 				</div>
@@ -721,7 +721,6 @@
 									<option value="fsm">Chỉ FSM 4 bước</option>
 								</select>
 							</label>
-							<label class="fld">Đếm ngược trước SOS (giây)<input type="number" step="1" id="cfg_fall_countdown" min="2" max="60"></label>
 							<label class="fld">Ngưỡng xác suất AI Fall<input type="number" step="0.05" id="cfg_fall_ml_thr" min="0.10" max="0.95"></label>
 							<label class="fld">Ngưỡng độ cao thấp (m)<input type="number" step="0.05" id="cfg_fall_low_h" min="0.15" max="1.50"></label>
 							<label class="fld">Bật cảnh báo độ cao thấp
@@ -731,7 +730,7 @@
 								</select>
 							</label>
 						</div>
-						<div class="mut" style="margin-top:10px">Chỉ hủy cảnh báo té ngã bằng nút vật lý GPIO12 khi đang đếm ngược hoặc bấm Hủy trên giao diện.</div>
+						<div class="mut" style="margin-top:10px">Khi phát hiện té ngã, hệ thống gửi thẳng cảnh báo về giao diện người thân không qua đếm ngược. Bấm nút GPIO12 trên hộp để dừng giọng nói cảnh báo, lịch sử vẫn được lưu.</div>
 					</div>
 				</div>
 			</section>
@@ -940,7 +939,7 @@
 							<button class="btn" type="button" data-scn="normal">Bình thường 2.35 m</button>
 							<button class="btn dng" type="button" data-scn="emergency">Vật cản gần 0.62 m</button>
 							<button class="btn wrn" type="button" data-scn="invisible">Kính / Vô hình 0.78 m</button>
-							<button class="btn dng" id="b_sim_fall" type="button">Mô phỏng té ngã 10s</button>
+							<button class="btn dng" id="b_sim_fall" type="button">Mô phỏng té ngã</button>
 							<button class="btn pri" id="b_sim_video" type="button">Chạy video mẫu</button>
 							<button class="btn ok" type="button" data-scn="real">Thoát mô phỏng</button>
 						</div>
@@ -1034,10 +1033,13 @@
 	<div class="sos-card">
 		<div class="sos-hd">
 			<div>
-				<div class="sos-title" id="sos_title">CẢNH BÁO TÉ NGÃ</div>
-				<div class="sos-sub" id="sos_sub">Đang đếm ngược. Bấm nút trên hộp hoặc bấm nút Hủy bên dưới nếu không sao.</div>
+				<div class="sos-title" id="sos_title">CẢNH BÁO TÉ NGÃ KHẨN CẤP</div>
+				<div class="sos-sub" id="sos_sub">Đã gửi cảnh báo ngay lập tức. Cảnh báo vẫn được lưu trong lịch sử.</div>
 			</div>
-			<span class="sos-badge" id="sos_badge">10s</span>
+			<div class="sos-hd-r">
+				<span class="sos-badge" id="sos_badge">SOS</span>
+				<button type="button" class="sos-close" id="b_sos_close" aria-label="Đóng để xem mục khác">×</button>
+			</div>
 		</div>
 		<div id="sos_body" class="sos-body hid">
 			<img id="sos_img" class="sos-img" alt="Ảnh hiện trường SOS">
@@ -1046,13 +1048,14 @@
 		<div class="sos-actions">
 			<a id="sos_maps_link" class="btn pri hid" href="#" target="_blank" rel="noopener">Mở vị trí Google Maps</a>
 			<button type="button" class="btn ok hid" id="b_sos_ack">Đã nhận tín hiệu</button>
-			<button type="button" class="btn dng" id="b_sos_cancel" style="padding:10px 18px;font-weight:800">Hủy cảnh báo</button>
+			<button type="button" class="btn" id="b_sos_dismiss">Thoát để xem khác</button>
+			<button type="button" class="btn dng" id="b_sos_cancel" style="padding:9px 15px;font-weight:800">Hủy cảnh báo</button>
 		</div>
 	</div>
 </div>
 
 <div id="toast-box"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="/static/app.js?v=10.4"></script>
+<script src="/static/app.js?v=10.5"></script>
 </body>
 </html>

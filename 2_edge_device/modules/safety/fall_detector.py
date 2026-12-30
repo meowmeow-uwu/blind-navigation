@@ -11,11 +11,10 @@ Theo đúng đặc tả Task 1 (Mục 4.2):
    Góc nghiêng thay đổi Δθ > 55° so với tư thế bình thường VÀ
    bất động (||a| - 1.0g| < 0.25g và |g| < 25°/s) liên tục >= 2.5s.
    Nếu người dùng đứng dậy ngay (Δθ về bình thường) -> quay lại NORMAL.
-4. POST_FALL_CHECK -> COUNTDOWN_SOS (10 giây):
-   Loa báo "Phát hiện té ngã! Bấm nút để hủy trong 10 giây."
-   - Hủy bằng nút bấm vật lý GPIO12, HOẶC
-   - Hủy từ Dashboard (POST /api/sos/cancel).
-   Hết 10s không hủy -> SOS_TRIGGERED.
+4. POST_FALL_CHECK -> SOS_TRIGGERED (gửi ngay lập tức, không đếm ngược 10 giây):
+   Gửi thẳng cảnh báo té ngã kèm ảnh và GPS về giao diện người thân.
+   - Bấm nút vật lý GPIO12 trên hộp để dừng ngay âm thanh cảnh báo, dữ liệu vẫn lưu trong lịch sử.
+   - Người thân có thể đóng popup để xem mục khác hoặc hủy/xác nhận cảnh báo trên Dashboard.
 """
 
 from __future__ import annotations
@@ -131,10 +130,10 @@ class FallDetector:
         return True
 
     def trigger_ml_fall(self, prob: float, *, now: Optional[float] = None, impact_g: float = 0.0, tilt_deg: float = 0.0) -> bool:
-        """Enter COUNTDOWN_SOS triggered by ML Ensemble model (button/dashboard cancel only)."""
+        """Enter SOS_TRIGGERED immediately when ML Ensemble detects a fall."""
         t = time.monotonic() if now is None else float(now)
         with self._lock:
-            if self.state in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
+            if self.state == STATE_SOS_TRIGGERED:
                 return False
             self.last_trigger_source = "ml"
             if impact_g > 0.0:
@@ -142,7 +141,7 @@ class FallDetector:
             if tilt_deg > 0.0:
                 self.peak_tilt_change_deg = max(self.peak_tilt_change_deg, float(tilt_deg))
             self._countdown_start_ts = t
-            self._transition(STATE_COUNTDOWN_SOS, {"trigger": "ml_ensemble", "ml_prob": round(float(prob), 4)})
+            self._transition(STATE_SOS_TRIGGERED, {"trigger": "ml_ensemble", "ml_prob": round(float(prob), 4)})
             return True
 
     def trigger_low_height_fall(
@@ -154,10 +153,10 @@ class FallDetector:
         tilt_deg: float = 0.0,
         now: Optional[float] = None,
     ) -> bool:
-        """Enter COUNTDOWN_SOS when estimated box height drops below safe threshold (e.g. < 0.50m)."""
+        """Enter SOS_TRIGGERED immediately when estimated box height drops below safe threshold."""
         t = time.monotonic() if now is None else float(now)
         with self._lock:
-            if self.state in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
+            if self.state == STATE_SOS_TRIGGERED:
                 return False
             self.last_trigger_source = "low_height"
             if impact_g > 0.0:
@@ -166,7 +165,7 @@ class FallDetector:
                 self.peak_tilt_change_deg = max(self.peak_tilt_change_deg, float(tilt_deg))
             self._countdown_start_ts = t
             self._transition(
-                STATE_COUNTDOWN_SOS,
+                STATE_SOS_TRIGGERED,
                 {
                     "trigger": "low_height",
                     "height_m": round(float(height_m), 2),
@@ -176,14 +175,14 @@ class FallDetector:
             return True
 
     def trigger_simulated_fall(self, now: Optional[float] = None, impact_g: float = 3.12, tilt_deg: float = 74.5) -> Dict[str, Any]:
-        """Jump cleanly into COUNTDOWN_SOS for hardware-free dashboard testing."""
+        """Jump directly into SOS_TRIGGERED for hardware-free dashboard testing."""
         t = time.monotonic() if now is None else float(now)
         with self._lock:
             self.last_trigger_source = "simulated"
             self.peak_impact_g = float(impact_g)
             self.peak_tilt_change_deg = float(tilt_deg)
             self._countdown_start_ts = t
-            self._transition(STATE_COUNTDOWN_SOS, {"simulated": True})
+            self._transition(STATE_SOS_TRIGGERED, {"simulated": True})
             return self.get_status(now=t)
 
     def trigger_immediate_sos(self, now: Optional[float] = None, impact_g: float = 3.12, tilt_deg: float = 74.5) -> Dict[str, Any]:
@@ -295,7 +294,7 @@ class FallDetector:
                     elif (t - self._still_start_ts) >= self.still_confirm_s:
                         self.last_trigger_source = "fsm"
                         self._countdown_start_ts = t
-                        self._transition(STATE_COUNTDOWN_SOS)
+                        self._transition(STATE_SOS_TRIGGERED)
                         return self.state
                 else:
                     self._still_start_ts = None

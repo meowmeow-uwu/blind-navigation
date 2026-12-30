@@ -812,6 +812,9 @@ class EdgePipelineEngine:
         self._sos_latest_image_path: Optional[Path] = None
         self._last_sos_alarm_ts: float = 0.0
         self._last_sos_repeat_tts_ts: float = 0.0
+        self._sos_silenced: bool = False
+        self._sos_silence_seq: int = 0
+        self._beep_proc: Optional[subprocess.Popen] = None
         self._last_countdown_spoken_s: int = -1
         self._low_height_since: Optional[float] = None
         # On-demand VLM Scene Description (Ollama qwen2.5vl:3b — OFF until toggled by user)
@@ -992,12 +995,23 @@ class EdgePipelineEngine:
             self._low_height_since = None
 
     def _on_hw_button_press(self) -> None:
-        if self._fall_detector is not None and self._fall_detector.state == STATE_COUNTDOWN_SOS:
-            self.cancel_sos(reason="gpio_button")
-            return
-        if self._fall_detector is not None and self._fall_detector.state == STATE_SOS_TRIGGERED:
-            return
+        if self._fall_detector is not None and self._fall_detector.state in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED):
+            if not self._sos_silenced:
+                self.silence_fall_alarm(reason="gpio_button")
+                return
         self.trigger_vlm_describe("toggle")
+
+    def silence_fall_alarm(self, reason: str = "gpio_button") -> bool:
+        """Stop fall warning speech/beep immediately while keeping alert saved in history."""
+        now = time.time()
+        with self._state_lock:
+            self._sos_silenced = True
+            self._sos_silence_seq += 1
+            self._last_sos_alarm_ts = now
+            self._last_sos_repeat_tts_ts = now
+        self._stop_all_speech()
+        self.events.log("IMU", "INFO", f"Đã dừng phát cảnh báo té ngã (reason={reason}), cảnh báo vẫn lưu trong lịch sử.")
+        return True
 
     def imu_set_zero(self, apply_to_ai: bool = False) -> Dict[str, Any]:
         if self._mpu is None:
@@ -1153,7 +1167,10 @@ class EdgePipelineEngine:
     def _on_sos_cancelled(self, reason: str) -> None:
         with self._state_lock:
             self._sos_event = None
+            self._sos_silenced = True
+            self._sos_silence_seq += 1
             self._last_countdown_spoken_s = -1
+        self._stop_all_speech()
         msg = "Đã hủy cảnh báo"
         self.events.log("IMU", "INFO", f"Đã hủy SOS té ngã (reason={reason}).")
         self.speak_tts(msg, priority="priority", auto=True)
@@ -1218,17 +1235,20 @@ class EdgePipelineEngine:
             },
             "snapshot_path": snapshot_path_str or "/api/sos/latest_image",
         }
+        now_ts = time.time()
         with self._state_lock:
             self._sos_event = sos_payload
             self._sos_acked = False
             self._sos_acked_by = ""
             self._sos_acked_ts = 0.0
-            self._last_sos_alarm_ts = time.time()
+            self._sos_silenced = False
+            self._last_sos_alarm_ts = now_ts
+            self._last_sos_repeat_tts_ts = now_ts
         try:
             SOS_EVENTS_DIR.mkdir(parents=True, exist_ok=True)
             fall_prob = float(info.get("ml_prob", info.get("probability", 1.0 if info.get("source") == "manual" else 0.0)))
             hist_rec = {
-                "id": f"fall_{int(time.time() * 1000)}",
+                "id": f"fall_{int(now_ts * 1000)}",
                 "at": iso_ts,
                 "place_name": "",
                 "lat": round(lat, 6) if lat is not None else None,
@@ -1241,7 +1261,8 @@ class EdgePipelineEngine:
                 fh.write(json.dumps(hist_rec, ensure_ascii=False) + "\n")
         except Exception as exc:
             self.events.log("IMU", "WARN", f"Không ghi được lịch sử té ngã: {exc}")
-            self._last_sos_repeat_tts_ts = time.time()
+
+        with self._state_lock:
             self._alert_seq += 1
             self._alerts.appendleft({
                 "id": self._alert_seq,
@@ -1265,8 +1286,9 @@ class EdgePipelineEngine:
             f"FALL_SOS KÍCH HOẠT! GPS={gps_log_txt} fix={fix} impact={sos_payload['imu']['impact_g']}g tilt={sos_payload['imu']['tilt_change_deg']}°",
             code="FALL_SOS",
         )
-        self.speak_tts("Đã gửi tín hiệu cấp cứu", priority="emergency", auto=True)
-        self._play_local_beep()
+        if not self._sos_silenced:
+            self.speak_tts("Phát hiện té ngã! Đã gửi cảnh báo cho người thân.", priority="emergency", auto=True)
+            self._play_local_beep()
 
     def get_sos_status(self) -> Dict[str, Any]:
         fall_st = self._fall_detector.get_status() if self._fall_detector is not None else {"state": "NORMAL", "sos_active": False, "is_countdown": False, "countdown_remaining_s": 0.0}
@@ -1275,6 +1297,8 @@ class EdgePipelineEngine:
             acked = self._sos_acked
             acked_by = self._sos_acked_by
             acked_ts = self._sos_acked_ts
+            silenced = self._sos_silenced
+            silence_seq = self._sos_silence_seq
         return {
             **fall_st,
             "mode": self._fall_mode,
@@ -1283,21 +1307,26 @@ class EdgePipelineEngine:
             "acked": acked,
             "acked_by": acked_by,
             "acked_ts": acked_ts,
+            "silenced": silenced,
+            "silence_seq": silence_seq,
             "has_snapshot": self._sos_latest_image_path is not None and self._sos_latest_image_path.exists(),
         }
 
     def acknowledge_sos(self, caregiver_name: str = "Người thân") -> Dict[str, Any]:
-        """Priority 1 flow: caregiver confirms SOS receipt -> speak Class B confirmation."""
+        """Priority 1 flow: caregiver confirms SOS receipt -> stop repeat alarm and speak Class B confirmation."""
         now = time.time()
         name = (caregiver_name or "Người thân").strip()[:60]
         with self._state_lock:
             self._sos_acked = True
             self._sos_acked_by = name
             self._sos_acked_ts = now
+            self._sos_silenced = True
+            self._sos_silence_seq += 1
             if self._sos_event is not None:
                 self._sos_event["acked"] = True
                 self._sos_event["acked_by"] = name
                 self._sos_event["acked_ts"] = now
+        self._stop_all_speech()
         self.events.log("IMU", "INFO", f"Người thân ({name}) đã nhận tín hiệu SOS.")
         tts_res = self.speak_tts(
             "Người thân đã nhận được tín hiệu",
@@ -1751,6 +1780,19 @@ class EdgePipelineEngine:
         if should_preempt:
             self._preempt_speech()
 
+    def _stop_all_speech(self) -> None:
+        with self._tts_state_lock:
+            self._tts_pending = None
+            self._tts_generation += 1
+        self._preempt_speech()
+        bp = self._beep_proc
+        if bp is not None and bp.poll() is None:
+            try:
+                bp.terminate()
+            except Exception:
+                pass
+        self._beep_proc = None
+
     def _preempt_speech(self) -> None:
         with self._tts_proc_lock:
             if self._tts_proc is not None and self._tts_proc.poll() is None:
@@ -1777,10 +1819,12 @@ class EdgePipelineEngine:
         except (OSError, ValueError, wave.Error):
             return
         cmd = [player, "-q", path] if player.endswith("aplay") else [player, "-q", "1", path]
-        threading.Thread(
-            target=lambda: subprocess.run(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, check=False),
-            daemon=True,
-        ).start()
+        try:
+            proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            self._beep_proc = proc
+            threading.Thread(target=proc.wait, daemon=True).start()
+        except Exception:
+            self._beep_proc = None
 
     def _resolve_cache_wav(self, text: str) -> Optional[Path]:
         if not bool(self.config_store.get("tts_use_wav_cache", True)):
@@ -2685,7 +2729,7 @@ class EdgePipelineEngine:
                 if self._fall_detector is not None:
                     f_state = self._fall_detector.tick()
                     now_sos_ts = time.time()
-                    if f_state == STATE_SOS_TRIGGERED:
+                    if f_state == STATE_SOS_TRIGGERED and not self._sos_silenced:
                         if now_sos_ts - self._last_sos_alarm_ts >= 3.0:
                             self._last_sos_alarm_ts = now_sos_ts
                             self._play_local_beep()

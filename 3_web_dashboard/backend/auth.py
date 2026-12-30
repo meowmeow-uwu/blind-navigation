@@ -241,6 +241,8 @@ def filter_telemetry_for_user(data: Dict[str, Any]) -> Dict[str, Any]:
         "acked": bool(fall.get("acked", False)),
         "acked_by": fall.get("acked_by", ""),
         "acked_ts": fall.get("acked_ts", 0.0),
+        "silenced": bool(fall.get("silenced", False)),
+        "silence_seq": int(fall.get("silence_seq", 0)),
         "has_snapshot": bool(fall.get("has_snapshot", False)),
     }
     return {

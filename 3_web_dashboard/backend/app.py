@@ -709,6 +709,8 @@ async def sos_status(request: Request):
             "acked": bool(info.get("acked", False)),
             "acked_by": info.get("acked_by", ""),
             "acked_ts": info.get("acked_ts", 0.0),
+            "silenced": bool(info.get("silenced", False)),
+            "silence_seq": int(info.get("silence_seq", 0)),
             "has_snapshot": bool(info.get("has_snapshot", False)),
         }
     return {"ok": True, **info}

@@ -113,16 +113,12 @@ def test_tc04_fall_fsm_full_sequence_and_sos():
         t += 0.02
     assert fd.state == STATE_POST_FALL_CHECK
 
-    # 4. Lying still tilted (>55 deg) for >= 2.5s
+    # 4. Lying still tilted (>55 deg) for >= 2.5s -> triggers SOS_TRIGGERED immediately (no 10s countdown)
     for _ in range(140):
         fd.update(1.02, 5.0, 72.0, 18.0, now=t)
         t += 0.02
-        if fd.state == STATE_COUNTDOWN_SOS:
+        if fd.state == STATE_SOS_TRIGGERED:
             break
-    assert fd.state == STATE_COUNTDOWN_SOS
-
-    # 5. Wait 10s countdown -> SOS_TRIGGERED
-    fd.tick(now=t + 10.1)
     assert fd.state == STATE_SOS_TRIGGERED
     assert len(sos_calls) == 1
     assert sos_calls[0]["impact_g"] >= 2.9
@@ -133,10 +129,10 @@ def test_tc05_button_cancel_and_no_shake_cancel():
     fd = FallDetector(on_sos_cancelled=lambda r: cancelled.append(r))
     t = 0.0
     fd.trigger_simulated_fall(now=t)
-    assert fd.state == STATE_COUNTDOWN_SOS
-    assert fd.update(1.0, 150.0, 0.0, 0.0, gz_dps=150.0, now=t + 0.1) == STATE_COUNTDOWN_SOS
-    assert fd.update(1.0, 160.0, 0.0, 0.0, gz_dps=-160.0, now=t + 0.35) == STATE_COUNTDOWN_SOS
-    assert fd.update(1.0, 155.0, 0.0, 0.0, gz_dps=155.0, now=t + 0.6) == STATE_COUNTDOWN_SOS
+    assert fd.state == STATE_SOS_TRIGGERED
+    assert fd.update(1.0, 150.0, 0.0, 0.0, gz_dps=150.0, now=t + 0.1) == STATE_SOS_TRIGGERED
+    assert fd.update(1.0, 160.0, 0.0, 0.0, gz_dps=-160.0, now=t + 0.35) == STATE_SOS_TRIGGERED
+    assert fd.update(1.0, 155.0, 0.0, 0.0, gz_dps=155.0, now=t + 0.6) == STATE_SOS_TRIGGERED
     assert cancelled == []
     assert fd.cancel(reason="gpio_button") is True
     assert fd.state == STATE_NORMAL
