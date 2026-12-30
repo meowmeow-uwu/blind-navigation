@@ -239,16 +239,14 @@ class GpsManager:
         events: EventLogger,
         port: str = "auto",
         baudrate: int = 9600,
-        home_lat: float = 16.0738,
-        home_lng: float = 108.1499,
-        geofence_radius_m: float = 250.0,
+        default_lat: float = 16.0738,
+        default_lng: float = 108.1499,
     ):
         self.events = events
         self.configured_port = (port or "auto").strip()
         self.baudrate = int(baudrate)
-        self.home_lat = float(home_lat)
-        self.home_lng = float(home_lng)
-        self.geofence_radius_m = float(geofence_radius_m)
+        self.default_lat = float(default_lat)
+        self.default_lng = float(default_lng)
 
         self._lock = threading.RLock()
         self._running = False
@@ -270,15 +268,15 @@ class GpsManager:
         self.nmea_sentences: int = 0
         self.last_nmea: str = ""
 
-        self._lat: float = self.home_lat
-        self._lng: float = self.home_lng
+        self._lat: float = self.default_lat
+        self._lng: float = self.default_lng
         self._heading_deg: float = 35.0
         self._speed_mps: float = 0.0
         self._satellites: int = 0
         self._hdop: float = 99.9
         self._last_fix_ts: float = 0.0
         self._trail: Deque[List[float]] = deque(maxlen=80)
-        self._trail.append([self.home_lat, self.home_lng])
+        self._trail.append([self.default_lat, self.default_lng])
         self._sim_override: Optional[Tuple[float, float]] = None
 
     def _discover_candidate_ports(self) -> List[str]:
@@ -613,17 +611,6 @@ class GpsManager:
         self._open_best_gps()
         return self.get_status()
 
-    def set_home(self, lat: Optional[float] = None, lng: Optional[float] = None, radius_m: Optional[float] = None) -> None:
-        with self._lock:
-            if lat is not None and lng is not None:
-                self.home_lat = float(lat)
-                self.home_lng = float(lng)
-            else:
-                self.home_lat = self._lat
-                self.home_lng = self._lng
-            if radius_m is not None:
-                self.geofence_radius_m = max(10.0, float(radius_m))
-
     def set_simulated_location(self, lat: float, lng: float, speed_mps: float = 0.0) -> None:
         with self._lock:
             self._sim_override = (float(lat), float(lng))
@@ -636,22 +623,15 @@ class GpsManager:
         with self._lock:
             self._sim_override = None
             if self.simulated:
-                self._lat = self.home_lat
-                self._lng = self.home_lng
+                self._lat = self.default_lat
+                self._lng = self.default_lng
                 self._speed_mps = 0.0
 
     def get_data(self) -> Dict[str, Any]:
         with self._lock:
-            dist_home = round(haversine_m(self._lat, self._lng, self.home_lat, self.home_lng), 1)
-            breach = dist_home > self.geofence_radius_m
             return {
                 "lat": round(self._lat, 6),
                 "lng": round(self._lng, 6),
-                "home_lat": round(self.home_lat, 6),
-                "home_lng": round(self.home_lng, 6),
-                "geofence_radius_m": round(self.geofence_radius_m, 1),
-                "home_distance_m": dist_home,
-                "geofence_breach": breach,
                 "heading_deg": round(self._heading_deg, 1),
                 "speed_mps": round(self._speed_mps, 2),
                 "satellites": self._satellites if not self.simulated else 0,

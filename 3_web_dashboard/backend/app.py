@@ -182,10 +182,6 @@ class SettingsUpdateRequest(BaseModel):
     gps_baudrate: Optional[int] = Field(None, ge=1200, le=230400)
     tts_enabled: Optional[bool] = None
     tts_cooldown_s: Optional[float] = Field(None, ge=1.0, le=30.0)
-    home_lat: Optional[float] = None
-    home_lng: Optional[float] = None
-    geofence_radius_m: Optional[float] = Field(None, ge=10.0, le=10000.0)
-    geofence_repeat_s: Optional[float] = Field(None, ge=10.0, le=300.0)
     fall_free_fall_g: Optional[float] = Field(None, ge=0.05, le=0.95)
     fall_free_fall_ms: Optional[int] = Field(None, ge=20, le=500)
     fall_impact_g: Optional[float] = Field(None, ge=1.2, le=8.0)
@@ -931,16 +927,6 @@ async def set_distance_mode(req: DistanceModeRequest, request: Request):
     return {"ok": True, **res}
 
 
-@app.post("/api/gps/set_home")
-async def gps_set_home(request: Request):
-    auth_manager.require_user(request)
-    engine.gps.set_home()
-    data = engine.gps.get_data()
-    engine.config_store.update({"home_lat": data["home_lat"], "home_lng": data["home_lng"]})
-    engine.events.log("GPS", "INFO", f"Đã đặt Tâm An toàn tại {data['home_lat']}, {data['home_lng']}")
-    return {"ok": True, "gps": data}
-
-
 @app.get("/api/warnings")
 async def get_warnings(request: Request):
     auth_manager.require_admin(request)
@@ -995,7 +981,7 @@ async def update_settings(req: SettingsUpdateRequest, request: Request):
         if forbidden:
             raise HTTPException(
                 status_code=403,
-                detail="Tài khoản người thân chỉ được chỉnh âm lượng loa, giọng nói và bán kính vùng an toàn.",
+                detail="Tài khoản người thân chỉ được chỉnh âm lượng loa và giọng nói.",
             )
     updated = engine.update_settings(patch)
     return {

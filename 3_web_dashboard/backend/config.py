@@ -170,10 +170,6 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "distance_mode": os.getenv("BLINDNAV_DISTANCE_MODE", "ultrasonic_only"),
     "gps_port": os.getenv("BLINDNAV_GPS_PORT", "auto"),
     "gps_baudrate": int(os.getenv("BLINDNAV_GPS_BAUD", "9600")),
-    "home_lat": 16.0738,
-    "home_lng": 108.1499,
-    "geofence_radius_m": 250.0,
-    "geofence_repeat_s": 30.0,
     # Fall detection thresholds (MPU-6050 4-stage FSM — editable live from Dashboard Settings)
     "fall_free_fall_g": 0.45,
     "fall_free_fall_ms": 60,

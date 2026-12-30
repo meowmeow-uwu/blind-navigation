@@ -99,7 +99,7 @@ const ACTIVE_TRAINING_STATUSES = [
 	"downloading_artifact",
 ];
 
-const MapRef = { osm: null, tile: null, usr: null, trl: null, hom: null };
+const MapRef = { osm: null, tile: null, usr: null, trl: null };
 const MAP_LAYERS = {
 	g_road: { url: "https://mt{s}.google.com/vt/lyrs=m&hl=vi&x={x}&y={y}&z={z}", subdomains: ["0", "1", "2", "3"], maxZoom: 21, attribution: "© Google Maps" },
 	g_sat: { url: "https://mt{s}.google.com/vt/lyrs=s&hl=vi&x={x}&y={y}&z={z}", subdomains: ["0", "1", "2", "3"], maxZoom: 21, attribution: "© Google Satellite" },
@@ -375,7 +375,6 @@ async function loadSettings() {
 		const s = res.settings || {};
 		setSpeakerVolume(s.speaker_volume ?? 100);
 		if (el("u_tts_enabled")) el("u_tts_enabled").checked = s.tts_enabled !== false;
-		if (el("u_geofence_radius")) el("u_geofence_radius").value = s.geofence_radius_m ?? 250;
 		if (!isAdmin()) return;
 
 		if (el("cfg_dev_name")) el("cfg_dev_name").value = s.device_name || "";
@@ -385,7 +384,6 @@ async function loadSettings() {
 		if (el("cfg_conf")) el("cfg_conf").value = s.conf_threshold ?? 0.50;
 		if (el("cfg_nms")) el("cfg_nms").value = s.nms_threshold ?? 0.45;
 		if (el("cfg_emg")) el("cfg_emg").value = s.emergency_distance_m ?? 1.0;
-		if (el("cfg_rad")) el("cfg_rad").value = s.geofence_radius_m ?? 250;
 		if (el("cfg_trig")) el("cfg_trig").value = s.ultrasonic_trig_pin ?? 27;
 		if (el("cfg_echo")) el("cfg_echo").value = s.ultrasonic_echo_pin ?? 17;
 		if (el("cfg_us_hz")) el("cfg_us_hz").value = s.ultrasonic_poll_rate_hz ?? 15;
@@ -427,7 +425,6 @@ async function saveAdminSettings() {
 		conf_threshold: parseFloat(el("cfg_conf")?.value || "0.5"),
 		nms_threshold: parseFloat(el("cfg_nms")?.value || "0.45"),
 		emergency_distance_m: parseFloat(el("cfg_emg")?.value || "1.0"),
-		geofence_radius_m: parseFloat(el("cfg_rad")?.value || "250"),
 		ultrasonic_trig_pin: parseInt(el("cfg_trig")?.value || "27", 10),
 		ultrasonic_echo_pin: parseInt(el("cfg_echo")?.value || "17", 10),
 		ultrasonic_poll_rate_hz: parseInt(el("cfg_us_hz")?.value || "15", 10),
@@ -700,15 +697,12 @@ function updateUI(d) {
 
 	// Emergency banner & status pill
 	el("v_alr")?.classList.toggle("hid", !emg);
-	el("b_emg")?.classList.toggle("hid", !emg && !d.geofence_breach);
+	el("b_emg")?.classList.toggle("hid", !emg);
 	const bCon = el("b_con");
 	if (bCon) {
 		if (emg) {
 			bCon.textContent = "KHẨN CẤP"; bCon.className = "pil emg";
 			setText("t_emg", admin ? `CẢNH BÁO KHẨN CẤP: ${d.emergency_reason || "Vật cản quá gần"}` : "CẢNH BÁO: Có tình huống cần chú ý ngay.");
-		} else if (d.geofence_breach) {
-			bCon.textContent = "NGOÀI VÙNG"; bCon.className = "pil wrn";
-			setText("t_emg", `Đã rời khỏi vùng an toàn (cách nhà ${fmt(g.home_distance_m, 0)} m)`);
 		} else if (admin && warnings.length > 0) {
 			bCon.textContent = `Hoạt động (${warnings.length} cảnh báo)`; bCon.className = "pil wrn";
 		} else {
@@ -718,16 +712,10 @@ function updateUI(d) {
 
 	const lanVi = { left: "Bên trái", center: "Trước mặt", right: "Bên phải" };
 	const gpsQuality = g.has_fix ? ((g.satellites ?? 0) >= 6 ? "Tốt" : "Yếu") : (g.simulated ? "Mô phỏng" : "Chưa có");
-	const distHomeVal = g.home_distance_m;
-	const distHomeTxt = distHomeVal != null ? (distHomeVal >= 1000 ? `${fmt(distHomeVal / 1000, 2)} km` : `${fmt(distHomeVal, 0)} m`) : "--";
-	const zoneTxt = d.geofence_breach ? "Ngoài vùng an toàn" : "Trong vùng an toàn";
 
 	setText("h_gps_lbl", gpsQuality);
-	setText("map_zone_lbl", zoneTxt);
-	if (el("map_zone_lbl")) el("map_zone_lbl").className = "tag " + (d.geofence_breach ? "dng" : "ok");
-	setText("map_dist_lbl", `Cách nhà: ${distHomeTxt}`);
 	setText("map_gps_lbl", `Tín hiệu định vị: ${gpsQuality}`);
-	updateGpsUI(g, d.geofence_breach);
+	updateGpsUI(g);
 
 	setText("bdg_alr", String(d.unacked_alerts ?? 0));
 	if (el("bdg_alr")) el("bdg_alr").className = (d.unacked_alerts ?? 0) > 0 ? "bdg dng" : "bdg";
@@ -742,12 +730,11 @@ function updateUI(d) {
 			? "Cần giúp đỡ"
 			: ((absP > 55 || absR > 55) ? "Nghiêng mạnh / Nằm" : ((absP > 22 || absR > 22) ? "Đang cúi / Nghiêng" : "Đang đứng thẳng"));
 		setText("u_posture", postureTxt);
-		setText("u_zone", zoneTxt);
-		setText("u_dist_home", `Cách nhà: ${distHomeTxt}`);
+		setText("u_gps_lbl", gpsQuality);
 		const stTag = el("u_safe_tag");
 		if (stTag) {
 			if (fall.sos_active || emg) { stTag.textContent = "Khẩn cấp"; stTag.className = "tag dng"; }
-			else if (fall.is_countdown || d.geofence_breach) { stTag.textContent = "Cần chú ý"; stTag.className = "tag wrn"; }
+			else if (fall.is_countdown) { stTag.textContent = "Cần chú ý"; stTag.className = "tag wrn"; }
 			else { stTag.textContent = "An toàn"; stTag.className = "tag ok"; }
 		}
 
@@ -822,7 +809,7 @@ function updateUI(d) {
 	setText("h_tmp_lbl", tC != null ? `${fmt(tC, 0)}°C` : "--");
 	setText("h_dev_lbl", warnings.length > 0 ? `${warnings.length} cảnh báo` : "Ổn định");
 	setText("kp_gps", g.has_fix ? "GPS FIX OK" : (g.simulated ? "Mô phỏng" : "Chờ vệ tinh"));
-	setText("kp_gps_sub", `Vệ tinh: ${g.satellites ?? 0} · Cách tâm: ${fmt(g.home_distance_m, 0)}m`);
+	setText("kp_gps_sub", `Vệ tinh: ${g.satellites ?? 0}`);
 
 	setText("ai_rt_tag", `RUNTIME: ${(d.model?.runtime || "--").toUpperCase()} ${(d.model?.precision || "").toUpperCase()}`);
 	setText("ai_sz_tag", `IMGSZ: ${d.model?.imgsz || "--"} · ${d.model?.dataset || "--"}`);
@@ -1029,23 +1016,18 @@ function initMap() {
 		const m = L.map("m_osm").setView([16.0738, 108.1499], 18);
 		const cfg = MAP_LAYERS.g_road;
 		MapRef.tile = L.tileLayer(cfg.url, { subdomains: cfg.subdomains, maxZoom: cfg.maxZoom, attribution: cfg.attribution }).addTo(m);
-		MapRef.hom = L.circle([16.0738, 108.1499], { radius: 250, color: "#10b981", fillColor: "#10b981", fillOpacity: 0.09, weight: 2 }).addTo(m);
 		MapRef.trl = L.polyline([], { color: "#22d3ee", weight: 3 }).addTo(m);
 		MapRef.usr = L.circleMarker([16.0738, 108.1499], { radius: 9, color: "#fff", weight: 3, fillColor: "#0891b2", fillOpacity: 1 }).addTo(m);
 		MapRef.osm = m;
 	} catch (_) {}
 }
 
-function updateGpsUI(g, breach) {
+function updateGpsUI(g) {
 	setText("m_crd", `GPS ${fmt(g.lat, 6)}, ${fmt(g.lng, 6)}${g.simulated ? " (mô phỏng)" : ""}`);
 	const ext = el("a_gmap_ext");
 	if (ext && g.lat != null && g.lng != null) ext.href = `https://www.google.com/maps?q=${g.lat},${g.lng}`;
-	setText("m_gfs", breach ? "Ngoài vùng an toàn" : "Trong vùng an toàn");
 	if (MapRef.osm && g.lat != null && g.lng != null) {
 		MapRef.usr.setLatLng([g.lat, g.lng]);
-		MapRef.hom.setLatLng([g.home_lat ?? g.lat, g.home_lng ?? g.lng]);
-		MapRef.hom.setRadius(g.geofence_radius_m ?? 250);
-		MapRef.hom.setStyle({ color: breach ? "#ef4444" : "#10b981", fillColor: breach ? "#ef4444" : "#10b981" });
 		if (Array.isArray(g.trail)) MapRef.trl.setLatLngs(g.trail);
 		if (St.lockMap && St.tab === "map") MapRef.osm.panTo([g.lat, g.lng], { animate: true, duration: 0.25 });
 	}
@@ -1524,13 +1506,6 @@ async function init() {
 			toast(e.target.checked ? "Đã bật hướng dẫn giọng nói." : "Đã tắt hướng dẫn giọng nói.", "ok");
 		} catch (err) { toast(err.message, "err"); }
 	});
-	el("b_u_save_cfg")?.addEventListener("click", async () => {
-		const rad = parseFloat(el("u_geofence_radius")?.value || "250");
-		try {
-			await apiFetch("/api/settings", { method: "PUT", body: JSON.stringify({ geofence_radius_m: rad }) });
-			toast("Đã lưu bán kính vùng an toàn.", "ok");
-		} catch (err) { toast(err.message, "err"); }
-	});
 	el("b_u_voice_tog")?.addEventListener("click", toggleBrowserVoice);
 	el("b_u_voice_test")?.addEventListener("click", () => {
 		if (!St.browserVoice) { St.browserVoice = true; ensureAudioCtx(); updateVoiceButtons(); }
@@ -1543,10 +1518,6 @@ async function init() {
 		St.lockMap = !St.lockMap;
 		setText("b_loc", `Khóa tâm: ${St.lockMap ? "BẬT" : "TẮT"}`);
 		el("b_loc")?.classList.toggle("pri", St.lockMap);
-	});
-	el("b_hom")?.addEventListener("click", async () => {
-		try { await apiFetch("/api/gps/set_home", { method: "POST" }); toast("Đã đặt vị trí hiện tại làm Nhà.", "ok"); }
-		catch (err) { toast(err.message, "err"); }
 	});
 	el("b_refresh_trips")?.addEventListener("click", fetchTrips);
 	el("b_clear_trip")?.addEventListener("click", () => {

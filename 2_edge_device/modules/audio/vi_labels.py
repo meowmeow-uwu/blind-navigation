@@ -140,12 +140,6 @@ FIXED_PHRASE_CACHE_KEYS: Dict[str, str] = {
     "đã gửi tín hiệu cấp cứu.": "sos_sent",
     "đã phát hiện té ngã! cần trợ giúp khẩn cấp!": "sos_repeat",
     "đã phát hiện té ngã! cần trợ giúp khẩn cấp": "sos_repeat",
-    "cảnh báo! bạn đã rời khỏi vùng an toàn.": "geofence_breach",
-    "cảnh báo! bạn đã rời khỏi vùng an toàn": "geofence_breach",
-    "cảnh báo! bạn vẫn đang ngoài vùng an toàn.": "geofence_repeat",
-    "cảnh báo! bạn vẫn đang ngoài vùng an toàn": "geofence_repeat",
-    "bạn đã quay lại vùng an toàn.": "geofence_recover",
-    "bạn đã quay lại vùng an toàn": "geofence_recover",
 }
 
 

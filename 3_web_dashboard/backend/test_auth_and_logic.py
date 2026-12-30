@@ -152,3 +152,19 @@ def test_quick_login_buttons(client: TestClient, monkeypatch: pytest.MonkeyPatch
 
     monkeypatch.setenv("BLINDNAV_QUICK_LOGIN", "0")
     assert client.post("/api/auth/quick-login", json={"role": "admin"}).status_code == 403
+
+
+def test_geofence_completely_removed(client: TestClient):
+    assert resolve_audio_cache_path("cảnh báo! bạn đã rời khỏi vùng an toàn.") is None
+    assert resolve_audio_cache_path("bạn đã quay lại vùng an toàn.") is None
+    r_login = client.post("/api/auth/quick-login", json={"role": "admin"})
+    assert r_login.status_code == 200
+    assert client.post("/api/gps/set_home").status_code == 404
+    data = client.get("/api/status").json()["data"]
+    assert "geofence_breach" not in data
+    assert "geofence_radius_m" not in data["gps"]
+    assert "home_distance_m" not in data["gps"]
+    settings = client.get("/api/settings").json()["settings"]
+    assert "geofence_radius_m" not in settings
+    assert "home_lat" not in settings
+    assert client.post("/api/hardware/simulate", json={"scenario": "geofence"}).status_code == 400

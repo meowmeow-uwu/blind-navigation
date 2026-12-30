@@ -21,14 +21,10 @@ USER_READ_SETTINGS_KEYS = frozenset({
     "device_name",
     "speaker_volume",
     "tts_enabled",
-    "geofence_radius_m",
-    "home_lat",
-    "home_lng",
 })
 USER_WRITE_SETTINGS_KEYS = frozenset({
     "speaker_volume",
     "tts_enabled",
-    "geofence_radius_m",
 })
 
 
@@ -250,7 +246,6 @@ def filter_telemetry_for_user(data: Dict[str, Any]) -> Dict[str, Any]:
         "device_name": data.get("device_name", "BlindNav"),
         "emergency": bool(data.get("emergency", False)),
         "emergency_reason": data.get("emergency_reason", ""),
-        "geofence_breach": bool(data.get("geofence_breach", False)),
         "unacked_alerts": int(data.get("unacked_alerts", 0)),
         "free_path": {
             "priority": fp.get("priority", "NONE"),
@@ -280,11 +275,6 @@ def filter_telemetry_for_user(data: Dict[str, Any]) -> Dict[str, Any]:
         "gps": {
             "lat": gps.get("lat"),
             "lng": gps.get("lng"),
-            "home_lat": gps.get("home_lat"),
-            "home_lng": gps.get("home_lng"),
-            "home_distance_m": gps.get("home_distance_m"),
-            "geofence_radius_m": gps.get("geofence_radius_m", 250.0),
-            "geofence_breach": bool(gps.get("geofence_breach", False)),
             "has_fix": bool(gps.get("has_fix", False)),
             "simulated": bool(gps.get("simulated", False)),
             "trail": gps.get("trail") or [],
