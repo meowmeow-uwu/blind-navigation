@@ -184,6 +184,7 @@ class SettingsUpdateRequest(BaseModel):
     fall_low_height_enabled: Optional[bool] = None
     fall_low_height_m: Optional[float] = Field(None, ge=0.15, le=1.50)
     fall_low_height_confirm_s: Optional[float] = Field(None, ge=0.1, le=5.0)
+    vlm_provider: Optional[str] = Field(None, pattern="^(ollama|openrouter)$")
     vlm_url: Optional[str] = None
     vlm_model: Optional[str] = None
     vlm_max_size: Optional[int] = Field(None, ge=384, le=448)
