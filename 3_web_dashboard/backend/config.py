@@ -24,6 +24,27 @@ EDGE_DEVICE_DIR = BLIND_NAV_ROOT / "2_edge_device"
 
 RUNTIME_CONFIG_PATH = BACKEND_DIR / "runtime_config.json"
 
+
+def _load_env_files() -> None:
+    for env_path in (DASHBOARD_DIR / ".env", BLIND_NAV_ROOT / ".env"):
+        if not env_path.exists():
+            continue
+        try:
+            for raw_line in env_path.read_text(encoding="utf-8").splitlines():
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip().strip('"').strip("'")
+                if key and key not in os.environ:
+                    os.environ[key] = val
+        except Exception as exc:
+            logger.warning("Failed to read %s (%s)", env_path, exc)
+
+
+_load_env_files()
+
 DEFAULT_FALLBACK_VIDEOS: list[Path] = [
     MODEL_DEV_DIR / "assets" / "benchmark_video" / "walking_scene.mp4",
     WORKSPACE_ROOT / "example.mp4",

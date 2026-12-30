@@ -462,8 +462,9 @@ async function loadSettings() {
 		if (el("cfg_echo")) el("cfg_echo").value = s.ultrasonic_echo_pin ?? 17;
 		if (el("cfg_gps_port")) el("cfg_gps_port").value = s.gps_port ?? "auto";
 		if (el("cfg_gps_baud")) el("cfg_gps_baud").value = String(s.gps_baudrate ?? 9600);
-		if (el("cfg_vlm_url")) el("cfg_vlm_url").value = s.vlm_url ?? "";
-		if (el("cfg_vlm_model")) el("cfg_vlm_model").value = s.vlm_model ?? "qwen2.5vl:3b";
+		if (el("cfg_vlm_provider")) el("cfg_vlm_provider").value = s.vlm_provider || "openrouter";
+		if (el("cfg_vlm_url")) el("cfg_vlm_url").value = s.vlm_url ?? "https://openrouter.ai/api/v1/chat/completions";
+		if (el("cfg_vlm_model")) el("cfg_vlm_model").value = s.vlm_model ?? "google/gemma-4-26b-a4b-it:free";
 		if (el("cfg_vlm_pin")) el("cfg_vlm_pin").value = s.vlm_button_pin ?? 12;
 
 		if (el("r_conf")) el("r_conf").value = s.conf_threshold ?? 0.50;
@@ -532,9 +533,13 @@ async function saveFallSettings() {
 
 async function saveVlmSettings() {
 	if (!isAdmin()) return;
+	const prov = el("cfg_vlm_provider")?.value || "openrouter";
+	const defUrl = prov === "openrouter" ? "https://openrouter.ai/api/v1/chat/completions" : "http://127.0.0.1:11434";
+	const defModel = prov === "openrouter" ? "google/gemma-4-26b-a4b-it:free" : "qwen2.5vl:3b";
 	const payload = {
-		vlm_url: el("cfg_vlm_url")?.value.trim() || "http://127.0.0.1:11434",
-		vlm_model: el("cfg_vlm_model")?.value.trim() || "qwen2.5vl:3b",
+		vlm_provider: prov,
+		vlm_url: el("cfg_vlm_url")?.value.trim() || defUrl,
+		vlm_model: el("cfg_vlm_model")?.value.trim() || defModel,
 		vlm_button_pin: parseInt(el("cfg_vlm_pin")?.value || "12", 10),
 	};
 	try {
@@ -805,6 +810,19 @@ function renderVlmState(vlm = {}, camIsError = false) {
 	applyBtn("b_vlm_toggle_u", "u_vlm_state", "u_vlm_txt", true);
 	applyBtn("b_vlm_toggle", "vlm_state", "vlm_txt", false);
 	applyBtn("b_vlm_test_cfg", "cfg_vlm_state", "cfg_vlm_txt", false);
+	const kEl = el("cfg_vlm_key_status");
+	if (kEl) {
+		const prov = vlm.provider || el("cfg_vlm_provider")?.value || "openrouter";
+		if (prov === "openrouter") {
+			kEl.textContent = vlm.openrouter_key_set
+				? "Đã nhận biến môi trường OPENROUTER_API_KEY."
+				: "Thiếu OPENROUTER_API_KEY trong môi trường hoặc file 3_web_dashboard/.env.";
+			kEl.className = vlm.openrouter_key_set ? "mut" : "mut u-err-inline";
+		} else {
+			kEl.textContent = "Chế độ Ollama không cần OPENROUTER_API_KEY.";
+			kEl.className = "mut";
+		}
+	}
 }
 
 /* ===== TELEMETRY UI UPDATE ===== */
@@ -1800,6 +1818,17 @@ async function init() {
 			});
 			toast("Đã lưu ngưỡng Confidence / NMS.", "ok");
 		} catch (err) { toast(err.message, "err"); }
+	});
+	el("cfg_vlm_provider")?.addEventListener("change", (e) => {
+		const prov = e.target.value;
+		const urlEl = el("cfg_vlm_url"), mdlEl = el("cfg_vlm_model");
+		if (prov === "openrouter") {
+			if (urlEl && (!urlEl.value.trim() || /11434|nguyendanh/.test(urlEl.value))) urlEl.value = "https://openrouter.ai/api/v1/chat/completions";
+			if (mdlEl && (!mdlEl.value.trim() || mdlEl.value.trim() === "qwen2.5vl:3b")) mdlEl.value = "google/gemma-4-26b-a4b-it:free";
+		} else {
+			if (urlEl && (!urlEl.value.trim() || urlEl.value.includes("openrouter.ai"))) urlEl.value = "http://127.0.0.1:11434";
+			if (mdlEl && (!mdlEl.value.trim() || mdlEl.value.includes("gemma-4") || mdlEl.value.includes(":free"))) mdlEl.value = "qwen2.5vl:3b";
+		}
 	});
 	el("b_save_vlm")?.addEventListener("click", saveVlmSettings);
 

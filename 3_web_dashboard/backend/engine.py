@@ -1363,6 +1363,7 @@ class EdgePipelineEngine:
                 "button_pin": self.vlm_button.pin,
                 "button_available": self.vlm_button.available,
                 "provider": str(self.config_store.get("vlm_provider", "openrouter")),
+                "openrouter_key_set": bool(os.getenv("OPENROUTER_API_KEY", "").strip()),
             }
 
     def _build_vlm_offline_fallback(self) -> str:

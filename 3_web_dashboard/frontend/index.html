@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="/static/styles.css?v=10.3">
+<link rel="stylesheet" href="/static/styles.css?v=10.4">
 </head>
 <body>
 <canvas id="bg-canvas"></canvas>
@@ -508,10 +508,17 @@
 					<div class="crd">
 						<div class="c_tt mb">Thông số kết nối</div>
 						<div class="frm_g">
-							<label class="fld" style="grid-column:1/-1">VLM Server URL<input type="text" id="cfg_vlm_url" placeholder="http://127.0.0.1:11434"></label>
-							<label class="fld">VLM Model<input type="text" id="cfg_vlm_model" placeholder="qwen2.5vl:3b"></label>
+							<label class="fld">Nhà cung cấp VLM
+								<select id="cfg_vlm_provider">
+									<option value="openrouter">OpenRouter (Cloud)</option>
+									<option value="ollama">Ollama (Local / LAN)</option>
+								</select>
+							</label>
 							<label class="fld">Chân nút bấm GPIO (BCM)<input type="number" id="cfg_vlm_pin" min="2" max="27"></label>
+							<label class="fld" style="grid-column:1/-1">VLM Server URL<input type="text" id="cfg_vlm_url" placeholder="https://openrouter.ai/api/v1/chat/completions"></label>
+							<label class="fld" style="grid-column:1/-1">VLM Model<input type="text" id="cfg_vlm_model" placeholder="google/gemma-4-26b-a4b-it:free"></label>
 						</div>
+						<div class="mut" id="cfg_vlm_key_status" style="margin-top:8px"></div>
 						<div class="mut" style="margin-top:10px">Khi đang đếm ngược té ngã, bấm nút GPIO sẽ hủy cảnh báo. Ở trạng thái bình thường, bấm nút sẽ kích hoạt hoặc tắt mô tả VLM.</div>
 					</div>
 					<div class="crd">
@@ -1046,6 +1053,6 @@
 
 <div id="toast-box"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="/static/app.js?v=10.3"></script>
+<script src="/static/app.js?v=10.4"></script>
 </body>
 </html>
