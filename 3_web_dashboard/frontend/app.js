@@ -953,8 +953,8 @@ function updateUI(d) {
 	if (el("bdg_alr_u")) el("bdg_alr_u").className = (d.unacked_alerts ?? 0) > 0 ? "bdg dng" : "bdg";
 	if (el("bdg_alr_a")) el("bdg_alr_a").className = (d.unacked_alerts ?? 0) > 0 ? "bdg dng" : "bdg";
 
-	syncVoiceOutput(d, emg);
 	updateSosModal(fall, emg);
+	syncVoiceOutput(d, emg);
 	renderVlmState(vlm, camIsError);
 
 	const posture = getPostureState(imu, fall);

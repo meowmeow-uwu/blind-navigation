@@ -1014,6 +1014,14 @@ class EdgePipelineEngine:
         if self._fall_detector is not None:
             self._fall_detector.reset_for_resume(reason=reason)
         self.events.log("IMU", "INFO", f"Đã tắt cảnh báo té ngã trên hộp (reason={reason}), tiếp tục nhận diện vật cản và giữ nguyên lịch sử.")
+        if reason == "gpio_button":
+            self.speak_tts(
+                "Đã tắt cảnh báo té ngã, tiếp tục nhận diện.",
+                priority="priority",
+                auto=True,
+                source="sos_resumed",
+                interrupt_same=True,
+            )
         return True
 
     def imu_set_zero(self, apply_to_ai: bool = False) -> Dict[str, Any]:

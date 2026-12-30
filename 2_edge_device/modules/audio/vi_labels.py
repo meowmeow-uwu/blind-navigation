@@ -140,6 +140,8 @@ FIXED_PHRASE_CACHE_KEYS: Dict[str, str] = {
     "đã gửi tín hiệu cấp cứu.": "sos_sent",
     "đã phát hiện té ngã! cần trợ giúp khẩn cấp!": "sos_repeat",
     "đã phát hiện té ngã! cần trợ giúp khẩn cấp": "sos_repeat",
+    "đã tắt cảnh báo té ngã, tiếp tục nhận diện.": "sos_resumed",
+    "đã tắt cảnh báo té ngã, tiếp tục nhận diện": "sos_resumed",
 }
 
 
