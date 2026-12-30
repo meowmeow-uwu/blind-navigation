@@ -45,16 +45,16 @@ class FallDetector:
         on_sos_cancelled: Optional[Callable[[str], None]] = None,
     ) -> None:
         cfg = config or {}
-        self.free_fall_g = float(cfg.get("free_fall_g", 0.45))
-        self.free_fall_s = float(cfg.get("free_fall_ms", 60)) / 1000.0
-        self.impact_g = float(cfg.get("impact_g", 2.5))
-        self.strong_impact_g = float(cfg.get("strong_impact_g", 3.2))
-        self.free_fall_window_s = float(cfg.get("free_fall_window_ms", 600)) / 1000.0
-        self.tilt_change_deg = float(cfg.get("tilt_change_deg", 55.0))
-        self.still_acc_tol_g = float(cfg.get("still_acc_tol_g", 0.25))
-        self.still_gyro_dps = float(cfg.get("still_gyro_dps", 25.0))
-        self.still_confirm_s = float(cfg.get("still_confirm_s", 2.5))
-        self.post_fall_window_s = float(cfg.get("post_fall_window_s", 3.0))
+        self.free_fall_g = float(cfg.get("free_fall_g", 0.52))
+        self.free_fall_s = float(cfg.get("free_fall_ms", 50)) / 1000.0
+        self.impact_g = float(cfg.get("impact_g", 1.8))
+        self.strong_impact_g = float(cfg.get("strong_impact_g", 2.3))
+        self.free_fall_window_s = float(cfg.get("free_fall_window_ms", 800)) / 1000.0
+        self.tilt_change_deg = float(cfg.get("tilt_change_deg", 38.0))
+        self.still_acc_tol_g = float(cfg.get("still_acc_tol_g", 0.35))
+        self.still_gyro_dps = float(cfg.get("still_gyro_dps", 40.0))
+        self.still_confirm_s = float(cfg.get("still_confirm_s", 0.75))
+        self.post_fall_window_s = float(cfg.get("post_fall_window_s", 4.5))
         self.sos_countdown_s = float(cfg.get("sos_countdown_sec", cfg.get("sos_countdown_s", 10.0)))
 
         self.on_state_change = on_state_change
@@ -72,6 +72,7 @@ class FallDetector:
         self._ff_detected_ts: Optional[float] = None
         self._impact_ts: Optional[float] = None
         self._still_start_ts: Optional[float] = None
+        self._still_break_ts: Optional[float] = None
         self._countdown_start_ts: Optional[float] = None
 
         # Peak metrics for SOS JSON payload
@@ -112,6 +113,7 @@ class FallDetector:
         self._ff_detected_ts = None
         self._impact_ts = None
         self._still_start_ts = None
+        self._still_break_ts = None
         self._countdown_start_ts = None
         self._transition(STATE_NORMAL)
 
@@ -242,7 +244,7 @@ class FallDetector:
             # Stage 1: NORMAL -> FREE_FALL
             if self.state == STATE_NORMAL:
                 # Slowly adapt baseline posture ONLY while calm upright
-                is_calm = abs(svm_g - 1.0) < 0.2 and gyro_mag_dps < 20.0
+                is_calm = abs(svm_g - 1.0) < 0.2 and gyro_mag_dps < 20.0 and self._tilt_delta(pitch_deg, roll_deg) < 20.0
                 if is_calm:
                     self._baseline_pitch = 0.98 * self._baseline_pitch + 0.02 * pitch_deg
                     self._baseline_roll = 0.98 * self._baseline_roll + 0.02 * roll_deg
@@ -298,6 +300,7 @@ class FallDetector:
                 is_still = abs(svm_g - 1.0) < self.still_acc_tol_g and gyro_mag_dps < self.still_gyro_dps
 
                 if is_tilted and is_still:
+                    self._still_break_ts = None
                     if self._still_start_ts is None:
                         self._still_start_ts = t
                     elif (t - self._still_start_ts) >= self.still_confirm_s:
@@ -306,7 +309,15 @@ class FallDetector:
                         self._transition(STATE_SOS_TRIGGERED)
                         return self.state
                 else:
-                    self._still_start_ts = None
+                    if self._still_start_ts is not None:
+                        if not is_tilted:
+                            self._still_start_ts = None
+                            self._still_break_ts = None
+                        elif self._still_break_ts is None:
+                            self._still_break_ts = t
+                        elif (t - self._still_break_ts) > 0.16:
+                            self._still_start_ts = None
+                            self._still_break_ts = None
 
                 # Timed out waiting for confirmed fall posture/stillness
                 if self._impact_ts is not None and (t - self._impact_ts) > self.post_fall_window_s:

@@ -1228,12 +1228,12 @@ class MPU6050Driver:
             # Require TRUE 3D weightlessness (svm < 0.45g AND a_vert_signed < 0.45g) for >= 0.12s
             # so walking bounce (~0.50g) or box wobble/tilt (svm ~1.0g) NEVER falsely triggers free-fall!
             is_braking_lift = (self._stroke_dir > 0) or (self._vz_mps > 0.05) or (t_m < self._brake_lock_until)
-            is_true_free_fall = (svm < 0.45) and (a_vert_signed < 0.45) and not is_braking_lift
+            is_true_free_fall = (svm < 0.52) and (a_vert_signed < 0.52) and not is_braking_lift
             if is_true_free_fall:
                 if self._drop_start_ts is None:
                     self._drop_start_ts = t_m
                 t_drop = t_m - self._drop_start_ts
-                if t_drop >= 0.12:
+                if t_drop >= 0.10:
                     drop_ff = min(self._box_height_m, 0.5 * 9.80665 * t_drop * t_drop)
                     if -drop_ff < self._dz_m:
                         self._dz_m = -drop_ff
@@ -1245,7 +1245,7 @@ class MPU6050Driver:
                 if self._drop_start_ts is not None:
                     if not is_braking_lift:
                         t_drop = t_m - self._drop_start_ts
-                        if t_drop >= 0.12:
+                        if t_drop >= 0.10:
                             drop_ff = min(self._box_height_m, 0.5 * 9.80665 * t_drop * t_drop)
                             self._dz_m = min(self._dz_m, -drop_ff)
                             self._last_drop_m = max(self._last_drop_m, drop_ff)

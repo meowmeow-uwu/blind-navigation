@@ -8,9 +8,9 @@
     "cae_mse": 0.005103947129100561
   },
   "event_trigger": {
-    "svm_trigger_g": 1.8,
-    "tilt_trigger_deg": 35.0,
-    "post_trigger_wait_sec": 2.0,
+    "svm_trigger_g": 1.55,
+    "tilt_trigger_deg": 30.0,
+    "post_trigger_wait_sec": 1.4,
     "cooldown_sec": 3.0
   },
   "onnx_verification": {

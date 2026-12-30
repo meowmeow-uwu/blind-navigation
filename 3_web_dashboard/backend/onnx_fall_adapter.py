@@ -34,8 +34,8 @@ class OnnxFallAdapter:
 
         self.ok = False
         self.msg = ""
-        self._thr = 0.9624
-        self.tilt_trigger_deg = 35.0
+        self._thr = 0.55
+        self.tilt_trigger_deg = 30.0
         self._model_file = ""
         self._verifier = None
         self._fs_hz = 50.0
@@ -87,7 +87,7 @@ class OnnxFallAdapter:
 
             trig = cfg.get("event_trigger", {})
             self.tilt_trigger_deg = float(
-                tilt_override if tilt_override is not None else trig.get("tilt_trigger_deg", 35.0)
+                tilt_override if tilt_override is not None else min(float(trig.get("tilt_trigger_deg", 30.0)), 30.0)
             )
 
             spec = importlib.util.spec_from_file_location("blindnav_pi4_fall_infer", str(infer_path))
@@ -101,7 +101,15 @@ class OnnxFallAdapter:
                 num_threads=num_threads,
             )
             self._verifier.threshold = self._thr
+            self._verifier.svm_trigger_g = min(float(getattr(self._verifier, "svm_trigger_g", 1.8)), 1.55)
+            self._verifier.tilt_trigger_deg = self.tilt_trigger_deg
+            self._verifier.cooldown_sec = min(float(getattr(self._verifier, "cooldown_sec", 3.0)), 5.0)
             self._fs_hz = float(getattr(self._verifier, "fs_hz", 50.0))
+            if hasattr(self._verifier, "post_wait_samples"):
+                self._verifier.post_wait_samples = min(
+                    int(self._verifier.post_wait_samples),
+                    int(round(1.4 * self._fs_hz)),
+                )
             win_len = int(getattr(self._verifier, "win_len", 150))
             self._acc_buf = deque(maxlen=win_len)
             self.ok = True
@@ -139,7 +147,7 @@ class OnnxFallAdapter:
         if len(arr) < max(10, int(1.5 * self._fs_hz)):
             return 0.0, 0.0
         n_head = max(5, int(0.5 * self._fs_hz))
-        n_tail = max(5, int(1.0 * self._fs_hz))
+        n_tail = max(5, int(0.8 * self._fs_hz))
         v1 = arr[:n_head].mean(axis=0)
         v2 = arr[-n_tail:].mean(axis=0)
         cos_v = float(np.dot(v1, v2) / (np.linalg.norm(v1) * np.linalg.norm(v2) + 1e-8))

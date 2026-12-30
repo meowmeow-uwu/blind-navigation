@@ -723,9 +723,9 @@ class EdgePipelineEngine:
             if fv is not None:
                 mpu_cfg[fk] = fv
         fall_ml_cfg = dict(self._edge_fusion_cfg.get("fall_ml", {}))
-        self._fall_mode = str(cfg.get("fall_detect_mode") or fall_ml_cfg.get("mode", "ml")).lower()
+        self._fall_mode = str(cfg.get("fall_detect_mode") or fall_ml_cfg.get("mode", "hybrid")).lower()
         if self._fall_mode not in ("hybrid", "ml", "fsm"):
-            self._fall_mode = "ml"
+            self._fall_mode = "hybrid"
         axs_cfg = str(cfg.get("fall_ml_axis_path") or "").strip()
         if not axs_cfg and fall_ml_cfg.get("axis_path"):
             axs_cfg = str(EDGE_DEVICE_DIR / str(fall_ml_cfg["axis_path"]))
@@ -806,8 +806,9 @@ class EdgePipelineEngine:
         self._ens_fall = OnnxFallAdapter(
             fall_onnx_dir,
             model_key="primary_model",
-            thr=None,  # tự đọc ms_lstm_nores_prob (0.9624) từ model_config.json
-            cooldown_s=float(fall_ml_cfg.get("cooldown_s", 10.0)),
+            thr=float(cfg.get("fall_ml_threshold", fall_ml_cfg.get("threshold", 0.55))),
+            tilt_trigger_deg=30.0,
+            cooldown_s=min(float(fall_ml_cfg.get("cooldown_s", 5.0)), 5.0),
             num_threads=1,
             on_fl=self._on_ml_fall,
         )
@@ -971,9 +972,9 @@ class EdgePipelineEngine:
 
             # Must have genuine free-fall drop (>= 0.35m) AND post-fall stillness (NOT actively walking!)
             # plus either impact peak (>= 1.8g) or clear fallen orientation (>= 35 deg) or deep drop (>= 0.45m).
-            is_still_now = (abs(float(sample.svm_g) - 1.0) < 0.28) and (float(sample.gyro_mag_dps) < 30.0)
-            has_real_drop = (height_src == "free_fall+imu") and free_fall_recent and (last_drop >= 0.35)
-            has_fall_evidence = (recent_peak_g >= 1.8) or (tilt_abs >= 35.0) or (last_drop >= 0.45)
+            is_still_now = (abs(float(sample.svm_g) - 1.0) < 0.32) and (float(sample.gyro_mag_dps) < 35.0)
+            has_real_drop = (height_src == "free_fall+imu") and free_fall_recent and (last_drop >= 0.28)
+            has_fall_evidence = (recent_peak_g >= 1.65) or (tilt_abs >= 32.0) or (last_drop >= 0.40)
 
             now_m = time.monotonic()
             if est_h < low_thr and has_real_drop and has_fall_evidence and is_still_now:
