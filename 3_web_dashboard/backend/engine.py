@@ -18,8 +18,10 @@ import shutil
 import struct
 import subprocess
 import sys
+import tempfile
 import threading
 import time
+import uuid
 import wave
 from collections import deque
 from datetime import datetime, timedelta, timezone
@@ -621,6 +623,7 @@ class EdgePipelineEngine:
         self._tts_current_rank: int = 0
         self._tts_generation: int = 0
         self._tts_pending: Optional[Tuple[str, str, str, int, bool, float, int]] = None
+        self._ptt_wavs: Dict[str, Path] = {}
         self._tts_proc: Optional[subprocess.Popen] = None
         self._tts_proc_lock = threading.Lock()
         self._audio_arbiter = AudioArbitrator(on_preempt=self._preempt_speech)
@@ -1374,6 +1377,127 @@ class EdgePipelineEngine:
         )
         return {"ok": True, "message": payload, "tts": tts_res}
 
+    def play_caregiver_audio(
+        self,
+        audio_bytes: bytes,
+        sender: str = "Người thân",
+        content_type: str = "audio/wav",
+    ) -> Dict[str, Any]:
+        """Play live Push-to-Talk caregiver audio directly on Pi speaker at Class B priority."""
+        if not audio_bytes:
+            return {"ok": False, "error": "Dữ liệu âm thanh trống."}
+        if len(audio_bytes) > 5 * 1024 * 1024:
+            return {"ok": False, "error": "Đoạn ghi âm vượt quá giới hạn 5 MB."}
+        if not self._aplay_bin:
+            return {"ok": False, "error": "Thiếu trình phát loa aplay/afplay trên thiết bị."}
+
+        ptt_dir = Path(tempfile.gettempdir()) / "blindnav_ptt"
+        ptt_dir.mkdir(parents=True, exist_ok=True)
+        raw_path: Optional[Path] = None
+        wav_path: Optional[Path] = None
+        try:
+            is_wav = len(audio_bytes) >= 12 and audio_bytes[:4] == b"RIFF" and audio_bytes[8:12] == b"WAVE"
+            if is_wav:
+                wav_path = ptt_dir / f"ptt_{uuid.uuid4().hex}.wav"
+                wav_path.write_bytes(audio_bytes)
+                with wave.open(str(wav_path), "rb") as reader:
+                    params = reader.getparams()
+                    if params.sampwidth != 2 or params.comptype != "NONE":
+                        raise ValueError("Định dạng WAV cần là PCM 16-bit.")
+                    dur_s = params.nframes / float(params.framerate or 16000)
+            else:
+                ffmpeg_bin = shutil.which("ffmpeg")
+                if not ffmpeg_bin:
+                    return {"ok": False, "error": "Định dạng âm thanh không phải WAV và thiếu ffmpeg trên Pi."}
+                ext = ".webm" if "webm" in (content_type or "").lower() else (".ogg" if "ogg" in (content_type or "").lower() else ".bin")
+                raw_path = ptt_dir / f"raw_{uuid.uuid4().hex}{ext}"
+                raw_path.write_bytes(audio_bytes)
+                wav_path = ptt_dir / f"ptt_{uuid.uuid4().hex}.wav"
+                proc = subprocess.run(
+                    [ffmpeg_bin, "-y", "-hide_banner", "-loglevel", "error", "-i", str(raw_path), "-ac", "1", "-ar", "16000", "-sample_fmt", "s16", str(wav_path)],
+                    timeout=15,
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.PIPE,
+                )
+                if proc.returncode != 0 or not wav_path.is_file():
+                    return {"ok": False, "error": "Không giải mã được âm thanh gửi lên."}
+                with wave.open(str(wav_path), "rb") as reader:
+                    params = reader.getparams()
+                    dur_s = params.nframes / float(params.framerate or 16000)
+        except Exception as exc:
+            if wav_path is not None:
+                wav_path.unlink(missing_ok=True)
+            return {"ok": False, "error": f"Âm thanh không hợp lệ: {exc}"}
+        finally:
+            if raw_path is not None:
+                raw_path.unlink(missing_ok=True)
+
+        if dur_s < 0.15:
+            wav_path.unlink(missing_ok=True)
+            return {"ok": False, "error": "Đoạn ghi âm quá ngắn."}
+        if dur_s > 60.0:
+            wav_path.unlink(missing_ok=True)
+            return {"ok": False, "error": "Đoạn ghi âm tối đa 60 giây."}
+
+        sender_clean = (sender or "Người thân").strip()[:60]
+        label = f"Tin nhắn thoại ({dur_s:.1f}s)"
+        decision, _arb_req, _arb_gen = self._audio_arbiter.submit(
+            label,
+            "caregiver",
+            source="caregiver_ptt",
+            tag="caregiver_ptt",
+            auto=False,
+            interrupt_same=True,
+        )
+        if not decision.accepted:
+            wav_path.unlink(missing_ok=True)
+            self.events.log("CAREGIVER", "INFO", f"Bỏ qua PTT ({decision.reason}).")
+            return {"ok": False, "error": "Đang có cảnh báo khẩn cấp, không thể phát thoại lúc này."}
+
+        payload = {"text": label, "sender": sender_clean, "mode": "voice", "ts": time.time()}
+        with self._state_lock:
+            self._last_caregiver_msg = payload
+            self._last_tts_id += 1
+            self._last_tts_text = f"{label} từ {sender_clean}"
+            self._last_tts_ts = payload["ts"]
+            self._last_tts_priority = "caregiver"
+
+        token = f"__PTT_WAV__:{uuid.uuid4().hex}"
+        rank = self._speech_priority_rank("caregiver")
+        should_preempt = False
+        stale_paths: List[Path] = []
+        with self._tts_state_lock:
+            self._ptt_wavs[token] = wav_path
+            if self._tts_job_lock.acquire(blocking=False):
+                self._tts_generation += 1
+                gen = self._tts_generation
+                self._tts_current_rank = rank
+                self._tts_pending = None
+                self._tts_thread = threading.Thread(
+                    target=self._tts_worker,
+                    args=(token, "vi", "caregiver", rank, False, time.monotonic(), gen),
+                    name="TtsPtt",
+                    daemon=True,
+                )
+                self._tts_thread.start()
+            else:
+                if self._tts_pending is not None and self._tts_pending[0].startswith("__PTT_WAV__:"):
+                    old = self._ptt_wavs.pop(self._tts_pending[0], None)
+                    if old is not None:
+                        stale_paths.append(old)
+                self._tts_generation += 1
+                gen = self._tts_generation
+                self._tts_pending = (token, "vi", "caregiver", rank, False, time.monotonic(), gen)
+                if rank >= self._tts_current_rank:
+                    should_preempt = True
+        for p in stale_paths:
+            p.unlink(missing_ok=True)
+        if should_preempt:
+            self._preempt_speech()
+        self._last_tts_hw_played = True
+        self.events.log("CAREGIVER", "INFO", f"[PTT] {sender_clean}: {dur_s:.1f}s")
+        return {"ok": True, "message": payload, "duration_s": round(dur_s, 2), "hardware_played": True}
+
     def cancel_sos(self, reason: str = "manual_dashboard") -> Dict[str, Any]:
         cancelled = self._fall_detector.cancel(reason=reason) if self._fall_detector is not None else False
         if not cancelled:
@@ -1894,20 +2018,28 @@ class EdgePipelineEngine:
                     if cur_auto and cur_rank < 2 and cur_priority != "vlm" and time.monotonic() - cur_started > 3.0:
                         continue
 
-                    wav_path = self._resolve_cache_wav(cur_text)
-                    lazy_backend = "none"
-                    if wav_path is None and self._aplay_bin:
-                        wav_path, lazy_backend = self._lazy_tts.lookup_cached(cur_text)
-                        if wav_path is None:
-                            wav_path, lazy_backend = self._lazy_tts.get_or_synthesize(cur_text)
-                        if (
-                            wav_path is None
-                            and cur_priority != "vlm"
-                            and is_priority
-                            and ("dừng lại" in cur_text.lower() or "cẩn thận" in cur_text.lower())
-                        ):
-                            wav_path = self._resolve_cache_wav("Dừng lại!")
-                            lazy_backend = "wav_cache_fallback"
+                    is_ptt = cur_text.startswith("__PTT_WAV__:")
+                    ptt_raw: Optional[Path] = None
+                    if is_ptt:
+                        with self._tts_state_lock:
+                            ptt_raw = self._ptt_wavs.pop(cur_text, None)
+                        wav_path = ptt_raw
+                        lazy_backend = "ptt_mic"
+                    else:
+                        wav_path = self._resolve_cache_wav(cur_text)
+                        lazy_backend = "none"
+                        if wav_path is None and self._aplay_bin:
+                            wav_path, lazy_backend = self._lazy_tts.lookup_cached(cur_text)
+                            if wav_path is None:
+                                wav_path, lazy_backend = self._lazy_tts.get_or_synthesize(cur_text)
+                            if (
+                                wav_path is None
+                                and cur_priority != "vlm"
+                                and is_priority
+                                and ("dừng lại" in cur_text.lower() or "cẩn thận" in cur_text.lower())
+                            ):
+                                wav_path = self._resolve_cache_wav("Dừng lại!")
+                                lazy_backend = "wav_cache_fallback"
                     proc = None
                     if wav_path is not None and self._aplay_bin:
                         try:
@@ -1930,7 +2062,7 @@ class EdgePipelineEngine:
                                 self._tts_proc = subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                                 self._last_tts_backend = lazy_backend if lazy_backend != "none" else "wav_cache"
                                 proc = self._tts_proc
-                            else:
+                            elif not is_ptt:
                                 if not self._speaker_bin:
                                     self._speaker_bin = shutil.which("espeak-ng") or shutil.which("espeak")
                                 if self._speaker_bin:
@@ -1949,12 +2081,14 @@ class EdgePipelineEngine:
                             self.events.log("AUDIO_TTS", "WARN", f"Lỗi phát loa ({exc}).")
                     if proc is not None:
                         try:
-                            proc.wait(timeout=15.0 if is_priority else 6.0)
+                            proc.wait(timeout=65.0 if is_ptt else (15.0 if is_priority else 6.0))
                         except Exception:
                             self._preempt_speech()
                         with self._tts_proc_lock:
                             if self._tts_proc is proc:
                                 self._tts_proc = None
+                    if ptt_raw is not None:
+                        ptt_raw.unlink(missing_ok=True)
                 finally:
                     with self._tts_state_lock:
                         next_job = self._tts_pending

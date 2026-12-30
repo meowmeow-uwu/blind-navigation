@@ -840,6 +840,25 @@ async def caregiver_message(req: CaregiverMessageRequest, request: Request):
     return engine.send_caregiver_message(req.text, sender=sender, mode=req.mode)
 
 
+@app.post("/api/caregiver/voice")
+async def caregiver_voice(
+    request: Request,
+    audio: UploadFile = File(...),
+    sender: str = Form(""),
+):
+    user = auth_manager.require_user(request)
+    name = (sender or "").strip() or user.get("display_name", "Người thân")
+    data = await audio.read(5 * 1024 * 1024 + 1)
+    if len(data) > 5 * 1024 * 1024:
+        return {"ok": False, "error": "Đoạn ghi âm vượt quá giới hạn 5 MB."}
+    return await asyncio.to_thread(
+        engine.play_caregiver_audio,
+        data,
+        sender=name,
+        content_type=audio.content_type or "audio/wav",
+    )
+
+
 @app.post("/api/sos/simulate")
 async def sos_simulate(req: SosSimulateRequest, request: Request):
     auth_manager.require_admin(request)

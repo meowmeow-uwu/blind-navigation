@@ -1798,6 +1798,158 @@ async function sendCaregiverMsg(rawText) {
 	} catch (err) { toast(err.message, "err"); }
 }
 
+function encodePcm16Wav(chunks, srcRate, dstRate) {
+	let totalLen = 0;
+	for (const c of chunks) totalLen += c.length;
+	const merged = new Float32Array(totalLen);
+	let offset = 0;
+	for (const c of chunks) { merged.set(c, offset); offset += c.length; }
+	const ratio = srcRate / dstRate;
+	const outLen = Math.max(1, Math.floor(merged.length / ratio));
+	const buf = new ArrayBuffer(44 + outLen * 2);
+	const view = new DataView(buf);
+	const wStr = (pos, s) => { for (let i = 0; i < s.length; ++i) view.setUint8(pos + i, s.charCodeAt(i)); };
+	wStr(0, "RIFF");
+	view.setUint32(4, 36 + outLen * 2, true);
+	wStr(8, "WAVE");
+	wStr(12, "fmt ");
+	view.setUint32(16, 16, true);
+	view.setUint16(20, 1, true);
+	view.setUint16(22, 1, true);
+	view.setUint32(24, dstRate, true);
+	view.setUint32(28, dstRate * 2, true);
+	view.setUint16(32, 2, true);
+	view.setUint16(34, 16, true);
+	wStr(36, "data");
+	view.setUint32(40, outLen * 2, true);
+	for (let i = 0; i < outLen; ++i) {
+		const start = Math.floor(i * ratio);
+		const end = Math.min(merged.length, Math.floor((i + 1) * ratio));
+		let sum = 0;
+		let cnt = 0;
+		for (let j = start; j < end; ++j) { sum += merged[j]; ++cnt; }
+		const sample = Math.max(-1, Math.min(1, cnt ? sum / cnt : merged[start] || 0));
+		view.setInt16(44 + i * 2, sample < 0 ? sample * 0x8000 : sample * 0x7fff, true);
+	}
+	return new Blob([buf], { type: "audio/wav" });
+}
+
+function bindPttButton(btnId, statusId) {
+	const btn = el(btnId);
+	if (!btn) return;
+	let active = false;
+	let stream = null;
+	let ctx = null;
+	let src = null;
+	let proc = null;
+	let chunks = [];
+	let startedAt = 0;
+	let tickTimer = null;
+	let maxTimer = null;
+
+	const setStatus = (txt) => {
+		setText(statusId, txt);
+	};
+
+	const cleanup = () => {
+		if (tickTimer) { clearInterval(tickTimer); tickTimer = null; }
+		if (maxTimer) { clearTimeout(maxTimer); maxTimer = null; }
+		try { proc?.disconnect(); } catch (_) {}
+		try { src?.disconnect(); } catch (_) {}
+		try { ctx?.close(); } catch (_) {}
+		try { stream?.getTracks().forEach((t) => t.stop()); } catch (_) {}
+		proc = null; src = null; ctx = null; stream = null;
+		btn.classList.remove("rec");
+		btn.textContent = "Giữ để nói";
+	};
+
+	const stopAndSend = async () => {
+		if (!active) return;
+		active = false;
+		const rate = ctx?.sampleRate || 48000;
+		const captured = chunks;
+		chunks = [];
+		const dur = (Date.now() - startedAt) / 1000;
+		cleanup();
+		if (dur < 0.25 || !captured.length) {
+			setStatus("Nhấn giữ lâu hơn một chút để thu âm.");
+			return;
+		}
+		btn.disabled = true;
+		setStatus("Đang gửi âm thanh...");
+		try {
+			const wav = encodePcm16Wav(captured, rate, 16000);
+			const fd = new FormData();
+			fd.append("audio", wav, "ptt.wav");
+			const res = await fetch(apiUrl("/api/caregiver/voice"), {
+				method: "POST",
+				body: fd,
+				credentials: "include",
+			});
+			const data = await res.json().catch(() => ({}));
+			if (!res.ok || data.ok === false) throw new Error(data.error || data.detail || `HTTP ${res.status}`);
+			const msg = data.message?.text || `Tin nhắn thoại (${dur.toFixed(1)}s)`;
+			setText("u_msg_last", `Vừa gửi: ${msg}`);
+			setText("a_msg_last", `Vừa gửi: ${msg}`);
+			setStatus("Đã phát qua loa hộp đeo.");
+			toast("Đã phát giọng nói qua loa trên hộp.", "ok");
+		} catch (err) {
+			setStatus(err.message || "Không gửi được âm thanh.");
+			toast(err.message || "Không gửi được âm thanh.", "err");
+		} finally {
+			btn.disabled = false;
+		}
+	};
+
+	const startRec = async (e) => {
+		e.preventDefault();
+		if (active || btn.disabled) return;
+		if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+			const msg = "Trình duyệt cần HTTPS hoặc localhost để truy cập micro.";
+			setStatus(msg);
+			toast(msg, "err");
+			return;
+		}
+		active = true;
+		try { btn.setPointerCapture?.(e.pointerId); } catch (_) {}
+		try {
+			stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+			if (!active) { cleanup(); return; }
+			const AC = window.AudioContext || window.webkitAudioContext;
+			ctx = new AC();
+			if (ctx.state === "suspended") await ctx.resume();
+			src = ctx.createMediaStreamSource(stream);
+			proc = ctx.createScriptProcessor(4096, 1, 1);
+			chunks = [];
+			proc.onaudioprocess = (ev) => {
+				if (!active) return;
+				chunks.push(new Float32Array(ev.inputBuffer.getChannelData(0)));
+			};
+			src.connect(proc);
+			proc.connect(ctx.destination);
+			startedAt = Date.now();
+			btn.classList.add("rec");
+			btn.textContent = "Thả để gửi";
+			setStatus("Đang thu... 0.0s");
+			tickTimer = setInterval(() => {
+				setStatus(`Đang thu... ${((Date.now() - startedAt) / 1000).toFixed(1)}s`);
+			}, 150);
+			maxTimer = setTimeout(() => stopAndSend(), 30000);
+		} catch (err) {
+			active = false;
+			cleanup();
+			const msg = err?.name === "NotAllowedError" ? "Bạn chưa cấp quyền micro cho trình duyệt." : (err?.message || "Không mở được micro.");
+			setStatus(msg);
+			toast(msg, "err");
+		}
+	};
+
+	btn.addEventListener("pointerdown", startRec);
+	btn.addEventListener("pointerup", stopAndSend);
+	btn.addEventListener("pointercancel", stopAndSend);
+	btn.addEventListener("contextmenu", (e) => e.preventDefault());
+}
+
 function updateVoiceButtons() {
 	const label = St.browserVoice ? "Tắt loa trình duyệt" : "Bật loa trình duyệt";
 	const cls = St.browserVoice ? "btn sm dng" : "btn sm ok";
@@ -1916,6 +2068,8 @@ async function init() {
 		const inp = el("a_msg_in");
 		if (inp) { sendCaregiverMsg(inp.value); inp.value = ""; }
 	});
+	bindPttButton("b_u_ptt", "u_ptt_status");
+	bindPttButton("b_a_ptt", "a_ptt_status");
 	document.querySelectorAll("[data-care-msg]").forEach((b) => b.addEventListener("click", () => sendCaregiverMsg(b.dataset.careMsg)));
 	el("u_speaker_volume")?.addEventListener("input", (e) => setSpeakerVolume(e.target.value));
 	el("u_speaker_volume")?.addEventListener("change", (e) => saveSpeakerVolume(e.target.value));
@@ -1981,7 +2135,7 @@ async function init() {
 	el("b_vlm_toggle")?.addEventListener("click", toggleVlm);
 	el("b_vlm_test_cfg")?.addEventListener("click", toggleVlm);
 	el("b_snp")?.addEventListener("click", downloadSnapshot);
-	el("b_ful")?.addEventListener("click", () => {
+	el("v_wrp")?.addEventListener("click", () => {
 		const box = el("v_wrp");
 		if (document.fullscreenElement) document.exitFullscreen();
 		else box?.requestFullscreen?.();

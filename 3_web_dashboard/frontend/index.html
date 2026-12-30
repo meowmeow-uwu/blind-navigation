@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="/static/styles.css?v=10.7">
+<link rel="stylesheet" href="/static/styles.css?v=10.8">
 </head>
 <body>
 <canvas id="bg-canvas"></canvas>
@@ -219,6 +219,10 @@
 							<div class="tts_r">
 								<input type="text" id="u_msg_in" placeholder="Nhập lời nhắn ngắn cho người thân...">
 								<button class="btn pri" id="b_u_msg_send" type="button">Gửi lời nhắn</button>
+							</div>
+							<div class="ptt-row">
+								<button class="btn ptt-btn" id="b_u_ptt" type="button">Giữ để nói</button>
+								<span class="mut ptt-status" id="u_ptt_status">Nhấn giữ để nói trực tiếp qua loa hộp đeo</span>
 							</div>
 							<div class="chp_r">
 								<button class="chp" type="button" data-care-msg="Dừng lại chờ chút nhé">Dừng lại chờ chút</button>
@@ -834,7 +838,6 @@
 									<span class="tag" id="c_cam_mode">--</span>
 									<button class="btn sm pri" id="b_vlm_toggle" type="button">Mô tả VLM</button>
 									<button class="btn sm" id="b_snp" type="button">Chụp ảnh</button>
-									<button class="btn sm" id="b_ful" type="button">Toàn màn hình</button>
 								</div>
 							</div>
 							<div id="a_video_slot"></div>
@@ -868,6 +871,10 @@
 							<div class="tts_r">
 								<input type="text" id="a_msg_in" placeholder="Nhập lời nhắn ngắn cho người đeo...">
 								<button class="btn pri" id="b_a_msg_send" type="button">Gửi lời nhắn</button>
+							</div>
+							<div class="ptt-row">
+								<button class="btn ptt-btn" id="b_a_ptt" type="button">Giữ để nói</button>
+								<span class="mut ptt-status" id="a_ptt_status">Nhấn giữ để nói trực tiếp qua loa hộp đeo</span>
 							</div>
 							<div class="chp_r">
 								<button class="chp" type="button" data-care-msg="Dừng lại chờ chút nhé">Dừng lại chờ chút</button>
@@ -1056,6 +1063,6 @@
 
 <div id="toast-box"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="/static/app.js?v=10.7"></script>
+<script src="/static/app.js?v=10.8"></script>
 </body>
 </html>

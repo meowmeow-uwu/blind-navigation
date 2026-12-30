@@ -152,7 +152,8 @@ html,body{margin:0;min-height:100%;background:var(--bg);color:var(--tx);font-fam
 .btn.xs{padding:4px 9px;font-size:11.5px;border-radius:7px}
 
 /* VIDEO */
-.v_box{position:relative;border-radius:12px;overflow:hidden;background:radial-gradient(circle at 50% 45%,#0f1d3a 0%,#040711 100%);aspect-ratio:16/10;display:grid;place-items:center;border:1px solid var(--bd)}
+.v_box{position:relative;border-radius:12px;overflow:hidden;background:radial-gradient(circle at 50% 45%,#0f1d3a 0%,#040711 100%);aspect-ratio:16/10;display:grid;place-items:center;border:1px solid var(--bd);cursor:pointer}
+.v_box:fullscreen{border-radius:0;border:none;background:#000;width:100vw;height:100vh;aspect-ratio:auto}
 .v_box img{width:100%;height:100%;object-fit:contain;display:block}
 .v_ph{position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:7px;color:#94a3b8;text-align:center;padding:24px;background:rgba(4,7,17,.88)}
 .v_ov{position:absolute;top:12px;left:12px;display:flex;align-items:center;gap:7px;padding:4px 10px;border-radius:999px;background:rgba(4,7,17,.80);border:1px solid rgba(255,255,255,.16);color:#fff;font-size:11px;font-weight:700}
@@ -206,6 +207,11 @@ html,body{margin:0;min-height:100%;background:var(--bg);color:var(--tx);font-fam
 /* TTS & MISC */
 .tts_r{display:flex;gap:8px}
 .tts_r input{flex:1;min-width:0;padding:8px 11px;border:1px solid var(--bd);border-radius:9px;font-size:12.5px;font-family:inherit;background:var(--srf-in);color:var(--tx);outline:none}
+.ptt-row{display:flex;align-items:center;gap:10px;margin-top:9px;flex-wrap:wrap}
+.ptt-btn{touch-action:none;user-select:none;-webkit-user-select:none;background:linear-gradient(135deg,#0284c7,#2563eb);color:#fff;border:none;font-weight:700;padding:9px 16px;border-radius:10px}
+.ptt-btn.rec{background:linear-gradient(135deg,#dc2626,#ef4444);box-shadow:0 0 0 4px rgba(239,68,68,.25)}
+.ptt-btn:disabled{opacity:.65;cursor:not-allowed}
+.ptt-status{font-size:12px;flex:1;min-width:140px}
 .chp_r{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .chp{border:1px solid var(--bd);background:var(--srf-2);color:var(--tx-2);padding:4px 10px;border-radius:999px;font-size:11px;cursor:pointer;font-family:inherit}
 .chp:hover{border-color:var(--bd-hi);color:var(--tx)}
