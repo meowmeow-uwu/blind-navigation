@@ -44,4 +44,4 @@ if [[ "$BLINDNAV_TRAINING_BACKEND" == "kaggle" ]]; then
 fi
 echo "=================================================="
 
-exec "$PYTHON" -m uvicorn backend.app:app --host "$HOST" --port "$PORT" --log-level info
+exec "$PYTHON" -m uvicorn backend.app:app --host "$HOST" --port "$PORT" --log-level info --timeout-graceful-shutdown 1

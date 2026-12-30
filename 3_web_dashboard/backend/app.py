@@ -12,6 +12,7 @@ import asyncio
 import logging
 import os
 import shutil
+import signal
 import tempfile
 import time
 import uuid
@@ -230,13 +231,66 @@ async def _stream_upload_with_limit(
 # ------------------------------------------------------------------
 # Lifespan & FastAPI App
 # ------------------------------------------------------------------
+_shutdown_event: Optional[asyncio.Event] = None
+
+
+def _is_shutting_down() -> bool:
+    return _shutdown_event is not None and _shutdown_event.is_set()
+
+
+async def _sleep_or_shutdown(timeout_s: float) -> bool:
+    ev = _shutdown_event
+    if ev is None:
+        await asyncio.sleep(timeout_s)
+        return False
+    if ev.is_set():
+        return True
+    try:
+        await asyncio.wait_for(ev.wait(), timeout=timeout_s)
+        return True
+    except asyncio.TimeoutError:
+        return ev.is_set()
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global _shutdown_event
+    loop = asyncio.get_running_loop()
+    ev = asyncio.Event()
+    _shutdown_event = ev
+    prev_handlers: Dict[int, Any] = {}
+
+    def _make_handler(prev: Any):
+        def _handler(signum: int, frame: Any) -> None:
+            try:
+                loop.call_soon_threadsafe(ev.set)
+            except RuntimeError:
+                pass
+            if callable(prev):
+                prev(signum, frame)
+        return _handler
+
+    for sig in (signal.SIGINT, getattr(signal, "SIGTERM", None)):
+        if sig is None:
+            continue
+        try:
+            prev = signal.getsignal(sig)
+            prev_handlers[sig] = prev
+            signal.signal(sig, _make_handler(prev))
+        except (ValueError, OSError):
+            pass
+
     engine.start()
     app.state.engine = engine
     try:
         yield
     finally:
+        ev.set()
+        for sig, prev in prev_handlers.items():
+            try:
+                signal.signal(sig, prev)
+            except (ValueError, OSError):
+                pass
         engine.stop()
 
 
@@ -1018,18 +1072,24 @@ async def video_feed(request: Request):
     auth_manager.require_user(request)
     async def frame_generator():
         last_id = -1
-        while True:
-            jpg, fid = engine.get_latest_jpeg()
-            if jpg and fid != last_id:
-                last_id = fid
-                yield (
-                    b"--frame\r\n"
-                    b"Content-Type: image/jpeg\r\n"
-                    + f"Content-Length: {len(jpg)}\r\n\r\n".encode("ascii")
-                    + jpg
-                    + b"\r\n"
-                )
-            await asyncio.sleep(0.05)
+        try:
+            while not _is_shutting_down():
+                if await request.is_disconnected():
+                    break
+                jpg, fid = engine.get_latest_jpeg()
+                if jpg and fid != last_id:
+                    last_id = fid
+                    yield (
+                        b"--frame\r\n"
+                        b"Content-Type: image/jpeg\r\n"
+                        + f"Content-Length: {len(jpg)}\r\n\r\n".encode("ascii")
+                        + jpg
+                        + b"\r\n"
+                    )
+                if await _sleep_or_shutdown(0.05):
+                    break
+        except (asyncio.CancelledError, GeneratorExit):
+            return
 
     return StreamingResponse(
         frame_generator(),
@@ -1049,13 +1109,19 @@ async def ws_telemetry(ws: WebSocket):
     is_admin = user.get("role") == "admin"
     await ws.accept()
     try:
-        while True:
+        while not _is_shutting_down():
             payload = engine.get_telemetry()
             if not is_admin:
                 payload = filter_telemetry_for_user(payload)
             await ws.send_json(payload)
-            await asyncio.sleep(0.10)
-    except WebSocketDisconnect:
+            if await _sleep_or_shutdown(0.10):
+                break
+        if _is_shutting_down():
+            try:
+                await ws.close(code=1001)
+            except Exception:
+                pass
+    except (WebSocketDisconnect, asyncio.CancelledError):
         return
     except Exception as exc:
         logger.debug("WebSocket telemetry closed: %s", exc)
