@@ -8,7 +8,7 @@
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css">
-<link rel="stylesheet" href="/static/styles.css?v=10.0">
+<link rel="stylesheet" href="/static/styles.css?v=10.1">
 </head>
 <body>
 <canvas id="bg-canvas"></canvas>
@@ -648,7 +648,7 @@
 				<div class="cfg-page-head">
 					<div>
 						<h2 class="h2">IMU &amp; Té ngã</h2>
-						<p class="mut">Theo dõi hộp cảm biến 3D, hiệu chỉnh trục MPU-6050 và cấu hình cảnh báo té ngã.</p>
+						<p class="mut">Theo dõi số đo MPU-6050, hiệu chỉnh trục và cấu hình cảnh báo té ngã.</p>
 					</div>
 					<span class="tag ok" id="fall_st">NORMAL</span>
 				</div>
@@ -660,7 +660,7 @@
 					</div>
 				</div>
 
-				<div class="imu-cal-layout mb">
+				<div class="grd_2">
 					<div class="crd">
 						<div class="imu-h-hero safe" id="imu_h_hero">
 							<div class="imu-h-top">
@@ -714,7 +714,7 @@
 								<button class="btn xs pri" id="b_imu_wizard" type="button">Ẩn/Hiện hướng dẫn</button>
 								<button class="btn xs wrn" id="b_imu_flip_v" type="button">↕ Đổi trục lên/xuống (+)</button>
 								<button class="btn xs" id="b_imu_zero" type="button">Zero nhanh</button>
-								<button class="btn xs" id="b_imu_reset_zero" type="button">Bỏ Zero 3D</button>
+								<button class="btn xs" id="b_imu_reset_zero" type="button">Bỏ Zero góc</button>
 								<button class="btn xs dng" id="b_imu_dir_reset" type="button">Reset về gốc</button>
 							</div>
 							<div class="imu-opt-list">
@@ -761,54 +761,31 @@
 						</div>
 					</div>
 
-					<div id="imu_cal_3d_slot" class="imu-cal-3d-slot">
-						<div class="crd" id="imu_3d_card">
-							<div class="c_hd"><div class="c_tt">Mô hình hộp IMU 3D</div><span class="mut" style="font-size:11.5px">Kéo xoay · Cuộn zoom</span></div>
-							<div class="imu-3d-wrap" id="imu_3d_wrap">
-								<div id="imu_3d_mount" class="imu-3d-mount" title="Kéo chuột để xoay 360°, cuộn để zoom"></div>
-								<div class="imu-3d-err-ov hid" id="imu_3d_err_ov">MPU-6050 chưa kết nối.</div>
-								<div class="imu-3d-ov" id="imu_3d_ov">P -- · R -- · Y --</div>
-								<div class="imu-3d-legend">
-									<span><i style="background:#ff5555"></i>X</span>
-									<span><i style="background:#38bdf8"></i>Y</span>
-									<span><i style="background:#4ade80"></i>Z</span>
-								</div>
-							</div>
-							<div class="imu-3d-views">
-								<button type="button" class="btn xs" data-imu-cam="front">Trước</button>
-								<button type="button" class="btn xs" data-imu-cam="back">Sau</button>
-								<button type="button" class="btn xs" data-imu-cam="left">Trái</button>
-								<button type="button" class="btn xs" data-imu-cam="right">Phải</button>
-								<button type="button" class="btn xs" data-imu-cam="iso">3/4</button>
-							</div>
+					<div class="crd">
+						<div class="c_hd">
+							<div class="c_tt">Thông số cảnh báo té ngã</div>
+							<button class="btn sm pri" id="b_sav_fall_cfg" type="button">Lưu thông số</button>
 						</div>
+						<div class="frm_g">
+							<label class="fld">Chế độ phát hiện té ngã
+								<select id="cfg_fall_mode">
+									<option value="ml">Chỉ AI Ensemble</option>
+									<option value="hybrid">Hybrid AI + FSM</option>
+									<option value="fsm">Chỉ FSM 4 bước</option>
+								</select>
+							</label>
+							<label class="fld">Đếm ngược trước SOS (giây)<input type="number" step="1" id="cfg_fall_countdown" min="2" max="60"></label>
+							<label class="fld">Ngưỡng xác suất AI Fall<input type="number" step="0.05" id="cfg_fall_ml_thr" min="0.10" max="0.95"></label>
+							<label class="fld">Ngưỡng độ cao thấp (m)<input type="number" step="0.05" id="cfg_fall_low_h" min="0.15" max="1.50"></label>
+							<label class="fld">Bật cảnh báo độ cao thấp
+								<select id="cfg_fall_low_h_en">
+									<option value="true">Bật</option>
+									<option value="false">Tắt</option>
+								</select>
+							</label>
+						</div>
+						<div class="mut" style="margin-top:10px">Chỉ hủy cảnh báo té ngã bằng nút vật lý GPIO12 khi đang đếm ngược hoặc bấm Hủy trên giao diện.</div>
 					</div>
-				</div>
-
-				<div class="crd cfg-narrow">
-					<div class="c_hd">
-						<div class="c_tt">Thông số cảnh báo té ngã</div>
-						<button class="btn sm pri" id="b_sav_fall_cfg" type="button">Lưu thông số</button>
-					</div>
-					<div class="frm_g">
-						<label class="fld">Chế độ phát hiện té ngã
-							<select id="cfg_fall_mode">
-								<option value="ml">Chỉ AI Ensemble</option>
-								<option value="hybrid">Hybrid AI + FSM</option>
-								<option value="fsm">Chỉ FSM 4 bước</option>
-							</select>
-						</label>
-						<label class="fld">Đếm ngược trước SOS (giây)<input type="number" step="1" id="cfg_fall_countdown" min="2" max="60"></label>
-						<label class="fld">Ngưỡng xác suất AI Fall<input type="number" step="0.05" id="cfg_fall_ml_thr" min="0.10" max="0.95"></label>
-						<label class="fld">Ngưỡng độ cao thấp (m)<input type="number" step="0.05" id="cfg_fall_low_h" min="0.15" max="1.50"></label>
-						<label class="fld">Bật cảnh báo độ cao thấp
-							<select id="cfg_fall_low_h_en">
-								<option value="true">Bật</option>
-								<option value="false">Tắt</option>
-							</select>
-						</label>
-					</div>
-					<div class="mut" style="margin-top:10px">Chỉ hủy cảnh báo té ngã bằng nút vật lý GPIO12 khi đang đếm ngược hoặc bấm Hủy trên giao diện.</div>
 				</div>
 			</section>
 
@@ -1041,7 +1018,6 @@
 
 <div id="toast-box"></div>
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
-<script src="/static/app.js?v=10.0"></script>
-<script type="module" src="/static/imu3d.js?v=1.3"></script>
+<script src="/static/app.js?v=10.1"></script>
 </body>
 </html>

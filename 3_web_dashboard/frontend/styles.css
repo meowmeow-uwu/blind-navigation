@@ -300,16 +300,6 @@ html,body{margin:0;min-height:100%;background:var(--bg);color:var(--tx);font-fam
 .imu-h-en{display:inline-flex;align-items:center;gap:3px;font-size:10.5px;color:var(--tx-2);cursor:pointer;user-select:none}
 .imu-h-en input{margin:0;accent-color:var(--ok)}
 
-.imu-3d-wrap{position:relative;border-radius:11px;overflow:hidden;border:1px solid var(--bd);background:var(--srf-in);margin-bottom:7px}
-.imu-3d-mount{width:100%;height:245px;cursor:grab}
-.imu-3d-mount:active{cursor:grabbing}
-.imu-3d-ov{position:absolute;top:7px;left:7px;pointer-events:none;padding:3px 8px;border-radius:7px;font-family:var(--mono);font-size:10.5px;font-weight:700;background:rgba(8,13,26,.76);color:#e2e8f0;border:1px solid rgba(148,163,184,.25);backdrop-filter:blur(6px)}
-[data-theme="light"] .imu-3d-ov{background:rgba(255,255,255,.88);color:#0f172a;border-color:rgba(15,23,42,.14)}
-.imu-3d-legend{position:absolute;top:7px;right:7px;pointer-events:none;display:flex;gap:6px;padding:3px 7px;border-radius:7px;font-family:var(--mono);font-size:10px;font-weight:700;background:rgba(8,13,26,.76);color:#cbd5e1;border:1px solid rgba(148,163,184,.25)}
-[data-theme="light"] .imu-3d-legend{background:rgba(255,255,255,.88);color:#334155;border-color:rgba(15,23,42,.14)}
-.imu-3d-legend span{display:inline-flex;align-items:center;gap:3px}
-.imu-3d-legend i{display:inline-block;width:7px;height:7px;border-radius:50%}
-.imu-3d-views{display:flex;flex-wrap:wrap;gap:5px;margin-bottom:7px}
 .imu-cal-bar{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
 .imu-zero-opt{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--mt);margin-top:6px;cursor:pointer;user-select:none}
 .imu-zero-opt input{margin:0;accent-color:var(--pri)}
@@ -473,18 +463,11 @@ html[data-theme="dark"][data-bg-style="antigravity"] .hdr{background:rgba(7,11,2
 	html[data-bg-style="antigravity"] #bg-static::after{animation:none}
 }
 
-/* ===== IMU AXIS CALIBRATION 2-COLUMN WITH LIVE 3D ===== */
-.imu-cal-layout{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(300px,0.95fr);gap:14px;align-items:start}
-.imu-cal-3d-slot .crd{position:sticky;top:72px}
-.imu-cal-3d-slot .imu-3d-mount{height:310px}
+/* ===== IMU AXIS CALIBRATION HELPERS ===== */
 .imu-cal-block{padding:10px 12px;border-radius:11px;background:var(--srf-in);border:1px solid var(--bd);margin-bottom:10px}
 .imu-cal-sublbl{font-size:11.5px;font-weight:700;color:var(--mt);margin-bottom:7px;text-transform:uppercase;letter-spacing:.04em}
 .imu-opt-list{display:flex;flex-direction:column;gap:4px;margin-top:8px}
 .imu-cal-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:10px}
-@media(max-width:1020px){
-	.imu-cal-layout{grid-template-columns:1fr}
-	.imu-cal-3d-slot .crd{position:static}
-}
 
 /* ===== AUTH GATE & USER SIMPLE VIEW ===== */
 .auth-gate{position:fixed;inset:0;z-index:280;display:grid;place-items:center;padding:20px;background:rgba(15,23,42,.38);backdrop-filter:blur(12px);-webkit-backdrop-filter:blur(12px)}
@@ -594,8 +577,6 @@ html[data-theme="dark"][data-bg-style="antigravity"] .hdr{background:rgba(7,11,2
 .cfg-narrow{max-width:760px}
 .cfg-page-head{display:flex;align-items:flex-start;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-bottom:14px}
 .cfg-page-head .mut{margin:4px 0 0}
-.imu-3d-wrap.is-err .imu-3d-mount{opacity:.28;filter:grayscale(1)}
-.imu-3d-err-ov{position:absolute;inset:0;display:grid;place-items:center;padding:18px;text-align:center;background:rgba(15,23,42,.55);color:#fecaca;font-size:12.5px;font-weight:600;z-index:4}
 .hw-kv strong.err-txt{color:#ef4444}
 .hw-err-note{font-size:11.5px;color:#dc2626;font-family:var(--mono);word-break:break-word}
 [data-theme="dark"] .hw-err-note{color:#fca5a5}

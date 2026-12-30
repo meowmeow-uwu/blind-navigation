@@ -238,7 +238,7 @@ function resizeBg() {
 }
 function isEmptyBgTarget(target) {
 	if (!target || target === document.body || target === document.documentElement || target === bgCanvas) return true;
-	if (target.closest(".crd,.k-box,.hw-card,.sb,.hdr,.v_box,.m_box,.imu-3d-wrap,.alr-card,.sos-card,.auth-card,button,a,input,select,textarea,label,summary,.term,.hist-item")) return false;
+	if (target.closest(".crd,.k-box,.hw-card,.sb,.hdr,.v_box,.m_box,.alr-card,.sos-card,.auth-card,button,a,input,select,textarea,label,summary,.term,.hist-item")) return false;
 	return true;
 }
 function spawnAgDot(x, y) {
@@ -1047,13 +1047,10 @@ function updateUI(d) {
 		el("b_sim_video").className = cam.mode === "video" ? "btn wrn" : "btn pri";
 	}
 
-	// Admin IMU & 3D pose (honest error display)
+	// Admin IMU pose (honest error display)
 	const imuOk = Boolean(imu.available || imu.simulated);
 	el("imu_err_box")?.classList.toggle("hid", imuOk);
 	setText("imu_err_txt", imu.message || imu.last_error || "Chưa kết nối được MPU-6050.");
-	el("imu_3d_wrap")?.classList.toggle("is-err", !imuOk);
-	el("imu_3d_err_ov")?.classList.toggle("hid", imuOk);
-	if (el("imu_3d_err_ov")) el("imu_3d_err_ov").textContent = imu.message || "MPU-6050 chưa kết nối.";
 
 	const lowThr = Number(imu.low_height_threshold_m ?? 0.50);
 	const editingThr = (document.activeElement === el("rng_imu_fall_thr") || document.activeElement === el("inp_imu_fall_thr"));
@@ -1076,7 +1073,6 @@ function updateUI(d) {
 		setText("imu_h_big", "--");
 		setText("imu_h_cm", "");
 		setText("imu_h_sub", "Chưa có dữ liệu từ MPU-6050");
-		setText("imu_3d_ov", "P -- · R -- · Y --");
 		if (el("imu_h_hero")) el("imu_h_hero").className = "imu-h-hero";
 		if (el("imu_h_fill")) el("imu_h_fill").style.width = "0%";
 		if (el("imu_h_badge")) { el("imu_h_badge").textContent = "LỖI CẢM BIẾN"; el("imu_h_badge").className = "tag err imu-h-badge"; }
@@ -1106,7 +1102,6 @@ function updateUI(d) {
 			el("imu_still_lbl").textContent = isStill ? "Đứng yên" : "Đang chuyển động";
 			el("imu_still_lbl").className = "imu-still-tag " + (isStill ? "ok" : "mov");
 		}
-		if (typeof window.updateImu3D === "function") window.updateImu3D(imu);
 	}
 
 	if (el("b_imu_flip_v")) {
@@ -1116,7 +1111,7 @@ function updateUI(d) {
 	}
 	if (el("imu_axis_lbl")) {
 		const tags = [];
-		if (imu.zero_active) tags.push("Zero 3D");
+		if (imu.zero_active) tags.push("Zero góc");
 		if (imu.rot_active) tags.push(`Axis det=${fmt(imu.rot_det ?? 1, 3)}`);
 		el("imu_axis_lbl").textContent = tags.length ? tags.join(" · ") : "Gốc mặc định";
 	}
@@ -1887,7 +1882,6 @@ async function init() {
 		if (inpFallThr) inpFallThr.value = v.toFixed(2);
 		if (el("imu_h_thr")) el("imu_h_thr").style.left = `${Math.max(0, Math.min(100, (v / 1.5) * 100))}%`;
 		setText("imu_h_thr_lbl", `Ngưỡng ngã: ${v.toFixed(2)}m (${Math.round(v * 100)}cm)`);
-		if (typeof window.setImu3DDangerThreshold === "function") window.setImu3DDangerThreshold(v);
 		return v;
 	};
 	rngFallThr?.addEventListener("input", () => syncFallThr(rngFallThr.value));
@@ -1904,23 +1898,20 @@ async function init() {
 	});
 	el("b_imu_flip_v")?.addEventListener("click", async () => {
 		try {
-			const res = await apiFetch("/api/imu/flip_vertical", { method: "POST", body: JSON.stringify({ flip_ai_axis: Boolean(el("chk_imu_flip_ai")?.checked) }) });
-			if (res.imu && (res.imu.available || res.imu.simulated) && typeof window.updateImu3D === "function") window.updateImu3D(res.imu);
+			await apiFetch("/api/imu/flip_vertical", { method: "POST", body: JSON.stringify({ flip_ai_axis: Boolean(el("chk_imu_flip_ai")?.checked) }) });
 			toast("Đã đổi trục lên/xuống.", "ok");
 		} catch (err) { toast(err.message, "err"); }
 	});
 	el("b_imu_zero")?.addEventListener("click", async () => {
 		try {
-			const res = await apiFetch("/api/imu/set_zero", { method: "POST", body: JSON.stringify({ apply_to_ai: Boolean(el("chk_imu_zero_ai")?.checked) }) });
-			if (res.imu && (res.imu.available || res.imu.simulated) && typeof window.updateImu3D === "function") window.updateImu3D(res.imu);
-			toast("Đã đặt Zero 3D.", "ok");
+			await apiFetch("/api/imu/set_zero", { method: "POST", body: JSON.stringify({ apply_to_ai: Boolean(el("chk_imu_zero_ai")?.checked) }) });
+			toast("Đã đặt Zero góc.", "ok");
 		} catch (err) { toast(err.message, "err"); }
 	});
 	el("b_imu_reset_zero")?.addEventListener("click", async () => {
 		try {
-			const res = await apiFetch("/api/imu/reset_zero", { method: "POST" });
-			if (res.imu && (res.imu.available || res.imu.simulated) && typeof window.updateImu3D === "function") window.updateImu3D(res.imu);
-			toast("Đã bỏ Zero 3D.", "ok");
+			await apiFetch("/api/imu/reset_zero", { method: "POST" });
+			toast("Đã bỏ Zero góc.", "ok");
 		} catch (err) { toast(err.message, "err"); }
 	});
 
@@ -1944,7 +1935,6 @@ async function init() {
 		const h = Math.max(0, Math.min(3.0, Number(val) || 0));
 		if (el("rng_imu_height")) el("rng_imu_height").value = String(Math.min(2.5, h));
 		if (el("inp_imu_height")) el("inp_imu_height").value = h.toFixed(2);
-		if (typeof window.setImu3DHeight === "function") window.setImu3DHeight(h);
 		return h;
 	};
 	el("rng_imu_height")?.addEventListener("input", () => syncHeightInputs(el("rng_imu_height").value));
@@ -1953,7 +1943,6 @@ async function init() {
 		const h = syncHeightInputs(el("inp_imu_height")?.value ?? 1.0);
 		try {
 			const res = await apiFetch("/api/imu/set_height", { method: "POST", body: JSON.stringify({ height_m: h }) });
-			if (res.imu && (res.imu.available || res.imu.simulated) && typeof window.updateImu3D === "function") window.updateImu3D(res.imu);
 			toast(`Đã lưu độ cao: ${fmt(res.box_height_m, 2)} m.`, "ok");
 		} catch (err) { toast(err.message, "err"); }
 	});
@@ -1977,7 +1966,6 @@ async function init() {
 				method: "POST",
 				body: JSON.stringify({ direction: st.dir, height_m: st.dir === "zero" ? h : null, duration_s: 1.2 }),
 			});
-			if (res.imu && (res.imu.available || res.imu.simulated) && typeof window.updateImu3D === "function") window.updateImu3D(res.imu);
 			if (Array.isArray(res.recorded_directions)) {
 				document.querySelectorAll(".imu-dir-chip").forEach((ch) => ch.classList.toggle("done", res.recorded_directions.includes(ch.dataset.dir)));
 			}
@@ -1996,17 +1984,15 @@ async function init() {
 		const h = Math.max(0, Math.min(3.0, Number(el("inp_imu_height")?.value ?? 1.0) || 1.0));
 		try {
 			const res = await apiFetch("/api/imu/calibrate_direction", { method: "POST", body: JSON.stringify({ direction: "apply", height_m: h, duration_s: 0.2 }) });
-			if (res.imu && (res.imu.available || res.imu.simulated) && typeof window.updateImu3D === "function") window.updateImu3D(res.imu);
 			setText("imu_cal_status", `Đã lưu ma trận trục (det=${res.det}, h=${fmt(res.box_height_m, 2)}m).`);
 			toast("Đã lưu ma trận trục vào AI.", "ok");
 		} catch (err) { toast(err.message, "err"); }
 	});
 	el("b_imu_dir_reset")?.addEventListener("click", async () => {
 		try {
-			const res = await apiFetch("/api/imu/calibrate_direction", { method: "POST", body: JSON.stringify({ direction: "reset", duration_s: 0.1 }) });
+			await apiFetch("/api/imu/calibrate_direction", { method: "POST", body: JSON.stringify({ direction: "reset", duration_s: 0.1 }) });
 			document.querySelectorAll(".imu-dir-chip").forEach((ch) => ch.classList.remove("done"));
 			selectWizDir("zero");
-			if (res.imu && (res.imu.available || res.imu.simulated) && typeof window.updateImu3D === "function") window.updateImu3D(res.imu);
 			setText("imu_cal_status", "Đã reset về trục mặc định.");
 			toast("Đã reset trục về mặc định.", "wrn");
 		} catch (err) { toast(err.message, "err"); }
