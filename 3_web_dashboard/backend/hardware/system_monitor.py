@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import os
 import platform
+import threading
 import time
 from typing import Any, Dict, Optional
 
@@ -18,23 +19,38 @@ except ImportError:
 
 
 class SystemMonitor:
-    def __init__(self) -> None:
+    def __init__(self, cache_ttl_s: float = 2.0) -> None:
         self.start_time = time.time()
-
-    def _read_cpu_temp(self) -> Optional[float]:
-        # Raspberry Pi / Linux thermal zone
-        paths = (
+        self.cache_ttl_s = max(0.2, float(cache_ttl_s))
+        self._lock = threading.Lock()
+        self._cached_at = 0.0
+        self._cached_metrics: Optional[Dict[str, Any]] = None
+        self._platform = platform.machine()
+        self._is_pi = False
+        try:
+            model_path = "/proc/device-tree/model"
+            if os.path.exists(model_path):
+                with open(model_path, "r", encoding="utf-8", errors="ignore") as f:
+                    self._is_pi = "raspberry pi" in f.read().lower()
+        except Exception:
+            pass
+        self._thermal_path: Optional[str] = None
+        for p in (
             "/sys/class/thermal/thermal_zone0/temp",
             "/sys/devices/virtual/thermal/thermal_zone0/temp",
-        )
-        for p in paths:
+        ):
             if os.path.exists(p):
-                try:
-                    raw = open(p, "r", encoding="utf-8").read().strip()
-                    val = float(raw)
-                    return round(val / 1000.0 if val > 200 else val, 1)
-                except Exception:
-                    continue
+                self._thermal_path = p
+                break
+
+    def _read_cpu_temp(self) -> Optional[float]:
+        if self._thermal_path:
+            try:
+                with open(self._thermal_path, "r", encoding="utf-8") as f:
+                    val = float(f.read().strip())
+                return round(val / 1000.0 if val > 200 else val, 1)
+            except Exception:
+                pass
         if HAS_PSUTIL and hasattr(psutil, "sensors_temperatures"):
             try:
                 temps = psutil.sensors_temperatures() or {}
@@ -55,7 +71,14 @@ class SystemMonitor:
                 pass
         return None
 
-    def get_metrics(self) -> Dict[str, Any]:
+    def get_metrics(self, force: bool = False) -> Dict[str, Any]:
+        now = time.monotonic()
+        with self._lock:
+            if not force and self._cached_metrics is not None and (now - self._cached_at) < self.cache_ttl_s:
+                out = dict(self._cached_metrics)
+                out["uptime_s"] = int(time.time() - self.start_time)
+                return out
+
         cpu_pct = None
         ram_pct = None
         disk_pct = None
@@ -73,22 +96,17 @@ class SystemMonitor:
             except Exception:
                 pass
 
-        is_pi = False
-        try:
-            model_path = "/proc/device-tree/model"
-            if os.path.exists(model_path):
-                txt = open(model_path, "r", encoding="utf-8", errors="ignore").read().lower()
-                is_pi = "raspberry pi" in txt
-        except Exception:
-            pass
-
-        return {
+        metrics = {
             "cpu_percent": cpu_pct,
             "ram_percent": ram_pct,
             "disk_percent": disk_pct,
             "cpu_temp_c": self._read_cpu_temp(),
             "battery_percent": self._read_battery_pct(),
             "uptime_s": int(time.time() - self.start_time),
-            "platform": platform.machine(),
-            "is_raspberry_pi": is_pi,
+            "platform": self._platform,
+            "is_raspberry_pi": self._is_pi,
         }
+        with self._lock:
+            self._cached_at = now
+            self._cached_metrics = metrics
+        return dict(metrics)

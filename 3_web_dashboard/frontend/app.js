@@ -116,7 +116,21 @@ const fmt = (v, d = 2) => (v !== null && v !== undefined && v !== "" && Number.i
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const isAdmin = () => St.user?.role === "admin";
 const viObsName = (name) => VI_OBS_NAMES[String(name || "").trim().toLowerCase()] || "Vật cản";
-const setText = (id, txt) => { const n = el(id); if (n) n.textContent = txt; };
+const DomCache = new Map();
+const setText = (id, txt) => {
+	const s = String(txt ?? "");
+	const n = el(id);
+	if (n && n.textContent !== s) n.textContent = s;
+};
+const setHtml = (id, html) => {
+	if (DomCache.get(id) === html) return;
+	const n = el(id);
+	if (!n) return;
+	n.innerHTML = html;
+	DomCache.set(id, html);
+};
+let lastRadarKey = "";
+let lastGpsKey = "";
 
 function toast(msg, kind = "ok") {
 	const box = el("toast-box");
@@ -314,12 +328,21 @@ function setTab(t) {
 	document.querySelectorAll(".pg").forEach((p) => p.classList.toggle("act", p.id === `p_${t}`));
 	if (t === "map") {
 		if (!MapRef.osm) initMap();
+		lastGpsKey = "";
 		setTimeout(() => MapRef.osm?.invalidateSize(), 90);
 		fetchTrips();
 		if (St.lastTel) updateGpsUI(St.lastTel.gps || {}, St.lastTel.hardware?.gps);
 	}
+	if (t === "test_live" && St.lastTel) {
+		lastRadarKey = "";
+		drawRadar(St.lastTel.obstacles || []);
+	}
 	if (t === "alr") { fetchAlerts(); fetchFallHistory(); }
-	if (t === "cfg_hw_conn" && St.lastTel) renderHardwareTab(St.lastTel.hardware, St.lastTel.warnings);
+	if (t === "cfg_hw_conn" && St.lastTel) {
+		DomCache.delete("hw_cards");
+		DomCache.delete("wrn_list");
+		renderHardwareTab(St.lastTel.hardware, St.lastTel.warnings);
+	}
 	if (t === "cfg_hw_imu") setTimeout(() => window.dispatchEvent(new Event("resize")), 60);
 	if (t === "cfg_ai_model") loadModelsAndTrackers();
 	if (t === "cfg_ai_train") { loadTrainingModels(); pollTrainingJob(); }
@@ -338,6 +361,9 @@ function stopRealtime() {
 	if (vImg) vImg.removeAttribute("src");
 	const vWrp = el("v_wrp"), park = el("video_parking");
 	if (vWrp && park && vWrp.parentElement !== park) park.appendChild(vWrp);
+	DomCache.clear();
+	lastRadarKey = "";
+	lastGpsKey = "";
 }
 
 function showAuthGate(errMsg = "") {
@@ -880,15 +906,13 @@ function updateUI(d) {
 			simpleObs.push({ nm, dir, emg: Boolean(o.is_emergency) });
 		}
 		setText("u_obs_cnt", String(simpleObs.length));
-		if (el("u_obs_list")) {
-			el("u_obs_list").innerHTML = simpleObs.length
-				? simpleObs.map((it) => `
-					<div class="obs_i ${it.emg ? "emg" : ""}">
-						<strong>${esc(it.nm)}</strong>
-						<span class="mut">${esc(it.dir)}</span>
-					</div>`).join("")
-				: `<div class="mut">${camIsError && us.distance_m == null ? "Không có dữ liệu từ camera và siêu âm." : "Chưa phát hiện vật cản."}</div>`;
-		}
+		setHtml("u_obs_list", simpleObs.length
+			? simpleObs.map((it) => `
+				<div class="obs_i ${it.emg ? "emg" : ""}">
+					<strong>${esc(it.nm)}</strong>
+					<span class="mut">${esc(it.dir)}</span>
+				</div>`).join("")
+			: `<div class="mut">${camIsError && us.distance_m == null ? "Không có dữ liệu từ camera và siêu âm." : "Chưa phát hiện vật cản."}</div>`);
 		if (St.tab === "alr" && Date.now() - St.lastAlertFetch > 1800) {
 			St.lastAlertFetch = Date.now();
 			fetchAlerts();
@@ -933,13 +957,11 @@ function updateUI(d) {
 
 	setText("ai_rt_tag", `RUNTIME: ${(d.model?.runtime || "--").toUpperCase()} ${(d.model?.precision || "").toUpperCase()}`);
 	setText("ai_sz_tag", `IMGSZ: ${d.model?.imgsz || "--"} · ${d.model?.dataset || "--"}`);
-	if (el("ai_meta")) {
-		el("ai_meta").innerHTML = `
-			<span>Đang chạy: <strong style="color:var(--tx)">${esc(d.model?.name || "--")}</strong></span>
-			<span>· Tracker: <strong style="color:var(--tx)">${esc(d.tracker?.name || "--")}</strong></span>
-			${d.tracker?.backend_note ? `<span>· Re-ID: ${esc(d.tracker.backend_note)}</span>` : ""}
-		`;
-	}
+	setHtml("ai_meta", `
+		<span>Đang chạy: <strong style="color:var(--tx)">${esc(d.model?.name || "--")}</strong></span>
+		<span>· Tracker: <strong style="color:var(--tx)">${esc(d.tracker?.name || "--")}</strong></span>
+		${d.tracker?.backend_note ? `<span>· Re-ID: ${esc(d.tracker.backend_note)}</span>` : ""}
+	`);
 
 	const camModeTxt = cam.mode === "camera" ? "CAMERA THẬT" : (cam.mode === "video" ? "VIDEO MẪU" : (cam.mode === "standby" ? "STANDBY" : "LỖI CAMERA"));
 	const camModeCls = cam.mode === "camera" ? "ok" : (cam.mode === "video" || cam.mode === "standby" ? "wrn" : "err");
@@ -960,11 +982,9 @@ function updateUI(d) {
 		wStrip.classList.toggle("hid", badgeCount === 0);
 		wStrip.classList.toggle("is-err", errItems.length > 0);
 	}
-	if (el("warn-chips")) {
-		el("warn-chips").innerHTML = errItems.length > 0
-			? errItems.map((it) => `<span class="warn-chip">${esc(it.name)}: LỖI</span>`).join("")
-			: warnings.map((w) => `<span class="warn-chip">${esc(w.source)}: ${esc(w.code)}</span>`).join("");
-	}
+	setHtml("warn-chips", errItems.length > 0
+		? errItems.map((it) => `<span class="warn-chip">${esc(it.name)}: LỖI</span>`).join("")
+		: warnings.map((w) => `<span class="warn-chip">${esc(w.source)}: ${esc(w.code)}</span>`).join(""));
 	if (el("bdg_wrn")) {
 		el("bdg_wrn").textContent = String(badgeCount);
 		el("bdg_wrn").className = `bdg ${errItems.length > 0 ? "" : "wrn"}${badgeCount === 0 ? " hid" : ""}`;
@@ -998,16 +1018,14 @@ function updateUI(d) {
 
 	// Technical obstacle list
 	const srcTag = { ultrasonic_only: "US", camera_only: "CAM", fused_us_cam: "US+CAM", "fused_us+cam": "US+CAM", us_hold: "US*", no_distance: "--" };
-	if (el("l_obs")) {
-		el("l_obs").innerHTML = obs.length
-			? obs.map((o) => {
-				const dmTxt = o.distance_m != null ? `${fmt(o.distance_m, 2)}m` : "--";
-				return `<div class="obs_i ${o.is_emergency ? "emg" : ""}"><div><strong>${o.track_id >= 0 ? "#" + o.track_id + " " : ""}${esc(viObsName(o.class_name))}</strong> · ${lanVi[o.lane] || o.lane} <span class="mut">(${Math.round((o.confidence || 0) * 100)}% · ${esc(srcTag[o.source] || o.source || "")})</span></div><strong>${dmTxt}</strong></div>`;
-			}).join("")
-			: `<div class="mut">${camIsError && dist == null ? "Không có dữ liệu do camera và siêu âm đang lỗi." : "Chưa có vật cản trong khung hình."}</div>`;
-	}
+	setHtml("l_obs", obs.length
+		? obs.map((o) => {
+			const dmTxt = o.distance_m != null ? `${fmt(o.distance_m, 2)}m` : "--";
+			return `<div class="obs_i ${o.is_emergency ? "emg" : ""}"><div><strong>${o.track_id >= 0 ? "#" + o.track_id + " " : ""}${esc(viObsName(o.class_name))}</strong> · ${lanVi[o.lane] || o.lane} <span class="mut">(${Math.round((o.confidence || 0) * 100)}% · ${esc(srcTag[o.source] || o.source || "")})</span></div><strong>${dmTxt}</strong></div>`;
+		}).join("")
+		: `<div class="mut">${camIsError && dist == null ? "Không có dữ liệu do camera và siêu âm đang lỗi." : "Chưa có vật cản trong khung hình."}</div>`);
 	setText("o_cnt", String(obs.length));
-	drawRadar(obs);
+	if (St.tab === "test_live") drawRadar(obs);
 
 	// Zone distance indicators
 	const zd = fp.zone_distances || {}, zc = fp.zone_clear || {};
@@ -1143,6 +1161,9 @@ function updateUI(d) {
 
 /* ===== RADAR & MAP ===== */
 function drawRadar(obs) {
+	const rKey = obs.map((o) => `${o.lane}|${o.distance_m != null ? Number(o.distance_m).toFixed(2) : ""}|${o.is_emergency ? 1 : 0}`).join(";");
+	if (rKey === lastRadarKey) return;
+	lastRadarKey = rKey;
 	const cvs = el("c_min");
 	if (!cvs) return;
 	const ctx = cvs.getContext("2d"), w = cvs.width, h = cvs.height;
@@ -1218,6 +1239,10 @@ function updateGpsUI(g = {}, gpsHw = {}) {
 	}
 
 	if (!MapRef.osm) return;
+	const trailLen = Array.isArray(g.trail) ? g.trail.length : 0;
+	const gpsKey = `${hasCoords ? `${fmt(g.lat, 6)},${fmt(g.lng, 6)}` : "none"}|${trailLen}|${St.lockMap ? 1 : 0}|${St.tab}`;
+	if (gpsKey === lastGpsKey) return;
+	lastGpsKey = gpsKey;
 	if (hasCoords) {
 		if (!MapRef.usr) {
 			MapRef.usr = L.circleMarker([g.lat, g.lng], { radius: 9, color: "#fff", weight: 3, fillColor: "#0891b2", fillOpacity: 1 }).addTo(MapRef.osm);
@@ -1237,7 +1262,7 @@ function renderHardwareTab(hw = {}, warnings = []) {
 	const box = el("hw_cards");
 	if (!box) return;
 	const items = [hw.camera, hw.ultrasonic, hw.gps, hw.mpu6050, hw.vlm_button].filter(Boolean);
-	box.innerHTML = items.map((c) => {
+	setHtml("hw_cards", items.map((c) => {
 		const isOk = c.status === "ok" && c.available && !c.simulated;
 		const isSim = Boolean(c.simulated);
 		const cls = isOk ? "ok" : (c.status === "error" && !isSim ? "error" : "warning");
@@ -1252,17 +1277,15 @@ function renderHardwareTab(hw = {}, warnings = []) {
 			? `<div class="hw-err-note">${esc(c.last_error)}</div>`
 			: "";
 		return `<div class="hw-card ${cls}"><div class="c_hd" style="margin-bottom:4px"><div class="c_tt">${esc(c.name)}</div>${badge}</div><div class="hw-msg">${esc(c.message || "Không có thông tin.")}</div>${errDetail}${extras}</div>`;
-	}).join("");
+	}).join(""));
 
 	const errCount = items.filter((it) => it.status === "error" && !it.simulated).length;
 	const totalIssues = warnings.length + (errCount > warnings.length ? errCount - warnings.length : 0);
 	setText("wrn_cnt_tag", `${totalIssues} mục`);
 	if (el("wrn_cnt_tag")) el("wrn_cnt_tag").className = "tag " + (errCount ? "err" : (warnings.length ? "wrn" : "ok"));
-	if (el("wrn_list")) {
-		el("wrn_list").innerHTML = warnings.length
-			? warnings.map((w) => `<div class="obs_i" style="border-color:rgba(239,68,68,.42)"><div><strong>[${esc(w.source)}] ${esc(w.code)}</strong><div class="mut">${esc(w.message)}</div></div><span class="tag ${w.severity === "ERR" ? "err" : "wrn"}">x${w.count}</span></div>`).join("")
-			: `<div class="mut">${errCount ? "Có thiết bị đang lỗi ở các thẻ phía trên." : "Tất cả phần cứng đang hoạt động bình thường."}</div>`;
-	}
+	setHtml("wrn_list", warnings.length
+		? warnings.map((w) => `<div class="obs_i" style="border-color:rgba(239,68,68,.42)"><div><strong>[${esc(w.source)}] ${esc(w.code)}</strong><div class="mut">${esc(w.message)}</div></div><span class="tag ${w.severity === "ERR" ? "err" : "wrn"}">x${w.count}</span></div>`).join("")
+		: `<div class="mut">${errCount ? "Có thiết bị đang lỗi ở các thẻ phía trên." : "Tất cả phần cứng đang hoạt động bình thường."}</div>`);
 }
 
 async function fetchLogs() {

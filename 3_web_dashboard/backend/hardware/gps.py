@@ -640,8 +640,9 @@ class GpsManager:
                 "trail": list(self._trail),
             }
 
-    def get_status(self) -> Dict[str, Any]:
-        data = self.get_data()
+    def get_status(self, data: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if data is None:
+            data = self.get_data()
         return {
             "name": "GPS Module",
             "status": self.status,

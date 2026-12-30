@@ -2258,6 +2258,7 @@ class EdgePipelineEngine:
     # Main Inference Loop
     # ------------------------------------------------------------------
     def _loop(self) -> None:
+        last_err_fid = -1
         while self._running:
             t_start = time.perf_counter()
             cfg = self.config_store.get_all()
@@ -2265,17 +2266,19 @@ class EdgePipelineEngine:
             min_interval = 1.0 / float(target_fps)
 
             try:
-                frame, _fid, _ts = self.camera.read_latest()
+                frame, fid, _ts = self.camera.read_latest()
                 if frame is None:
                     time.sleep(0.05)
                     continue
 
                 if self.camera.active_mode == "error":
-                    ok_e, buf_e = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 65])
-                    if ok_e:
-                        with self._frame_lock:
-                            self._last_jpeg = buf_e.tobytes()
-                            self._last_jpeg_id += 1
+                    if fid != last_err_fid:
+                        ok_e, buf_e = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 65])
+                        if ok_e:
+                            with self._frame_lock:
+                                self._last_jpeg = buf_e.tobytes()
+                                self._last_jpeg_id += 1
+                        last_err_fid = fid
                     with self._state_lock:
                         self._obstacles = []
                         self._fps_ema = 0.0
@@ -2288,6 +2291,7 @@ class EdgePipelineEngine:
                         self._emergency_reason = f"Cảnh báo siêu âm: {us_d_err:.2f} m" if us_emg_err else ""
                     time.sleep(0.25)
                     continue
+                last_err_fid = -1
 
                 img_h, img_w = frame.shape[:2]
 
@@ -2878,8 +2882,8 @@ class EdgePipelineEngine:
         gps_data = self.gps.get_data()
         us_data = self.ultrasonic.get_reading()
         cam_status = self.camera.get_status()
-        us_status = self.ultrasonic.get_status()
-        gps_status = self.gps.get_status()
+        us_status = self.ultrasonic.get_status(reading=us_data)
+        gps_status = self.gps.get_status(data=gps_data)
         mpu_status = (
             self._mpu.get_status()
             if self._mpu is not None
@@ -2978,7 +2982,7 @@ class EdgePipelineEngine:
                 "enabled": bool(self.config_store.get("tts_enabled", True)),
                 "arbitration": self._audio_arbiter.get_snapshot(),
             },
-            "sos": self.get_sos_status(),
+            "sos": sos_info,
             "caregiver_last_message": self._last_caregiver_msg,
             "vlm": self.get_vlm_status(),
         }

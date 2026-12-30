@@ -207,15 +207,24 @@ class CameraManager:
         )
 
     def _loop(self) -> None:
+        last_static_key: Optional[Tuple[str, int, int, str]] = None
         while self._running:
             if self.active_mode in ("standby", "error"):
-                frame = _make_error_frame(self.width, self.height, self.last_error or "CAMERA NOT CONNECTED")
-                with self._lock:
-                    self._latest_frame = frame
-                    self._latest_frame_id += 1
-                    self._last_frame_ts = time.time()
+                msg = self.last_error or "CAMERA NOT CONNECTED"
+                key = (self.active_mode, self.width, self.height, msg)
+                if key != last_static_key:
+                    frame = _make_error_frame(self.width, self.height, msg)
+                    with self._lock:
+                        self._latest_frame = frame
+                        self._latest_frame_id += 1
+                        self._last_frame_ts = time.time()
+                    last_static_key = key
+                else:
+                    with self._lock:
+                        self._last_frame_ts = time.time()
                 time.sleep(0.35)
                 continue
+            last_static_key = None
 
             with self._lock:
                 cap = self._cap

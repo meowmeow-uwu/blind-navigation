@@ -250,8 +250,9 @@ class UltrasonicManager:
             "status": "error",
         }
 
-    def get_status(self) -> Dict[str, Any]:
-        reading = self.get_reading()
+    def get_status(self, reading: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+        if reading is None:
+            reading = self.get_reading()
         diag = {}
         if self._sensor is not None and hasattr(self._sensor, "get_diagnostics"):
             try:
