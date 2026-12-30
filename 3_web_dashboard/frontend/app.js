@@ -7,9 +7,10 @@ const Titles = {
 	cfg_ai_model: "Mô hình & Tracking",
 	cfg_ai_train: "Fine-tuning YOLO",
 	cfg_ai_vlm: "VLM mô tả cảnh",
+	cfg_ai_fall: "Phát hiện té ngã",
 	cfg_hw_conn: "Cảm biến & Kết nối",
 	cfg_hw_audio: "Âm thanh & Giọng nói",
-	cfg_hw_imu: "IMU & Té ngã",
+	cfg_hw_imu: "Cảm biến IMU",
 	test_live: "Giám sát trực tiếp",
 	test_sim: "Mô phỏng kịch bản",
 	log: "Nhật ký",
@@ -347,7 +348,7 @@ function setTab(t) {
 	if (t === "cfg_ai_model") loadModelsAndTrackers();
 	if (t === "cfg_ai_train") { loadTrainingModels(); pollTrainingJob(); }
 	if (t === "log") fetchLogs();
-	if (["user_cfg", "cfg_hw_conn", "cfg_hw_audio", "cfg_hw_imu", "cfg_ai_vlm"].includes(t)) loadSettings();
+	if (["user_cfg", "cfg_hw_conn", "cfg_hw_audio", "cfg_hw_imu", "cfg_ai_vlm", "cfg_ai_fall"].includes(t)) loadSettings();
 }
 
 /* ===== AUTH & ROLE SHELL ===== */
@@ -1069,6 +1070,8 @@ function updateUI(d) {
 	const imuOk = Boolean(imu.available || imu.simulated);
 	el("imu_err_box")?.classList.toggle("hid", imuOk);
 	setText("imu_err_txt", imu.message || imu.last_error || "Chưa kết nối được MPU-6050.");
+	el("fall_imu_err_box")?.classList.toggle("hid", imuOk);
+	setText("fall_imu_err_txt", imu.message || imu.last_error || "Kiểm tra kết nối ở mục Phần cứng → Cảm biến IMU.");
 
 	const lowThr = Number(imu.low_height_threshold_m ?? 0.50);
 	const editingThr = (document.activeElement === el("rng_imu_fall_thr") || document.activeElement === el("inp_imu_fall_thr"));
@@ -1703,7 +1706,7 @@ async function init() {
 	el("b_thm")?.addEventListener("click", toggleTheme);
 	el("b_auth_thm")?.addEventListener("click", toggleTheme);
 	el("b_u_thm")?.addEventListener("click", toggleTheme);
-	el("b_hdr_sos")?.addEventListener("click", () => setTab(isAdmin() ? "cfg_hw_imu" : "alr"));
+	el("b_hdr_sos")?.addEventListener("click", () => setTab(isAdmin() ? "cfg_ai_fall" : "alr"));
 
 	// User controls
 	el("b_vlm_toggle_u")?.addEventListener("click", toggleVlm);
