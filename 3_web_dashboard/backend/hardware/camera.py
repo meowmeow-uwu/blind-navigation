@@ -21,30 +21,17 @@ from ..config import get_fallback_video_path
 from ..exceptions import EventLogger
 
 
-def _make_standby_frame(width: int = 640, height: int = 480, message: str = "KHÔNG TÌM THẤY CAMERA") -> np.ndarray:
+def _make_error_frame(width: int = 640, height: int = 480, message: str = "LOI CAMERA") -> np.ndarray:
     frame = np.zeros((height, width, 3), dtype=np.uint8)
-    # Dark blue gradient background
-    ys = np.linspace(0, 1, height, dtype=np.float32)[:, None]
-    frame[:, :, 0] = (28 + 22 * ys).astype(np.uint8)
-    frame[:, :, 1] = (18 + 10 * ys).astype(np.uint8)
-    frame[:, :, 2] = (10 + 6 * ys).astype(np.uint8)
-
-    # Subtle grid
-    for x in range(0, width, 40):
-        cv2.line(frame, (x, 0), (x, height), (38, 30, 22), 1)
-    for y in range(0, height, 40):
-        cv2.line(frame, (0, y), (width, y), (38, 30, 22), 1)
-
-    cx, cy = width // 2, height // 2 - 20
-    cv2.circle(frame, (cx, cy), 44, (0, 165, 255), 2)
-    cv2.line(frame, (cx - 24, cy - 24), (cx + 24, cy + 24), (0, 165, 255), 2)
-    cv2.putText(frame, "BLINDNAV EDGE STANDBY", (cx - 140, cy + 74),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 220, 120), 2, cv2.LINE_AA)
-    cv2.putText(frame, message[:48], (max(24, cx - 190), cy + 106),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.55, (180, 195, 215), 1, cv2.LINE_AA)
-    ts = time.strftime("%H:%M:%S")
-    cv2.putText(frame, f"Backend dang hoat dong binh thuong - {ts}", (20, height - 20),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.48, (120, 220, 160), 1, cv2.LINE_AA)
+    frame[:, :] = (16, 14, 28)
+    cx, cy = width // 2, height // 2 - 18
+    cv2.circle(frame, (cx, cy), 44, (68, 68, 239), 2)
+    cv2.line(frame, (cx - 20, cy - 20), (cx + 20, cy + 20), (68, 68, 239), 3)
+    cv2.line(frame, (cx + 20, cy - 20), (cx - 20, cy + 20), (68, 68, 239), 3)
+    cv2.putText(frame, "CAMERA ERROR", (cx - 102, cy + 74),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.78, (120, 120, 255), 2, cv2.LINE_AA)
+    cv2.putText(frame, message[:52], (max(20, cx - 220), cy + 106),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.52, (200, 200, 220), 1, cv2.LINE_AA)
     return frame
 
 
@@ -58,7 +45,7 @@ class CameraManager:
         width: int = 640,
         height: int = 480,
         fps: int = 30,
-        allow_video_fallback: bool = True,
+        allow_video_fallback: bool = False,
     ):
         self.events = events
         self.device_id = int(device_id)
@@ -78,9 +65,9 @@ class CameraManager:
         self._last_frame_ts: float = 0.0
         self._consecutive_fails: int = 0
 
-        self.requested_mode: str = "auto"  # "auto" | "camera" | "video" | "standby"
-        self.active_mode: str = "standby"  # "camera" | "video" | "standby"
-        self.status: str = "warning"       # "ok" | "warning" | "error"
+        self.requested_mode: str = "camera"  # "camera" | "video" | "standby" | "auto"
+        self.active_mode: str = "error"      # "camera" | "video" | "standby" | "error"
+        self.status: str = "error"           # "ok" | "warning" | "error"
         self.message: str = "Đang khởi tạo camera..."
         self.last_error: str = ""
         self.reconnect_attempts: int = 0
@@ -185,7 +172,7 @@ class CameraManager:
                 self.events.clear_warning("hw.camera", resolved_msg=self.message)
                 return
 
-        if self.requested_mode in ("auto", "video") and (self.allow_video_fallback or self.requested_mode == "video"):
+        if self.requested_mode == "video":
             vpath = self.fallback_video_path or get_fallback_video_path()
             vcap = self._try_open_video(vpath)
             if vcap is not None:
@@ -194,40 +181,40 @@ class CameraManager:
                 self.active_mode = "video"
                 self.status = "warning"
                 base_name = os.path.basename(vpath)
-                if self.requested_mode == "video":
-                    self.message = f"Đang chạy video mẫu '{base_name}' (chế độ mô phỏng)."
-                else:
-                    self.message = f"Thiếu camera thật ({self.last_error}). Đã tự chuyển sang video mẫu '{base_name}'."
+                self.message = f"Đang chạy video mô phỏng '{base_name}'."
                 self.events.set_warning(
                     "hw.camera",
                     "CAMERA",
-                    "CAMERA_MISSING_FALLBACK_VIDEO",
+                    "CAMERA_SIMULATED_VIDEO",
                     self.message,
-                    degraded_mode="video_fallback",
+                    severity="WARN",
+                    degraded_mode="simulated",
                 )
                 return
+            self.last_error = "Không tìm thấy video mẫu để mô phỏng."
 
-        # Standby fallback (still never crashes!)
-        self.active_mode = "standby"
-        self.status = "warning"
-        self.message = f"Thiếu camera thật ({self.last_error or 'Không có thiết bị'}). Đang chạy ở chế độ Standby."
+        # Real camera error (no silent fallback mockup)
+        self.active_mode = "error"
+        self.status = "error"
+        self.message = f"Lỗi camera: {self.last_error or 'Không tìm thấy thiết bị.'}"
         self.events.set_warning(
             "hw.camera",
             "CAMERA",
-            "CAMERA_MISSING",
+            "CAMERA_ERROR",
             self.message,
-            degraded_mode="standby",
+            severity="ERR",
+            degraded_mode="",
         )
 
     def _loop(self) -> None:
         while self._running:
-            if self.active_mode == "standby":
-                frame = _make_standby_frame(self.width, self.height, self.last_error or "CAMERA UNAVAILABLE")
+            if self.active_mode in ("standby", "error"):
+                frame = _make_error_frame(self.width, self.height, self.last_error or "CAMERA NOT CONNECTED")
                 with self._lock:
                     self._latest_frame = frame
                     self._latest_frame_id += 1
                     self._last_frame_ts = time.time()
-                time.sleep(0.25)
+                time.sleep(0.35)
                 continue
 
             with self._lock:
@@ -306,7 +293,7 @@ class CameraManager:
 
     @property
     def simulated(self) -> bool:
-        return self.active_mode != "camera"
+        return self.active_mode == "video"
 
     def get_status(self) -> Dict[str, Any]:
         return {

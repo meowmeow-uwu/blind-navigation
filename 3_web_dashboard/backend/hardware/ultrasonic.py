@@ -49,15 +49,16 @@ class UltrasonicManager:
         self.beam_angle_deg = float(beam_angle_deg)
 
         self._sensor = None
-        self._sim_distance: float = 2.35
-        self._last_distance: Optional[float] = 2.35
-        self._last_ts: float = time.time()
+        self._sim_distance: Optional[float] = None
+        self._manual_sim_active: bool = False
+        self._last_distance: Optional[float] = None
+        self._last_ts: float = 0.0
         self._last_emergency: bool = False
         self._emergency_cb: Optional[Callable[[float], None]] = None
 
-        self.status: str = "warning"
+        self.status: str = "error"
         self.available: bool = False
-        self.simulated: bool = True
+        self.simulated: bool = False
         self.message: str = "Đang khởi tạo cảm biến siêu âm..."
         self.last_error: str = ""
 
@@ -71,18 +72,22 @@ class UltrasonicManager:
 
     def start(self) -> None:
         self.stop()
+        self._manual_sim_active = False
+        self._sim_distance = None
+        self._last_distance = None
         if not _IMPORT_OK or HCSR04Sensor is None:
             self.available = False
-            self.simulated = True
-            self.status = "warning"
+            self.simulated = False
+            self.status = "error"
             self.last_error = "Không import được driver HCSR04Sensor"
-            self.message = "Thiếu driver cảm biến siêu âm HC-SR04. Đang chạy ở chế độ mô phỏng."
+            self.message = "Lỗi: Thiếu driver cảm biến siêu âm HC-SR04."
             self.events.set_warning(
                 "hw.ultrasonic",
                 "HC-SR04",
                 "ULTRASONIC_DRIVER_MISSING",
                 self.message,
-                degraded_mode="simulated",
+                severity="ERR",
+                degraded_mode="",
             )
             return
 
@@ -92,7 +97,7 @@ class UltrasonicManager:
                 echo_pin=self.echo_pin,
                 poll_rate_hz=self.poll_rate_hz,
                 emergency_distance_m=self.emergency_distance_m,
-                allow_simulation=True,
+                allow_simulation=False,
             )
             if self._emergency_cb:
                 self._sensor.set_emergency_callback(self._emergency_cb)
@@ -100,41 +105,39 @@ class UltrasonicManager:
 
             if self._sensor.is_simulated:
                 self.available = False
-                self.simulated = True
-                self.status = "warning"
+                self.simulated = False
+                self.status = "error"
                 self.last_error = "Không có RPi.GPIO hoặc chưa đấu nối HC-SR04"
-                self.message = (
-                    f"Không phát hiện cảm biến siêu âm HC-SR04 (TRIG={self.trig_pin}, ECHO={self.echo_pin}). "
-                    "Hệ thống vẫn chạy với dữ liệu mô phỏng."
-                )
-                self._sensor.set_simulated_distance(self._sim_distance, manual=False)
+                self.message = f"Lỗi: Không kết nối được HC-SR04 (TRIG={self.trig_pin}, ECHO={self.echo_pin})."
                 self.events.set_warning(
                     "hw.ultrasonic",
                     "HC-SR04",
-                    "ULTRASONIC_MISSING",
+                    "ULTRASONIC_ERROR",
                     self.message,
-                    degraded_mode="simulated",
+                    severity="ERR",
+                    degraded_mode="",
                 )
             else:
                 self.available = True
                 self.simulated = False
                 self.status = "ok"
                 self.last_error = ""
-                self.message = f"HC-SR04 đang hoạt động (TRIG={self.trig_pin}, ECHO={self.echo_pin}, {self.poll_rate_hz} Hz)."
+                self.message = f"HC-SR04 đang hoạt động (TRIG={self.trig_pin}, ECHO={self.echo_pin})."
                 self.events.clear_warning("hw.ultrasonic", resolved_msg=self.message)
         except Exception as exc:
             self._sensor = None
             self.available = False
-            self.simulated = True
-            self.status = "warning"
+            self.simulated = False
+            self.status = "error"
             self.last_error = str(exc)
-            self.message = f"Lỗi khởi tạo HC-SR04 ({exc}). Hệ thống vẫn tiếp tục chạy (mô phỏng)."
+            self.message = f"Lỗi khởi tạo HC-SR04: {exc}"
             self.events.set_warning(
                 "hw.ultrasonic",
                 "HC-SR04",
                 "ULTRASONIC_ERROR",
                 self.message,
-                degraded_mode="simulated",
+                severity="ERR",
+                degraded_mode="",
             )
 
     def stop(self) -> None:
@@ -163,67 +166,88 @@ class UltrasonicManager:
 
     def set_simulated_distance(self, distance_m: float) -> None:
         val = max(0.05, min(4.0, float(distance_m)))
+        self._manual_sim_active = True
         self._sim_distance = val
         self._last_distance = val
         self._last_ts = time.time()
         self._last_emergency = val < self.emergency_distance_m
+        self.simulated = True
         if self._sensor is not None and self._sensor.is_simulated:
             self._sensor.set_simulated_distance(val, manual=True)
 
+    def clear_simulation(self) -> None:
+        self._manual_sim_active = False
+        self._sim_distance = None
+        self.simulated = False
+        if not self.available:
+            self._last_distance = None
+            self._last_emergency = False
+
     def get_reading(self) -> Dict[str, Any]:
-        if self._sensor is not None:
+        if self._manual_sim_active and self._sim_distance is not None:
+            return {
+                "distance_m": round(self._sim_distance, 2),
+                "timestamp": time.time(),
+                "is_emergency": self._sim_distance < self.emergency_distance_m,
+                "emergency_distance_m": self.emergency_distance_m,
+                "beam_angle_deg": self.beam_angle_deg,
+                "simulated": True,
+                "status": "warning",
+            }
+        if self._sensor is not None and self.available:
             try:
                 dist, ts, is_emg = self._sensor.get_latest_reading()
-                if dist is None and not self.simulated:
+                if dist is None:
                     diag = self._sensor.get_diagnostics() if hasattr(self._sensor, "get_diagnostics") else {}
                     reason = diag.get("last_reason") or ""
-                    self.status = "warning"
+                    self.status = "error"
                     detail = f" ({reason})" if reason and reason != "ok" else ""
-                    self.message = (
-                        f"HC-SR04 (TRIG={self.trig_pin}, ECHO={self.echo_pin}) timeout >1s{detail}."
-                    )
+                    self.message = f"HC-SR04 (TRIG={self.trig_pin}, ECHO={self.echo_pin}) mất tín hiệu{detail}."
                     self.events.set_warning(
                         "hw.ultrasonic",
                         "HC-SR04",
                         "ULTRASONIC_TIMEOUT",
                         self.message,
-                        degraded_mode="no_echo",
+                        severity="ERR",
+                        degraded_mode="",
                     )
-                elif dist is not None:
+                else:
                     self._last_distance = round(float(dist), 2)
                     self._last_ts = ts
                     self._last_emergency = bool(is_emg)
-                    if not self.simulated and self.status != "ok":
+                    if self.status != "ok":
                         self.status = "ok"
-                        self.message = "HC-SR04 đã nhận tín hiệu echo ổn định trở lại."
+                        self.message = "HC-SR04 đang nhận tín hiệu echo ổn định."
                         self.events.clear_warning("hw.ultrasonic", resolved_msg=self.message)
                 return {
                     "distance_m": self._last_distance if dist is not None else None,
                     "timestamp": ts,
-                    "is_emergency": bool(is_emg),
+                    "is_emergency": bool(is_emg) if dist is not None else False,
                     "emergency_distance_m": self.emergency_distance_m,
                     "beam_angle_deg": self.beam_angle_deg,
-                    "simulated": self.simulated,
+                    "simulated": False,
                     "status": self.status,
                 }
             except Exception as exc:
                 self.last_error = str(exc)
+                self.status = "error"
                 self.events.set_warning(
                     "hw.ultrasonic",
                     "HC-SR04",
                     "ULTRASONIC_READ_ERR",
                     f"Lỗi đọc cảm biến siêu âm: {exc}",
-                    degraded_mode="cached",
+                    severity="ERR",
+                    degraded_mode="",
                 )
 
         return {
-            "distance_m": round(self._sim_distance, 2),
+            "distance_m": None,
             "timestamp": time.time(),
-            "is_emergency": self._sim_distance < self.emergency_distance_m,
+            "is_emergency": False,
             "emergency_distance_m": self.emergency_distance_m,
             "beam_angle_deg": self.beam_angle_deg,
-            "simulated": True,
-            "status": self.status,
+            "simulated": False,
+            "status": "error",
         }
 
     def get_status(self) -> Dict[str, Any]:

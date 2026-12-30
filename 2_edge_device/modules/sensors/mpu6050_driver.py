@@ -1415,10 +1415,8 @@ class MPU6050Driver:
             self._thread.start()
         else:
             self.available = False
-            self.simulated = True
-            self.status = "warning"
-            if not self.allow_simulation:
-                self.status = "error"
+            self.simulated = bool(self.allow_simulation)
+            self.status = "warning" if self.allow_simulation else "error"
 
     def _loop(self) -> None:
         fail_count = 0
@@ -1448,9 +1446,9 @@ class MPU6050Driver:
                 self.last_error = str(exc)
                 if fail_count >= 10:
                     self.available = False
-                    self.simulated = True
-                    self.status = "warning"
-                    self.message = f"Mất kết nối I2C MPU-6050 ({exc}). Chuyển sang dự phòng."
+                    self.simulated = bool(self.allow_simulation)
+                    self.status = "warning" if self.allow_simulation else "error"
+                    self.message = f"Lỗi mất kết nối I2C MPU-6050: {exc}"
                     break
             next_t += self.sample_interval
             sleep_s = next_t - time.monotonic()

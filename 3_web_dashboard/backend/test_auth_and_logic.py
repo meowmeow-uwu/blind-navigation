@@ -168,3 +168,90 @@ def test_geofence_completely_removed(client: TestClient):
     assert "geofence_radius_m" not in settings
     assert "home_lat" not in settings
     assert client.post("/api/hardware/simulate", json={"scenario": "geofence"}).status_code == 400
+
+
+def test_no_hardware_mockup_fallback_and_real_exit(client: TestClient):
+    from backend.exceptions import EventLogger
+    from backend.hardware.camera import CameraManager
+    from backend.hardware.gps import GpsManager
+    from backend.hardware.ultrasonic import UltrasonicManager
+    from backend.hardware.vlm_button import GpioButtonManager
+    from modules.sensors.mpu6050_driver import MPU6050Driver
+
+    ev = EventLogger()
+    cam = CameraManager(events=ev, device_id=99, allow_video_fallback=False)
+    us = UltrasonicManager(events=ev)
+    gps = GpsManager(events=ev, port="COM254_NONE")
+    btn = GpioButtonManager(pin=12, events=ev)
+    mpu = MPU6050Driver(allow_simulation=False)
+    cam.start()
+    us.start()
+    gps.start()
+    btn.start()
+    mpu.start()
+    try:
+        cam_st = cam.get_status()
+        assert cam_st["mode"] == "error"
+        assert cam_st["status"] == "error"
+        assert cam_st["simulated"] is False
+
+        us_r = us.get_reading()
+        assert us_r["distance_m"] is None
+        assert us_r["status"] == "error"
+        assert us_r["simulated"] is False
+
+        gps_d = gps.get_data()
+        assert gps_d["lat"] is None and gps_d["lng"] is None
+        assert gps_d["status"] == "error"
+        assert gps_d["simulated"] is False
+
+        btn_st = btn.get_status()
+        assert btn_st["status"] == "error"
+        assert btn_st["simulated"] is False
+
+        mpu_st = mpu.get_status()
+        assert mpu_st["status"] == "error"
+        assert mpu_st["simulated"] is False
+    finally:
+        cam.stop()
+        us.stop()
+        gps.stop()
+        btn.stop()
+        mpu.stop()
+
+    assert client.post("/api/auth/quick-login", json={"role": "admin"}).status_code == 200
+    assert client.post("/api/hardware/simulate", json={"scenario": "emergency"}).status_code == 200
+    st_sim = client.get("/api/status").json()["data"]
+    assert st_sim["ultrasonic"]["distance_m"] == 0.62
+    assert st_sim["ultrasonic"]["simulated"] is True
+
+    assert client.post("/api/hardware/simulate", json={"scenario": "real"}).status_code == 200
+    st_real = client.get("/api/status").json()["data"]
+    assert st_real["ultrasonic"]["simulated"] is False
+    assert st_real["ultrasonic"]["distance_m"] is None
+    assert st_real["ultrasonic"]["status"] == "error"
+
+    # Pruned settings must not be accepted as editable API fields
+    from backend.app import SettingsUpdateRequest
+    for removed in (
+        "ultrasonic_poll_rate_hz",
+        "vlm_max_size",
+        "vlm_timeout_s",
+        "target_stream_fps",
+        "jpeg_quality",
+        "alert_cooldown_s",
+        "fall_free_fall_g",
+        "fall_ml_consec_hits",
+        "fall_low_height_confirm_s",
+    ):
+        assert removed not in SettingsUpdateRequest.model_fields
+
+
+def test_user_telemetry_exposes_honest_hw_errors(client: TestClient):
+    assert client.post("/api/auth/quick-login", json={"role": "user"}).status_code == 200
+    data = client.get("/api/status").json()["data"]
+    assert "camera_status" in data
+    assert "camera_error" in data
+    assert "status" in data["imu"] and "available" in data["imu"]
+    assert "status" in data["ultrasonic"]
+    assert "status" in data["gps"]

@@ -160,7 +160,7 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "camera_width": 640,
     "camera_height": 480,
     "camera_fps": 30,
-    "camera_fallback_video": True,
+    "camera_fallback_video": False,
     "ultrasonic_trig_pin": int(os.getenv("BLINDNAV_US_TRIG", "27")),
     "ultrasonic_echo_pin": int(os.getenv("BLINDNAV_US_ECHO", "17")),
     "ultrasonic_beam_angle_deg": 30.0,

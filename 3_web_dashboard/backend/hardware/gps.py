@@ -257,26 +257,25 @@ class GpsManager:
 
         self.active_port: str = ""
         self.active_baudrate: int = self.baudrate
-        self.backend_mode: str = "simulated"  # "gpsd" | "pyserial" | "termios" | "simulated"
+        self.backend_mode: str = "none"  # "gpsd" | "pyserial" | "termios" | "none"
         self.available: bool = False
-        self.simulated: bool = True
+        self.simulated: bool = False
         self.has_fix: bool = False
-        self.status: str = "warning"
+        self.status: str = "error"
         self.message: str = "Đang khởi tạo module GPS..."
         self.last_error: str = ""
         self.detected_ports: List[str] = []
         self.nmea_sentences: int = 0
         self.last_nmea: str = ""
 
-        self._lat: float = self.default_lat
-        self._lng: float = self.default_lng
-        self._heading_deg: float = 35.0
+        self._lat: Optional[float] = None
+        self._lng: Optional[float] = None
+        self._heading_deg: float = 0.0
         self._speed_mps: float = 0.0
         self._satellites: int = 0
         self._hdop: float = 99.9
         self._last_fix_ts: float = 0.0
         self._trail: Deque[List[float]] = deque(maxlen=80)
-        self._trail.append([self.default_lat, self.default_lng])
         self._sim_override: Optional[Tuple[float, float]] = None
 
     def _discover_candidate_ports(self) -> List[str]:
@@ -370,23 +369,23 @@ class GpsManager:
 
         if not self.detected_ports:
             self.available = False
-            self.simulated = True
-            self.backend_mode = "simulated"
+            self.simulated = False
+            self.backend_mode = "none"
             self.active_port = ""
-            self.status = "warning"
+            self.status = "error"
             self.last_error = "Không tìm thấy cổng serial GPS (/dev/serial0, /dev/ttyAMA0, /dev/ttyUSB*, /dev/ttyS0)"
-            self.message = "Không phát hiện module GPS phần cứng. Hệ thống vẫn chạy với tọa độ mặc định/mô phỏng."
-            self.events.set_warning("hw.gps", "GPS", "GPS_MISSING", self.message, degraded_mode="simulated")
+            self.message = "Lỗi: Không phát hiện module GPS phần cứng."
+            self.events.set_warning("hw.gps", "GPS", "GPS_MISSING", self.message, severity="ERR", degraded_mode="")
             return
 
         if not (HAS_SERIAL or HAS_TERMIOS):
             self.available = False
-            self.simulated = True
-            self.backend_mode = "simulated"
-            self.status = "warning"
+            self.simulated = False
+            self.backend_mode = "none"
+            self.status = "error"
             self.last_error = "Thiếu pyserial"
-            self.message = "Thiếu thư viện pyserial để đọc GPS. Cài `pip install pyserial` hoặc chạy trên Linux."
-            self.events.set_warning("hw.gps", "GPS", "GPS_SERIAL_LIB_MISSING", self.message, degraded_mode="simulated")
+            self.message = "Lỗi: Thiếu thư viện pyserial để đọc GPS."
+            self.events.set_warning("hw.gps", "GPS", "GPS_SERIAL_LIB_MISSING", self.message, severity="ERR", degraded_mode="")
             return
 
         # 2) Explicit port configured -> open directly without rejecting waiting modules
@@ -451,39 +450,35 @@ class GpsManager:
 
         # No port produced valid NMEA
         self.available = False
-        self.simulated = True
-        self.backend_mode = "simulated"
+        self.simulated = False
+        self.backend_mode = "none"
         self.active_port = ""
-        self.status = "warning"
+        self.status = "error"
         if perm_denied_ports:
             self._set_permission_warning(perm_denied_ports[0])
             return
         ports_str = ", ".join(self.detected_ports)
-        self.last_error = f"Không nhận được chuỗi NMEA ($GP/$GN) trên các cổng: {ports_str}"
-        self.message = (
-            f"Đã quét cổng [{ports_str}] nhưng không thấy tín hiệu NMEA GPS "
-            "(kiểm tra dây TX→RX, nguồn 3.3V/5V, bật UART trong raspi-config hoặc tắt serial console). "
-            "Hệ thống vẫn chạy với tọa độ mặc định."
-        )
-        self.events.set_warning("hw.gps", "GPS", "GPS_NO_NMEA", self.message, degraded_mode="simulated")
+        self.last_error = f"Không nhận được chuỗi NMEA trên cổng: {ports_str}"
+        self.message = f"Lỗi GPS: Không có tín hiệu NMEA từ [{ports_str}]."
+        self.events.set_warning("hw.gps", "GPS", "GPS_NO_NMEA", self.message, severity="ERR", degraded_mode="")
 
     def _set_permission_warning(self, port: str) -> None:
         self.available = False
-        self.simulated = True
-        self.backend_mode = "simulated"
-        self.status = "warning"
+        self.simulated = False
+        self.backend_mode = "none"
+        self.status = "error"
         self.last_error = f"Permission denied khi mở {port}"
-        self.message = f"Không có quyền mở cổng GPS {port}. Chạy `sudo usermod -aG dialout $USER` rồi đăng nhập lại."
-        self.events.set_warning("hw.gps", "GPS", "GPS_PERMISSION_DENIED", self.message, degraded_mode="simulated")
+        self.message = f"Lỗi GPS: Không có quyền mở cổng {port}."
+        self.events.set_warning("hw.gps", "GPS", "GPS_PERMISSION_DENIED", self.message, severity="ERR", degraded_mode="")
 
     def _set_open_error_warning(self, port: str, err: str) -> None:
         self.available = False
-        self.simulated = True
-        self.backend_mode = "simulated"
-        self.status = "warning"
+        self.simulated = False
+        self.backend_mode = "none"
+        self.status = "error"
         self.last_error = err
-        self.message = f"Không thể mở cổng GPS {port} ({err}). Vẫn tiếp tục chạy ở chế độ mô phỏng."
-        self.events.set_warning("hw.gps", "GPS", "GPS_PORT_ERROR", self.message, degraded_mode="simulated")
+        self.message = f"Lỗi mở cổng GPS {port}: {err}"
+        self.events.set_warning("hw.gps", "GPS", "GPS_PORT_ERROR", self.message, severity="ERR", degraded_mode="")
 
     def _apply_fix(
         self,
@@ -614,6 +609,7 @@ class GpsManager:
     def set_simulated_location(self, lat: float, lng: float, speed_mps: float = 0.0) -> None:
         with self._lock:
             self._sim_override = (float(lat), float(lng))
+            self.simulated = True
             self._lat = float(lat)
             self._lng = float(lng)
             self._speed_mps = float(speed_mps)
@@ -622,17 +618,19 @@ class GpsManager:
     def clear_simulated_override(self) -> None:
         with self._lock:
             self._sim_override = None
-            if self.simulated:
-                self._lat = self.default_lat
-                self._lng = self.default_lng
+            self.simulated = False
+            if not self.has_fix:
+                self._lat = None
+                self._lng = None
                 self._speed_mps = 0.0
+                self._trail.clear()
 
     def get_data(self) -> Dict[str, Any]:
         with self._lock:
             return {
-                "lat": round(self._lat, 6),
-                "lng": round(self._lng, 6),
-                "heading_deg": round(self._heading_deg, 1),
+                "lat": round(self._lat, 6) if self._lat is not None else None,
+                "lng": round(self._lng, 6) if self._lng is not None else None,
+                "heading_deg": round(self._heading_deg, 1) if self._lat is not None else None,
                 "speed_mps": round(self._speed_mps, 2),
                 "satellites": self._satellites if not self.simulated else 0,
                 "hdop": round(self._hdop, 1) if self._hdop < 99 else None,

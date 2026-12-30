@@ -50,8 +50,8 @@ class GpioButtonManager:
         self._gpio_ready = False
 
         self.available = False
-        self.simulated = True
-        self.status = "warning"
+        self.simulated = False
+        self.status = "error"
         self.message = f"Chưa khởi tạo nút bấm GPIO{self.pin}."
         self.last_error = ""
         self.press_count = 0
@@ -105,16 +105,17 @@ class GpioButtonManager:
             self._log("INFO", self.message)
         else:
             self.available = False
-            self.simulated = True
-            self.status = "warning"
+            self.simulated = False
+            self.status = "error"
             if self.events is not None:
                 try:
                     self.events.set_warning(
                         "hw.vlm_button",
                         "GPIO_BTN",
-                        "BUTTON_UNAVAILABLE",
+                        "BUTTON_ERROR",
                         self.message,
-                        degraded_mode="dashboard_only",
+                        severity="ERR",
+                        degraded_mode="",
                     )
                 except Exception:
                     pass

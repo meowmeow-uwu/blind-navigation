@@ -219,6 +219,8 @@ def filter_telemetry_for_user(data: Dict[str, Any]) -> Dict[str, Any]:
     vlm = data.get("vlm") or {}
     hw = data.get("hardware") or {}
     cam = hw.get("camera") or {}
+    us_hw = hw.get("ultrasonic") or {}
+    gps_hw = hw.get("gps") or {}
     obstacles = [
         {
             "class_name": o.get("class_name", "vật cản"),
@@ -263,6 +265,10 @@ def filter_telemetry_for_user(data: Dict[str, Any]) -> Dict[str, Any]:
             "low_height_threshold_m": imu.get("low_height_threshold_m", 0.5),
             "low_height_enabled": bool(imu.get("low_height_enabled", True)),
             "low_height_alert": bool(imu.get("low_height_alert", False)),
+            "available": bool(imu.get("available", False)),
+            "simulated": bool(imu.get("simulated", False)),
+            "status": str(imu.get("status", "error")),
+            "message": str(imu.get("message", "")),
         },
         "fall": fall_safe,
         "sos": fall_safe,
@@ -271,18 +277,26 @@ def filter_telemetry_for_user(data: Dict[str, Any]) -> Dict[str, Any]:
         "ultrasonic": {
             "distance_m": us.get("distance_m"),
             "emergency_distance_m": us.get("emergency_distance_m", 1.0),
+            "status": str(us.get("status", us_hw.get("status", "error"))),
+            "simulated": bool(us.get("simulated", False)),
+            "message": str(us.get("message") or us_hw.get("message") or ""),
         },
         "gps": {
             "lat": gps.get("lat"),
             "lng": gps.get("lng"),
             "has_fix": bool(gps.get("has_fix", False)),
             "simulated": bool(gps.get("simulated", False)),
+            "status": str(gps.get("status", gps_hw.get("status", "error"))),
+            "message": str(gps_hw.get("message", "")),
             "trail": gps.get("trail") or [],
             "place_name": gps.get("place_name", ""),
             "satellites": gps.get("satellites", 0),
         },
         "obstacles": obstacles,
         "camera_available": bool(cam.get("available", False) or cam.get("mode") in ("camera", "video")),
+        "camera_status": str(cam.get("status", "error")),
+        "camera_mode": str(cam.get("mode", "error")),
+        "camera_error": str(cam.get("last_error") or cam.get("message") or ""),
         "tts": {
             "speaker_volume": tts.get("speaker_volume", 100),
             "enabled": bool(tts.get("enabled", True)),

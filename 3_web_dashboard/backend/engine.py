@@ -747,7 +747,7 @@ class EdgePipelineEngine:
                 sample_rate_hz=int(mpu_cfg.get("sample_rate_hz", 50)),
                 alpha=float(mpu_cfg.get("alpha", 0.96)),
                 calibrate_seconds=float(mpu_cfg.get("calibrate_seconds", 2.0)),
-                allow_simulation=True,
+                allow_simulation=False,
                 rot_matrix=self._mpu_rot,
             )
             if MPU6050Driver is not None
@@ -833,8 +833,8 @@ class EdgePipelineEngine:
             events=self.events,
         )
         self._last_known_gps: Dict[str, Any] = {
-            "lat": self.gps.default_lat,
-            "lon": self.gps.default_lng,
+            "lat": None,
+            "lon": None,
             "fix": False,
         }
         if self._mpu is not None and self._fall_detector is not None:
@@ -873,8 +873,9 @@ class EdgePipelineEngine:
                 "hw.mpu6050",
                 "IMU",
                 "MPU6050_DRIVER_MISSING",
-                "Thiếu driver MPU-6050. Tính năng phát hiện té ngã chạy chế độ mô phỏng.",
-                degraded_mode="simulated",
+                "Lỗi: Thiếu driver MPU-6050.",
+                severity="ERR",
+                degraded_mode="",
             )
             return
         try:
@@ -885,17 +886,19 @@ class EdgePipelineEngine:
                 self.events.set_warning(
                     "hw.mpu6050",
                     "IMU",
-                    "MPU6050_MISSING",
-                    self._mpu.message,
-                    degraded_mode="simulated",
+                    "MPU6050_ERROR",
+                    self._mpu.message or "Lỗi: Không kết nối được MPU-6050.",
+                    severity="ERR",
+                    degraded_mode="",
                 )
         except Exception as exc:
             self.events.set_warning(
                 "hw.mpu6050",
                 "IMU",
                 "MPU6050_ERROR",
-                f"Lỗi khởi tạo MPU-6050 ({exc}). Hệ thống vẫn chạy bình thường.",
-                degraded_mode="simulated",
+                f"Lỗi khởi tạo MPU-6050: {exc}",
+                severity="ERR",
+                degraded_mode="",
             )
 
         if self._ens_fall is not None and self._fall_mode in ("hybrid", "ml"):
@@ -1182,30 +1185,32 @@ class EdgePipelineEngine:
         except Exception as exc:
             self.events.log("IMU", "ERR", f"Không lưu được ảnh SOS: {exc}")
 
-        # 2. Gather GPS (or last known GPS if no fix indoors)
+        # 2. Gather GPS (real fix or last known real fix; None if unavailable)
         gps_data = self.gps.get_data()
-        if gps_data.get("has_fix"):
-            lat = float(gps_data["lat"])
-            lon = float(gps_data["lng"])
+        if gps_data.get("has_fix") and gps_data.get("lat") is not None and gps_data.get("lng") is not None:
+            lat: Optional[float] = float(gps_data["lat"])
+            lon: Optional[float] = float(gps_data["lng"])
             fix = True
             self._last_known_gps = {"lat": lat, "lon": lon, "fix": True}
         else:
-            lat = float(self._last_known_gps["lat"])
-            lon = float(self._last_known_gps["lon"])
+            lat = float(self._last_known_gps["lat"]) if self._last_known_gps.get("lat") is not None else None
+            lon = float(self._last_known_gps["lon"]) if self._last_known_gps.get("lon") is not None else None
             fix = False
 
         # 3. Package exact Task 1 FALL_SOS JSON payload
         iso_ts = time.strftime("%Y-%m-%dT%H:%M:%S%z")
         if len(iso_ts) >= 5 and (iso_ts[-5] in ("+", "-")):
             iso_ts = iso_ts[:-2] + ":" + iso_ts[-2:]
+        maps_url = f"https://maps.google.com/?q={lat:.6f},{lon:.6f}" if (lat is not None and lon is not None) else ""
+        gps_log_txt = f"({lat:.5f},{lon:.5f})" if (lat is not None and lon is not None) else "(không có GPS)"
         sos_payload: Dict[str, Any] = {
             "event": "FALL_SOS",
             "timestamp": iso_ts,
             "gps": {
-                "lat": round(lat, 6),
-                "lon": round(lon, 6),
+                "lat": round(lat, 6) if lat is not None else None,
+                "lon": round(lon, 6) if lon is not None else None,
                 "fix": fix,
-                "maps_url": f"https://maps.google.com/?q={lat:.6f},{lon:.6f}",
+                "maps_url": maps_url,
             },
             "imu": {
                 "impact_g": float(info.get("impact_g", 0.0)),
@@ -1226,8 +1231,8 @@ class EdgePipelineEngine:
                 "id": f"fall_{int(time.time() * 1000)}",
                 "at": iso_ts,
                 "place_name": "",
-                "lat": round(lat, 6),
-                "lng": round(lon, 6),
+                "lat": round(lat, 6) if lat is not None else None,
+                "lng": round(lon, 6) if lon is not None else None,
                 "probability": round(fall_prob, 3),
                 "acked": False,
                 "snapshot_path": snapshot_path_str or "/api/sos/latest_image",
@@ -1248,7 +1253,7 @@ class EdgePipelineEngine:
                 "risk_score": 1.0,
                 "source": "mpu6050",
                 "level": "dng",
-                "message": f"Phát hiện té ngã (SOS)! GPS=({lat:.5f},{lon:.5f}) impact={sos_payload['imu']['impact_g']}g",
+                "message": f"Phát hiện té ngã (SOS)! GPS={gps_log_txt} impact={sos_payload['imu']['impact_g']}g",
                 "snapshot": snapshot_path_str,
                 "acked": False,
             })
@@ -1257,7 +1262,7 @@ class EdgePipelineEngine:
         self.events.log(
             "IMU",
             "ERR",
-            f"FALL_SOS KÍCH HOẠT! GPS=({lat:.6f},{lon:.6f}, fix={fix}) impact={sos_payload['imu']['impact_g']}g tilt={sos_payload['imu']['tilt_change_deg']}°",
+            f"FALL_SOS KÍCH HOẠT! GPS={gps_log_txt} fix={fix} impact={sos_payload['imu']['impact_g']}g tilt={sos_payload['imu']['tilt_change_deg']}°",
             code="FALL_SOS",
         )
         self.speak_tts("Đã gửi tín hiệu cấp cứu", priority="emergency", auto=True)
@@ -1396,6 +1401,10 @@ class EdgePipelineEngine:
             if vlm_describe_scene is None:
                 self._vlm_last_error = "Chưa nạp được module vision_cloud_runner."
                 return {"ok": False, "action": "error", "message": self._vlm_last_error, "vlm": self.get_vlm_status()}
+
+            if self.camera.active_mode == "error":
+                self._vlm_last_error = f"Camera đang lỗi ({self.camera.last_error or 'chưa kết nối'})."
+                return {"ok": False, "action": "camera_error", "message": self._vlm_last_error, "vlm": self.get_vlm_status()}
 
             frame, _fid, _fts = self.camera.read_latest()
             if frame is None or getattr(frame, "size", 0) == 0:
@@ -1686,7 +1695,7 @@ class EdgePipelineEngine:
         gps = self.gps.reconnect()
         self._start_mpu()
         btn_st = self.vlm_button.reconnect()
-        mpu_st = self._mpu.get_status() if self._mpu is not None else {"name": "IMU MPU-6050", "status": "warning", "available": False, "simulated": True, "message": "Không có driver"}
+        mpu_st = self._mpu.get_status() if self._mpu is not None else {"name": "IMU MPU-6050", "status": "error", "available": False, "simulated": False, "message": "Chưa có driver MPU-6050."}
         return {"camera": cam, "ultrasonic": us, "gps": gps, "mpu6050": mpu_st, "vlm_button": btn_st, "warnings": self.events.get_warnings()}
 
     def set_scenario(self, scenario: str, distance_m: Optional[float] = None) -> Dict[str, Any]:
@@ -1698,16 +1707,22 @@ class EdgePipelineEngine:
             self.events.log("HC-SR04", "INFO", f"Đặt khoảng cách siêu âm mô phỏng: {distance_m:.2f} m")
             return {"scenario": self._active_scenario, "distance_m": distance_m}
 
-        if scn == "normal":
+        if scn == "real":
+            self.ultrasonic.clear_simulation()
+            self.gps.clear_simulated_override()
+            if self.camera.requested_mode == "video":
+                self.camera.set_source("camera")
+            self.events.log("SYSTEM", "INFO", "Đã thoát mô phỏng, quay về dữ liệu phần cứng thật.")
+        elif scn == "normal":
             self.ultrasonic.set_simulated_distance(2.35)
             self.gps.clear_simulated_override()
-            self.events.log("SYSTEM", "INFO", "Kịch bản: Bình thường (2.35 m)")
+            self.events.log("SYSTEM", "INFO", "Mô phỏng kịch bản: Bình thường (2.35 m)")
         elif scn == "emergency":
             self.ultrasonic.set_simulated_distance(0.62)
-            self.events.log("HC-SR04", "WARN", "Kịch bản mô phỏng: Vật cản nguy hiểm 0.62 m")
+            self.events.log("HC-SR04", "WARN", "Mô phỏng kịch bản: Vật cản nguy hiểm 0.62 m")
         elif scn == "invisible":
             self.ultrasonic.set_simulated_distance(0.78)
-            self.events.log("HC-SR04", "WARN", "Kịch bản mô phỏng: Vật cản vô hình/kính 0.78 m")
+            self.events.log("HC-SR04", "WARN", "Mô phỏng kịch bản: Vật cản vô hình/kính 0.78 m")
         else:
             raise ValueError(f"Kịch bản không hợp lệ: {scenario}")
         return {"scenario": scn}
@@ -2253,6 +2268,25 @@ class EdgePipelineEngine:
                 frame, _fid, _ts = self.camera.read_latest()
                 if frame is None:
                     time.sleep(0.05)
+                    continue
+
+                if self.camera.active_mode == "error":
+                    ok_e, buf_e = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), 65])
+                    if ok_e:
+                        with self._frame_lock:
+                            self._last_jpeg = buf_e.tobytes()
+                            self._last_jpeg_id += 1
+                    with self._state_lock:
+                        self._obstacles = []
+                        self._fps_ema = 0.0
+                    # Still evaluate real ultrasonic if connected
+                    us_only = self.ultrasonic.get_reading()
+                    us_d_err = us_only.get("distance_m")
+                    us_emg_err = bool(us_d_err is not None and us_d_err < float(us_only.get("emergency_distance_m", 1.0)))
+                    with self._state_lock:
+                        self._emergency = us_emg_err
+                        self._emergency_reason = f"Cảnh báo siêu âm: {us_d_err:.2f} m" if us_emg_err else ""
+                    time.sleep(0.25)
                     continue
 
                 img_h, img_w = frame.shape[:2]
@@ -2849,7 +2883,7 @@ class EdgePipelineEngine:
         mpu_status = (
             self._mpu.get_status()
             if self._mpu is not None
-            else {"name": "IMU MPU-6050 (GY-521)", "status": "warning", "available": False, "simulated": True, "message": "Chưa có driver"}
+            else {"name": "IMU MPU-6050 (GY-521)", "status": "error", "available": False, "simulated": False, "message": "Chưa có driver MPU-6050."}
         )
         sos_info = self.get_sos_status()
         sys_metrics = self.sys_mon.get_metrics()
@@ -2906,7 +2940,10 @@ class EdgePipelineEngine:
                 "svm_g": mpu_status.get("svm_g", 1.0),
                 "gyro_mag_dps": mpu_status.get("gyro_mag_dps", 0.0),
                 "available": mpu_status.get("available", False),
-                "simulated": mpu_status.get("simulated", True),
+                "simulated": mpu_status.get("simulated", False),
+                "status": mpu_status.get("status", "error"),
+                "message": mpu_status.get("message", ""),
+                "last_error": mpu_status.get("last_error", ""),
             },
             "fall": sos_info,
             "sos_active": bool(sos_info.get("sos_active")),

@@ -177,37 +177,19 @@ class SettingsUpdateRequest(BaseModel):
     distance_mode: Optional[str] = Field(None, pattern="^(ultrasonic_only|camera_only|auto_fusion)$")
     ultrasonic_trig_pin: Optional[int] = Field(None, ge=2, le=27)
     ultrasonic_echo_pin: Optional[int] = Field(None, ge=2, le=27)
-    ultrasonic_poll_rate_hz: Optional[int] = Field(None, ge=2, le=20)
     gps_port: Optional[str] = None
     gps_baudrate: Optional[int] = Field(None, ge=1200, le=230400)
     tts_enabled: Optional[bool] = None
     tts_cooldown_s: Optional[float] = Field(None, ge=1.0, le=30.0)
-    fall_free_fall_g: Optional[float] = Field(None, ge=0.05, le=0.95)
-    fall_free_fall_ms: Optional[int] = Field(None, ge=20, le=500)
-    fall_impact_g: Optional[float] = Field(None, ge=1.2, le=8.0)
-    fall_strong_impact_g: Optional[float] = Field(None, ge=1.5, le=8.0)
-    fall_tilt_change_deg: Optional[float] = Field(None, ge=15.0, le=120.0)
-    fall_still_acc_tol_g: Optional[float] = Field(None, ge=0.05, le=1.0)
-    fall_still_gyro_dps: Optional[float] = Field(None, ge=5.0, le=120.0)
-    fall_still_confirm_s: Optional[float] = Field(None, ge=0.2, le=10.0)
     fall_sos_countdown_s: Optional[float] = Field(None, ge=2.0, le=60.0)
     fall_detect_mode: Optional[str] = Field(None, pattern="^(hybrid|ml|fsm)$")
     fall_ml_threshold: Optional[float] = Field(None, ge=0.10, le=0.95)
-    fall_ml_consec_hits: Optional[int] = Field(None, ge=1, le=5)
-    fall_ml_stride_s: Optional[float] = Field(None, ge=0.20, le=2.0)
     fall_low_height_enabled: Optional[bool] = None
     fall_low_height_m: Optional[float] = Field(None, ge=0.15, le=1.50)
-    fall_low_height_confirm_s: Optional[float] = Field(None, ge=0.1, le=5.0)
     vlm_url: Optional[str] = None
     vlm_model: Optional[str] = None
-    vlm_max_size: Optional[int] = Field(None, ge=384, le=448)
-    vlm_timeout_s: Optional[float] = Field(None, ge=2.0, le=30.0)
     vlm_button_pin: Optional[int] = Field(None, ge=2, le=27)
-    language: Optional[str] = None
     speaker_volume: Optional[int] = Field(None, ge=0, le=100)
-    target_stream_fps: Optional[int] = Field(None, ge=2, le=25)
-    jpeg_quality: Optional[int] = Field(None, ge=40, le=92)
-    alert_cooldown_s: Optional[float] = Field(None, ge=1.0, le=60.0)
 
 
 # ------------------------------------------------------------------
@@ -703,7 +685,7 @@ async def hardware_status(request: Request):
         "mpu6050": (
             engine._mpu.get_status()
             if engine._mpu is not None
-            else {"name": "IMU MPU-6050 (GY-521)", "status": "warning", "available": False, "simulated": True}
+            else {"name": "IMU MPU-6050 (GY-521)", "status": "error", "available": False, "simulated": False, "message": "Chưa có driver MPU-6050."}
         ),
         "vlm_button": engine.vlm_button.get_status(),
         "system": engine.sys_mon.get_metrics(),
