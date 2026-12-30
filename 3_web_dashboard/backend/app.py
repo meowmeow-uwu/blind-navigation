@@ -740,12 +740,19 @@ async def falls_history(request: Request, limit: int = Query(50, ge=1, le=200)):
                 try:
                     item = json.loads(line)
                     if isinstance(item, dict):
+                        raw_lat = item.get("lat")
+                        raw_lng = item.get("lng") if item.get("lng") is not None else item.get("lon")
+                        try:
+                            lat_v = float(raw_lat) if raw_lat is not None else None
+                            lng_v = float(raw_lng) if raw_lng is not None else None
+                        except (TypeError, ValueError):
+                            lat_v, lng_v = None, None
                         events.append({
                             "id": item.get("id", ""),
                             "at": item.get("at", ""),
                             "place_name": item.get("place_name", ""),
-                            "lat": item.get("lat"),
-                            "lng": item.get("lng"),
+                            "lat": lat_v,
+                            "lng": lng_v,
                             "probability": item.get("probability"),
                             "acked": bool(item.get("acked", False)),
                         })

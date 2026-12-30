@@ -22,6 +22,7 @@ import threading
 import time
 import wave
 from collections import deque
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Deque, Dict, List, Optional, Tuple
 
@@ -1214,10 +1215,10 @@ class EdgePipelineEngine:
             lon = float(self._last_known_gps["lon"]) if self._last_known_gps.get("lon") is not None else None
             fix = False
 
-        # 3. Package exact Task 1 FALL_SOS JSON payload
-        iso_ts = time.strftime("%Y-%m-%dT%H:%M:%S%z")
-        if len(iso_ts) >= 5 and (iso_ts[-5] in ("+", "-")):
-            iso_ts = iso_ts[:-2] + ":" + iso_ts[-2:]
+        # 3. Package exact Task 1 FALL_SOS JSON payload (always Vietnam UTC+7)
+        vn_now = datetime.now(timezone(timedelta(hours=7)))
+        iso_ts = vn_now.isoformat(timespec="seconds")
+        alert_ts = vn_now.strftime("%H:%M:%S %d/%m/%Y")
         maps_url = f"https://maps.google.com/?q={lat:.6f},{lon:.6f}" if (lat is not None and lon is not None) else ""
         gps_log_txt = f"({lat:.5f},{lon:.5f})" if (lat is not None and lon is not None) else "(không có GPS)"
         sos_payload: Dict[str, Any] = {
@@ -1266,7 +1267,7 @@ class EdgePipelineEngine:
             self._alert_seq += 1
             self._alerts.appendleft({
                 "id": self._alert_seq,
-                "ts": time.strftime("%H:%M:%S"),
+                "ts": alert_ts,
                 "class_name": "FALL_SOS",
                 "confidence": 1.0,
                 "distance_m": None,

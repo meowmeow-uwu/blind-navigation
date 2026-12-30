@@ -413,6 +413,14 @@ html[data-theme="dark"][data-bg-style="antigravity"] .hdr{background:rgba(7,11,2
 .hist-main{display:flex;flex-direction:column;gap:2px;min-width:0}
 .hist-title{font-weight:700;font-size:13.5px}
 .hist-sub{font-size:11.5px;color:var(--mt)}
+.fall-hist-card{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 14px;border-radius:12px;background:var(--srf-in);border:1px solid var(--bd);transition:.15s;flex-wrap:wrap}
+.fall-hist-card:hover{border-color:var(--bd-hi);background:var(--srf-2)}
+.fall-hist-main{display:flex;flex-direction:column;gap:4px;min-width:0;flex:1;cursor:pointer;text-align:left;background:transparent;border:none;padding:0;font-family:inherit;color:var(--tx)}
+.fall-hist-time{font-size:14px;font-weight:700;color:var(--tx);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.fall-hist-ago{font-size:11.5px;font-weight:600;color:var(--pri)}
+.fall-hist-place{font-size:13px;font-weight:600;color:var(--tx-2);line-height:1.35}
+.fall-hist-coord{font-size:11.5px;color:var(--mt);font-family:var(--mono)}
+.fall-hist-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap;flex-shrink:0}
 .empty-state{padding:18px 14px;text-align:center;color:var(--mt);font-size:12.5px;border:1px dashed var(--bd);border-radius:11px;background:var(--srf-in)}
 
 .log-stats-row{grid-template-columns:repeat(3,minmax(0,1fr));margin-bottom:12px}

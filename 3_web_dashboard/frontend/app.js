@@ -119,6 +119,69 @@ const fmt = (v, d = 2) => (v !== null && v !== undefined && v !== "" && Number.i
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const isAdmin = () => St.user?.role === "admin";
 const viObsName = (name) => VI_OBS_NAMES[String(name || "").trim().toLowerCase()] || "Vật cản";
+const VN_DT_FMT = new Intl.DateTimeFormat("vi-VN", {
+	timeZone: "Asia/Ho_Chi_Minh",
+	hour: "2-digit",
+	minute: "2-digit",
+	second: "2-digit",
+	day: "2-digit",
+	month: "2-digit",
+	year: "numeric",
+	hour12: false,
+});
+const VN_WK_FMT = new Intl.DateTimeFormat("vi-VN", {
+	timeZone: "Asia/Ho_Chi_Minh",
+	weekday: "long",
+});
+function parseEventDate(raw) {
+	if (!raw) return null;
+	const s = String(raw).trim();
+	const d = new Date(s);
+	return Number.isNaN(d.getTime()) ? null : d;
+}
+function formatVnDateTime(raw) {
+	const d = parseEventDate(raw);
+	if (!d) return raw ? String(raw) : "--";
+	const p = {};
+	for (const part of VN_DT_FMT.formatToParts(d)) p[part.type] = part.value;
+	const wk = VN_WK_FMT.format(d);
+	return `${p.hour}:${p.minute}:${p.second}, ${wk} ${p.day}/${p.month}/${p.year}`;
+}
+function formatRelativeVn(raw) {
+	const d = parseEventDate(raw);
+	if (!d) return "";
+	const diffS = Math.floor((Date.now() - d.getTime()) / 1000);
+	if (diffS < 60) return "Vừa xong";
+	const m = Math.floor(diffS / 60);
+	if (m < 60) return `${m} phút trước`;
+	const h = Math.floor(m / 60);
+	if (h < 24) return `${h} giờ trước`;
+	const days = Math.floor(h / 24);
+	return `${days} ngày trước`;
+}
+const GeoCache = new Map();
+async function reverseGeocodeVn(lat, lng) {
+	const key = `${Number(lat).toFixed(4)},${Number(lng).toFixed(4)}`;
+	if (GeoCache.has(key)) return GeoCache.get(key);
+	try {
+		const url = `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${encodeURIComponent(lat)}&lon=${encodeURIComponent(lng)}&accept-language=vi`;
+		const res = await fetch(url, { headers: { Accept: "application/json" } });
+		if (!res.ok) return "";
+		const data = await res.json();
+		const addr = data?.address || {};
+		const parts = [
+			[addr.house_number, addr.road].filter(Boolean).join(" "),
+			addr.suburb || addr.quarter || addr.neighbourhood || addr.village,
+			addr.city_district || addr.district || addr.county || addr.town,
+			addr.city || addr.state || addr.province,
+		].filter(Boolean);
+		const name = parts.length ? parts.join(", ") : String(data?.display_name || "").split(",").slice(0, 4).join(",").trim();
+		if (name) GeoCache.set(key, name);
+		return name;
+	} catch (_) {
+		return "";
+	}
+}
 const DomCache = new Map();
 const setText = (id, txt) => {
 	const s = String(txt ?? "");
@@ -739,7 +802,7 @@ function updateSosModal(fall, emg) {
 	const im = ev.imu || {};
 	setText("sos_title", "CẢNH BÁO TÉ NGÃ KHẨN CẤP");
 	const silNote = fall.silenced ? " · Đã tắt âm trên hộp" : "";
-	setText("sos_sub", `Ghi nhận lúc ${ev.timestamp || "--"} · ${gp.fix ? "Có định vị" : "Không có tọa độ GPS"}${silNote}`);
+	setText("sos_sub", `Lúc ${formatVnDateTime(ev.timestamp)} · ${gp.fix ? "Có định vị" : "Không có tọa độ GPS"}${silNote}`);
 	setText("sos_badge", "SOS");
 	el("sos_body")?.classList.remove("hid");
 	const imgEl = el("sos_img");
@@ -1259,8 +1322,8 @@ function updateGpsUI(g = {}, gpsHw = {}) {
 
 	const errOv = el("map_err_ov");
 	if (errOv) {
-		errOv.classList.toggle("hid", hasCoords);
-		if (!hasCoords) {
+		errOv.classList.toggle("hid", hasCoords || Boolean(St.fallMarker));
+		if (!hasCoords && !St.fallMarker) {
 			errOv.textContent = g.message || gpsHw?.message || "Chưa có tín hiệu GPS thật.";
 		}
 	}
@@ -1390,33 +1453,133 @@ async function fetchTrips() {
 	}
 }
 
+function openFallOnMap(ev) {
+	if (!ev || ev.lat == null || ev.lng == null) {
+		toast("Sự kiện này chưa có tọa độ GPS.", "wrn");
+		return;
+	}
+	const lat = Number(ev.lat), lng = Number(ev.lng);
+	if (!Number.isFinite(lat) || !Number.isFinite(lng)) {
+		toast("Tọa độ sự kiện không hợp lệ.", "wrn");
+		return;
+	}
+	const timeTxt = formatVnDateTime(ev.at);
+	const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+	const placeTxt = ev.place_name || GeoCache.get(key) || `Tọa độ ${fmt(lat, 5)}, ${fmt(lng, 5)}`;
+
+	// Disable follow-live-GPS before switching tab so updateGpsUI does not override focus
+	St.lockMap = false;
+	lastGpsKey = "";
+	setText("b_loc", "Khóa tâm: TẮT");
+	el("b_loc")?.classList.remove("pri");
+
+	setTab("map");
+	const focusPin = () => {
+		if (!MapRef.osm) initMap();
+		if (!MapRef.osm) return;
+		el("map_err_ov")?.classList.add("hid");
+		if (St.fallMarker) { MapRef.osm.removeLayer(St.fallMarker); St.fallMarker = null; }
+		const gUrl = `https://www.google.com/maps?q=${lat},${lng}`;
+		const popupHtml = `
+			<div style="min-width:190px;line-height:1.45">
+				<strong style="color:#dc2626">Vị trí té ngã</strong><br>
+				<span id="fall_pop_place">${esc(placeTxt)}</span><br>
+				<small style="color:#475569">${esc(timeTxt)}</small><br>
+				<small style="font-family:monospace;color:#64748b">${fmt(lat, 6)}, ${fmt(lng, 6)}</small><br>
+				<a href="${gUrl}" target="_blank" rel="noopener" style="display:inline-block;margin-top:4px;font-weight:600;color:#2563eb">Mở Google Maps</a>
+			</div>`;
+		St.fallMarker = L.circleMarker([lat, lng], {
+			radius: 11,
+			color: "#991b1b",
+			fillColor: "#ef4444",
+			fillOpacity: 0.9,
+			weight: 3,
+		})
+			.addTo(MapRef.osm)
+			.bindPopup(popupHtml)
+			.openPopup();
+		MapRef.osm.invalidateSize();
+		MapRef.osm.setView([lat, lng], 18);
+		if (!ev.place_name && !GeoCache.has(key)) {
+			reverseGeocodeVn(lat, lng).then((resolved) => {
+				if (!resolved) return;
+				const pEl = el("fall_pop_place");
+				if (pEl) pEl.textContent = resolved;
+			});
+		}
+	};
+	setTimeout(focusPin, 140);
+}
+
 async function fetchFallHistory() {
 	const box = el("fall_hist_list");
 	if (!box) return;
 	try {
 		const res = await apiFetch("/api/falls/history?limit=50");
 		const events = Array.isArray(res.events) ? res.events : [];
-		if (!events.length) { box.innerHTML = `<div class="empty-state">Chưa có sự kiện té ngã nào.</div>`; return; }
+		if (!events.length) {
+			box.innerHTML = `<div class="empty-state">Chưa có sự kiện té ngã nào.</div>`;
+			return;
+		}
 		box.innerHTML = events.map((ev, i) => {
-			const place = ev.place_name || ((ev.lat != null && ev.lng != null) ? `${fmt(ev.lat, 5)}, ${fmt(ev.lng, 5)}` : "Chưa rõ vị trí");
-			return `<button type="button" class="hist-item" data-fall-idx="${i}"><div class="hist-main"><div class="hist-title">${esc(place)}</div><div class="hist-sub">${esc(ev.at || "--")}</div></div><span class="tag ${ev.acked ? "ok" : "dng"}">${ev.acked ? "Đã xem" : "Xem trên bản đồ"}</span></button>`;
+			const hasCoord = ev.lat != null && ev.lng != null && Number.isFinite(Number(ev.lat)) && Number.isFinite(Number(ev.lng));
+			const lat = hasCoord ? Number(ev.lat) : null;
+			const lng = hasCoord ? Number(ev.lng) : null;
+			const geoKey = hasCoord ? `${lat.toFixed(4)},${lng.toFixed(4)}` : "";
+			const place = ev.place_name || (hasCoord ? (GeoCache.get(geoKey) || "Đang tìm địa chỉ...") : "Chưa có tín hiệu GPS");
+			const vnTime = formatVnDateTime(ev.at);
+			const ago = formatRelativeVn(ev.at);
+			const coordLine = hasCoord ? `Tọa độ: ${fmt(lat, 5)}, ${fmt(lng, 5)}` : "Không có tọa độ để định vị";
+			const gUrl = hasCoord ? `https://www.google.com/maps?q=${lat},${lng}` : "";
+			return `
+				<div class="fall-hist-card">
+					<button type="button" class="fall-hist-main" data-fall-idx="${i}">
+						<div class="fall-hist-time">
+							<span>${esc(vnTime)}</span>
+							${ago ? `<span class="fall-hist-ago">${esc(ago)}</span>` : ""}
+						</div>
+						<div class="fall-hist-place" id="fall_place_${i}">${esc(place)}</div>
+						<div class="fall-hist-coord">${esc(coordLine)}</div>
+					</button>
+					<div class="fall-hist-actions">
+						<span class="tag ${ev.acked ? "ok" : "dng"}">${ev.acked ? "Đã xem" : "Chưa xem"}</span>
+						${hasCoord ? `<button type="button" class="btn xs pri" data-fall-map="${i}">Xem bản đồ</button>` : ""}
+						${hasCoord ? `<a class="btn xs" href="${gUrl}" target="_blank" rel="noopener">Google Maps</a>` : ""}
+					</div>
+				</div>`;
 		}).join("");
-		box.querySelectorAll("[data-fall-idx]").forEach((btn) => {
+
+		box.querySelectorAll("[data-fall-idx], [data-fall-map]").forEach((btn) => {
 			btn.addEventListener("click", () => {
-				const ev = events[Number(btn.dataset.fallIdx)];
-				if (!ev || ev.lat == null || ev.lng == null) return toast("Sự kiện này chưa có tọa độ.", "wrn");
-				setTab("map");
-				setTimeout(() => {
-					if (!MapRef.osm) return;
-					St.lockMap = false;
-					setText("b_loc", "Khóa tâm: TẮT");
-					if (St.fallMarker) { MapRef.osm.removeLayer(St.fallMarker); St.fallMarker = null; }
-					St.fallMarker = L.circleMarker([ev.lat, ev.lng], { radius: 9, color: "#dc2626", fillColor: "#ef4444", fillOpacity: 0.85, weight: 2 })
-						.addTo(MapRef.osm)
-						.bindPopup(`<strong>${esc(ev.place_name || "Vị trí té ngã")}</strong><br>${esc(ev.at || "--")}`)
-						.openPopup();
-					MapRef.osm.setView([ev.lat, ev.lng], 18);
-				}, 130);
+				const idx = Number(btn.dataset.fallIdx ?? btn.dataset.fallMap);
+				openFallOnMap(events[idx]);
+			});
+		});
+
+		// Resolve human-readable Vietnamese addresses asynchronously (cached, max 5 unique coordinates per refresh)
+		const queued = new Set();
+		events.forEach((ev, i) => {
+			if (ev.place_name || ev.lat == null || ev.lng == null) return;
+			const lat = Number(ev.lat), lng = Number(ev.lng);
+			if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
+			const key = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+			if (GeoCache.has(key) || queued.has(key) || queued.size >= 5) return;
+			queued.add(key);
+			reverseGeocodeVn(lat, lng).then((resolved) => {
+				if (!resolved) {
+					events.forEach((item, j) => {
+						if (item.lat != null && item.lng != null && `${Number(item.lat).toFixed(4)},${Number(item.lng).toFixed(4)}` === key) {
+							setText(`fall_place_${j}`, "Chưa xác định được địa chỉ");
+						}
+					});
+					return;
+				}
+				events.forEach((item, j) => {
+					if (item.lat != null && item.lng != null && `${Number(item.lat).toFixed(4)},${Number(item.lng).toFixed(4)}` === key) {
+						item.place_name = resolved;
+						setText(`fall_place_${j}`, resolved);
+					}
+				});
 			});
 		});
 	} catch (_) {
