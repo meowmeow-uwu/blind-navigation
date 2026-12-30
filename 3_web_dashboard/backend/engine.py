@@ -1003,9 +1003,10 @@ class EdgePipelineEngine:
         self.trigger_vlm_describe("toggle")
 
     def silence_fall_alarm(self, reason: str = "gpio_button") -> bool:
-        """Stop fall warning speech/beep, reset FallDetector to NORMAL so obstacle guidance resumes, and keep alert in history."""
+        """Stop fall warning speech/beep, clear active SOS popup, resume detection, and keep alert in history."""
         now = time.time()
         with self._state_lock:
+            self._sos_event = None
             self._sos_silenced = True
             self._sos_silence_seq += 1
             self._last_sos_alarm_ts = now
@@ -1016,7 +1017,7 @@ class EdgePipelineEngine:
         self.events.log("IMU", "INFO", f"Đã tắt cảnh báo té ngã trên hộp (reason={reason}), tiếp tục nhận diện vật cản và giữ nguyên lịch sử.")
         if reason == "gpio_button":
             self.speak_tts(
-                "Đã tắt cảnh báo té ngã, tiếp tục nhận diện.",
+                "Đã tắt cảnh báo",
                 priority="priority",
                 auto=True,
                 source="sos_resumed",

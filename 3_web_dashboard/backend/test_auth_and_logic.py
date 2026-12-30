@@ -80,16 +80,16 @@ def test_hw_button_silences_sos_and_keeps_history(tmp_path: Path, monkeypatch: p
         assert (tmp_path / "fall_history.jsonl").exists()
         assert len(spoken) == 1
 
-        # First button press stops speech/beep, resumes NORMAL detection state, speaks confirmation, keeps SOS & history, no VLM
+        # First button press stops speech/beep, clears active SOS UI, resumes NORMAL, speaks short confirmation, keeps history
         prev_seq = eng._sos_silence_seq
         eng._on_hw_button_press()
         assert fd.state == STATE_NORMAL
         assert eng._sos_silenced is True
         assert eng._sos_silence_seq == prev_seq + 1
         assert len(stop_calls) == 1
-        assert spoken[-1] == "Đã tắt cảnh báo té ngã, tiếp tục nhận diện."
-        assert eng._sos_event is not None
-        assert eng.get_sos_status()["sos_active"] is True
+        assert spoken[-1] == "Đã tắt cảnh báo"
+        assert eng._sos_event is None
+        assert eng.get_sos_status()["sos_active"] is False
         assert len(eng._alerts) == 1
         assert calls == []
 
@@ -97,8 +97,8 @@ def test_hw_button_silences_sos_and_keeps_history(tmp_path: Path, monkeypatch: p
         eng._on_hw_button_press()
         assert calls == ["toggle"]
 
-        # Dashboard cancel clears active popup even after device resumed NORMAL, history stays saved
-        assert eng.cancel_sos(reason="caregiver_dashboard")["cancelled"] is True
+        # Dashboard cancel is safe no-op after device already cleared active popup; history stays saved
+        assert eng.cancel_sos(reason="caregiver_dashboard")["cancelled"] is False
         assert eng._sos_event is None
         assert eng.get_sos_status()["sos_active"] is False
         assert len(eng._alerts) == 1
