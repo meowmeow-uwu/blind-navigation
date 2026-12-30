@@ -1467,6 +1467,23 @@ async function init() {
 			if (btn) { btn.disabled = false; btn.textContent = "Đăng nhập"; }
 		}
 	});
+	document.querySelectorAll("[data-quick-role]").forEach((b) => b.addEventListener("click", async () => {
+		const role = b.dataset.quickRole;
+		b.disabled = true;
+		el("auth_err")?.classList.add("hid");
+		try {
+			const res = await apiFetch("/api/auth/quick-login", {
+				method: "POST",
+				body: JSON.stringify({ role }),
+			});
+			enterApp(res.user);
+		} catch (err) {
+			const errEl = el("auth_err");
+			if (errEl) { errEl.textContent = err.message; errEl.classList.remove("hid"); }
+		} finally {
+			b.disabled = false;
+		}
+	}));
 	el("b_logout")?.addEventListener("click", async () => {
 		try { await apiFetch("/api/auth/logout", { method: "POST" }); } catch (_) {}
 		showAuthGate();

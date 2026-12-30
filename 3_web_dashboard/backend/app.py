@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 import shutil
 import tempfile
 import time
@@ -72,6 +73,10 @@ training_manager = TrainingManager(engine.registry, lambda model_id: engine.sele
 class LoginRequest(BaseModel):
     username: str = Field(..., min_length=1, max_length=64)
     password: str = Field(..., min_length=1, max_length=128)
+
+
+class QuickLoginRequest(BaseModel):
+    role: str = Field(..., pattern="^(admin|user)$")
 
 
 # ------------------------------------------------------------------
@@ -362,6 +367,26 @@ async def auth_login(req: LoginRequest, response: Response):
         path="/",
     )
     engine.events.log("AUTH", "INFO", f"Đăng nhập: {profile['username']} ({profile['role']})")
+    return {"ok": True, "user": profile, "token": token}
+
+
+@app.post("/api/auth/quick-login")
+async def auth_quick_login(req: QuickLoginRequest, response: Response):
+    if os.getenv("BLINDNAV_QUICK_LOGIN", "1").strip().lower() in ("0", "false", "no", "off"):
+        raise HTTPException(status_code=403, detail="Đăng nhập nhanh đã bị tắt.")
+    res = auth_manager.login_by_role(req.role)
+    if res is None:
+        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản tương ứng.")
+    token, profile = res
+    response.set_cookie(
+        key=SESSION_COOKIE_NAME,
+        value=token,
+        httponly=True,
+        samesite="lax",
+        max_age=SESSION_TTL_S,
+        path="/",
+    )
+    engine.events.log("AUTH", "INFO", f"Đăng nhập nhanh: {profile['username']} ({profile['role']})")
     return {"ok": True, "user": profile, "token": token}
 
 

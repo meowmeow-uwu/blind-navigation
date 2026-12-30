@@ -125,6 +125,29 @@ class AuthManager:
             }
             return token, profile
 
+    def login_by_role(self, role: str) -> Optional[tuple[str, Dict[str, str]]]:
+        target = (role or "").strip().lower()
+        if target not in ("admin", "user"):
+            return None
+        with self._lock:
+            for uname, rec in self._users.items():
+                if str(rec.get("role", "")) == target:
+                    now = time.time()
+                    self._prune_sessions_unlocked(now)
+                    token = secrets.token_urlsafe(32)
+                    profile = {
+                        "username": uname,
+                        "role": target,
+                        "display_name": str(rec.get("display_name", uname)),
+                    }
+                    self._sessions[token] = {
+                        **profile,
+                        "created_at": now,
+                        "expires_at": now + SESSION_TTL_S,
+                    }
+                    return token, profile
+        return None
+
     def logout(self, token: Optional[str]) -> None:
         if not token:
             return

@@ -135,3 +135,20 @@ def test_rbac_auth_user_and_admin(client: TestClient):
     # head_shake and direct trigger simulation removed
     assert client.post("/api/sos/simulate", json={"action": "head_shake"}).status_code == 422
     assert client.post("/api/sos/simulate", json={"action": "trigger"}).status_code == 422
+
+
+def test_quick_login_buttons(client: TestClient, monkeypatch: pytest.MonkeyPatch):
+    r_user = client.post("/api/auth/quick-login", json={"role": "user"})
+    assert r_user.status_code == 200
+    assert r_user.json()["user"]["role"] == "user"
+    assert client.get("/api/models").status_code == 403
+
+    r_admin = client.post("/api/auth/quick-login", json={"role": "admin"})
+    assert r_admin.status_code == 200
+    assert r_admin.json()["user"]["role"] == "admin"
+    assert client.get("/api/models").status_code == 200
+
+    assert client.post("/api/auth/quick-login", json={"role": "root"}).status_code == 422
+
+    monkeypatch.setenv("BLINDNAV_QUICK_LOGIN", "0")
+    assert client.post("/api/auth/quick-login", json={"role": "admin"}).status_code == 403

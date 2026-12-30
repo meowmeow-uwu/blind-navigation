@@ -1,6 +1,6 @@
 {
   "device_name": "BlindNav-Pi4-01",
-  "model_id": "ncnn_yolo26n_rod29_320_fp32",
+  "model_id": "ncnn_yolov8n_coco_edge",
   "tracker_id": "edge_bytetrack",
   "conf_threshold": 0.5,
   "per_class_conf_enabled": true,
