@@ -1362,6 +1362,7 @@ class EdgePipelineEngine:
                 "last_fallback": self._vlm_last_fallback,
                 "button_pin": self.vlm_button.pin,
                 "button_available": self.vlm_button.available,
+                "provider": str(self.config_store.get("vlm_provider", "openrouter")),
             }
 
     def _build_vlm_offline_fallback(self) -> str:
@@ -1424,11 +1425,13 @@ class EdgePipelineEngine:
             cfg_vlm_size = max(384, min(448, int(self.config_store.get("vlm_max_size", 416))))
             cfg_vlm_timeout = float(self.config_store.get("vlm_timeout_s", 12.0))
             cfg_vlm_keep = str(self.config_store.get("vlm_keep_alive", "30m"))
+            cfg_vlm_provider = str(self.config_store.get("vlm_provider", "openrouter"))
 
         def _worker() -> None:
             try:
                 res = vlm_describe_scene(
                     frame_copy,
+                    provider=cfg_vlm_provider,
                     base_url=cfg_vlm_url,
                     model=cfg_vlm_model,
                     max_size=cfg_vlm_size,

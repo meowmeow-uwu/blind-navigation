@@ -1,21 +1,23 @@
 {
   "imgsz": 320,
   "model": "yolo26n",
+  "new_oversample": 3,
   "splits": {
     "train": {
       "rod": 18742,
-      "boxes": 38100,
-      "new": 871
+      "boxes": 41133,
+      "new": 1318,
+      "new_os": 2636
     },
     "val": {
       "rod": 3485,
-      "boxes": 6105,
-      "new": 105
+      "boxes": 6436,
+      "new": 119
     },
     "test": {
       "rod": 1629,
-      "boxes": 3103,
-      "new": 138
+      "boxes": 4218,
+      "new": 196
     }
   },
   "unknown_labels": {},
@@ -25,81 +27,81 @@
       "id": 0,
       "class": "Bike",
       "group": "CRITICAL",
-      "train": 323,
-      "val": 95,
-      "test": 49
+      "train": 330,
+      "val": 97,
+      "test": 52
     },
     {
       "id": 1,
       "class": "Building",
       "group": "normal",
-      "train": 1176,
-      "val": 109,
-      "test": 75
+      "train": 1137,
+      "val": 119,
+      "test": 105
     },
     {
       "id": 2,
       "class": "Car",
       "group": "CRITICAL",
-      "train": 4695,
-      "val": 1013,
-      "test": 282
+      "train": 4790,
+      "val": 1057,
+      "test": 423
     },
     {
       "id": 3,
       "class": "Person",
       "group": "CRITICAL",
-      "train": 7951,
-      "val": 1061,
-      "test": 367
+      "train": 8057,
+      "val": 1077,
+      "test": 401
     },
     {
       "id": 4,
       "class": "Stairs",
       "group": "CRITICAL",
-      "train": 1107,
-      "val": 340,
-      "test": 250
+      "train": 1238,
+      "val": 402,
+      "test": 244
     },
     {
       "id": 5,
       "class": "Traffic sign",
       "group": "normal",
-      "train": 926,
-      "val": 148,
-      "test": 136
+      "train": 1089,
+      "val": 153,
+      "test": 192
     },
     {
       "id": 6,
       "class": "Electrical Pole",
       "group": "CRITICAL",
-      "train": 847,
-      "val": 111,
-      "test": 86
+      "train": 1316,
+      "val": 148,
+      "test": 374
     },
     {
       "id": 7,
       "class": "Road",
       "group": "normal",
-      "train": 1170,
-      "val": 123,
-      "test": 97
+      "train": 1162,
+      "val": 114,
+      "test": 114
     },
     {
       "id": 8,
       "class": "Motorcycle",
       "group": "CRITICAL",
-      "train": 1196,
-      "val": 102,
-      "test": 44
+      "train": 1203,
+      "val": 83,
+      "test": 112
     },
     {
       "id": 9,
       "class": "Dustbin",
       "group": "normal",
-      "train": 1476,
-      "val": 178,
-      "test": 47
+      "train": 1580,
+      "val": 196,
+      "test": 107
     },
     {
       "id": 10,
@@ -113,7 +115,7 @@
       "id": 11,
       "class": "Manhole",
       "group": "CRITICAL",
-      "train": 1779,
+      "train": 1782,
       "val": 480,
       "test": 242
     },
@@ -121,39 +123,39 @@
       "id": 12,
       "class": "Tree",
       "group": "normal",
-      "train": 3353,
-      "val": 367,
-      "test": 357
+      "train": 3504,
+      "val": 408,
+      "test": 458
     },
     {
       "id": 13,
       "class": "Guard rail",
       "group": "normal",
-      "train": 1885,
-      "val": 241,
-      "test": 169
+      "train": 2166,
+      "val": 222,
+      "test": 163
     },
     {
       "id": 14,
       "class": "Pedestrian crosswalk",
       "group": "normal",
-      "train": 2001,
-      "val": 431,
-      "test": 194
+      "train": 1978,
+      "val": 435,
+      "test": 219
     },
     {
       "id": 15,
       "class": "Truck",
       "group": "CRITICAL",
-      "train": 624,
-      "val": 161,
+      "train": 630,
+      "val": 159,
       "test": 43
     },
     {
       "id": 16,
       "class": "Bus",
       "group": "CRITICAL",
-      "train": 1009,
+      "train": 1010,
       "val": 150,
       "test": 55
     },
@@ -161,25 +163,25 @@
       "id": 17,
       "class": "Bench",
       "group": "normal",
-      "train": 801,
-      "val": 57,
-      "test": 92
+      "train": 876,
+      "val": 60,
+      "test": 138
     },
     {
       "id": 18,
       "class": "Traffic Cone",
       "group": "normal",
-      "train": 694,
-      "val": 171,
+      "train": 751,
+      "val": 172,
       "test": 92
     },
     {
       "id": 19,
       "class": "Fire hydrant",
       "group": "normal",
-      "train": 205,
-      "val": 25,
-      "test": 25
+      "train": 227,
+      "val": 31,
+      "test": 29
     },
     {
       "id": 20,
@@ -193,25 +195,25 @@
       "id": 21,
       "class": "Plant Pot",
       "group": "normal",
-      "train": 692,
-      "val": 77,
-      "test": 61
+      "train": 1133,
+      "val": 121,
+      "test": 116
     },
     {
       "id": 22,
       "class": "Electrical Box",
       "group": "normal",
-      "train": 452,
-      "val": 34,
-      "test": 41
+      "train": 459,
+      "val": 37,
+      "test": 39
     },
     {
       "id": 23,
       "class": "Chair",
       "group": "normal",
-      "train": 1761,
-      "val": 394,
-      "test": 168
+      "train": 2054,
+      "val": 426,
+      "test": 172
     },
     {
       "id": 24,
@@ -225,33 +227,33 @@
       "id": 25,
       "class": "Board",
       "group": "NEW",
-      "train": 21,
-      "val": 9,
-      "test": 3
+      "train": 140,
+      "val": 17,
+      "test": 18
     },
     {
       "id": 26,
       "class": "Door",
       "group": "NEW",
-      "train": 442,
-      "val": 102,
-      "test": 34
+      "train": 807,
+      "val": 103,
+      "test": 193
     },
     {
       "id": 27,
       "class": "Road Barrier",
       "group": "NEW",
-      "train": 56,
-      "val": 2,
-      "test": 7
+      "train": 125,
+      "val": 18,
+      "test": 14
     },
     {
       "id": 28,
       "class": "Table",
       "group": "NEW",
-      "train": 116,
-      "val": 4,
-      "test": 2
+      "train": 247,
+      "val": 31,
+      "test": 18
     }
   ]
 }

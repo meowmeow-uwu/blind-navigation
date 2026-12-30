@@ -186,6 +186,7 @@ class SettingsUpdateRequest(BaseModel):
     fall_ml_threshold: Optional[float] = Field(None, ge=0.10, le=0.95)
     fall_low_height_enabled: Optional[bool] = None
     fall_low_height_m: Optional[float] = Field(None, ge=0.15, le=1.50)
+    vlm_provider: Optional[str] = Field(None, pattern="^(ollama|openrouter)$")
     vlm_url: Optional[str] = None
     vlm_model: Optional[str] = None
     vlm_button_pin: Optional[int] = Field(None, ge=2, le=27)

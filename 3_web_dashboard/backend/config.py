@@ -9,7 +9,7 @@ import logging
 import os
 import threading
 from pathlib import Path
-from typing import Any, Dict, List
+from typing import Any
 
 logger = logging.getLogger("blindnav.config")
 
@@ -24,12 +24,12 @@ EDGE_DEVICE_DIR = BLIND_NAV_ROOT / "2_edge_device"
 
 RUNTIME_CONFIG_PATH = BACKEND_DIR / "runtime_config.json"
 
-DEFAULT_FALLBACK_VIDEOS: List[Path] = [
+DEFAULT_FALLBACK_VIDEOS: list[Path] = [
     MODEL_DEV_DIR / "assets" / "benchmark_video" / "walking_scene.mp4",
     WORKSPACE_ROOT / "example.mp4",
 ]
 
-ROD_CLASSES: List[str] = [
+ROD_CLASSES: list[str] = [
     "Bike",
     "Building",
     "Car",
@@ -57,7 +57,7 @@ ROD_CLASSES: List[str] = [
     "Bicycle Rack",
 ]
 
-ROD_29_CLASSES: List[str] = [
+ROD_29_CLASSES: list[str] = [
     *ROD_CLASSES,
     "Board",         # 25
     "Door",          # 26
@@ -65,7 +65,7 @@ ROD_29_CLASSES: List[str] = [
     "Table",         # 28
 ]
 
-COCO_CLASSES: List[str] = [
+COCO_CLASSES: list[str] = [
     "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck", "boat", "traffic light",
     "fire hydrant", "stop sign", "parking meter", "bench", "bird", "cat", "dog", "horse", "sheep", "cow",
     "elephant", "bear", "zebra", "giraffe", "backpack", "umbrella", "handbag", "tie", "suitcase", "frisbee",
@@ -77,7 +77,7 @@ COCO_CLASSES: List[str] = [
     "hair drier", "toothbrush",
 ]
 
-DEFAULT_CLASS_DANGER_WEIGHTS: Dict[str, float] = {
+DEFAULT_CLASS_DANGER_WEIGHTS: dict[str, float] = {
     "stairs": 0.95,
     "car": 0.95,
     "bus": 0.95,
@@ -117,7 +117,7 @@ DEFAULT_CLASS_DANGER_WEIGHTS: Dict[str, float] = {
 # Per-class confidence thresholds (Task 3 - Section 2.2):
 # - Lower for dangerous / small classes to boost Recall
 # - Higher for noisy / easily-confused background classes to reduce False Positives
-DEFAULT_PER_CLASS_CONF: Dict[str, float] = {
+DEFAULT_PER_CLASS_CONF: dict[str, float] = {
     "person": 0.45,
     "car": 0.55,
     "motorcycle": 0.48,
@@ -144,7 +144,7 @@ DEFAULT_PER_CLASS_CONF: Dict[str, float] = {
     "pedestrian crosswalk": 0.48,
 }
 
-DEFAULT_SETTINGS: Dict[str, Any] = {
+DEFAULT_SETTINGS: dict[str, Any] = {
     "device_name": os.getenv("BLINDNAV_DEVICE_NAME", "BlindNav-Pi4-01"),
     "model_id": os.getenv("BLINDNAV_MODEL_ID", "ncnn_yolo26n_rod29_320_fp32"),
     "tracker_id": os.getenv("BLINDNAV_TRACKER_ID", "edge_bytetrack"),
@@ -211,11 +211,16 @@ DEFAULT_SETTINGS: Dict[str, Any] = {
     "camera_fy": float(os.getenv("BLINDNAV_CAM_FY", "480.0")),
     "camera_height_m": float(os.getenv("BLINDNAV_CAM_HEIGHT_M", "1.45")),
     "camera_tilt_deg": float(os.getenv("BLINDNAV_CAM_TILT_DEG", "5.0")),
-    # VLM Scene Description (Ollama GPU server qwen2.5vl:3b — OFF until user clicks toggle button)
-    "vlm_url": os.getenv("BLINDNAV_VLM_URL", os.getenv("OLLAMA_URL", "http://127.0.0.1:11434")),
-    "vlm_model": os.getenv("BLINDNAV_VLM_MODEL", "qwen2.5vl:3b"),
+    # VLM Scene Description (OpenRouter free vision or Ollama LAN — OFF until user clicks toggle button)
+    # NOTE: OPENROUTER_API_KEY is read directly from environment, never persisted to runtime_config.json.
+    "vlm_provider": os.getenv("BLINDNAV_VLM_PROVIDER", "openrouter"),
+    "vlm_url": os.getenv(
+        "BLINDNAV_VLM_URL",
+        os.getenv("BLINDNAV_OPENROUTER_URL", "https://openrouter.ai/api/v1/chat/completions"),
+    ),
+    "vlm_model": os.getenv("BLINDNAV_VLM_MODEL", "google/gemma-4-26b-a4b-it:free"),
     "vlm_max_size": int(os.getenv("BLINDNAV_VLM_MAX_SIZE", "448")),
-    "vlm_timeout_s": float(os.getenv("BLINDNAV_VLM_TIMEOUT_S", "8.0")),
+    "vlm_timeout_s": float(os.getenv("BLINDNAV_VLM_TIMEOUT_S", "12.0")),
     "vlm_keep_alive": os.getenv("OLLAMA_KEEP_ALIVE", "30m"),
     "vlm_button_pin": int(os.getenv("BLINDNAV_VLM_BUTTON_PIN", "12")),
     "speaker_volume": 100,
@@ -237,10 +242,10 @@ class RuntimeConfigStore:
     def __init__(self, path: Path = RUNTIME_CONFIG_PATH):
         self.path = path
         self._lock = threading.RLock()
-        self._data: Dict[str, Any] = dict(DEFAULT_SETTINGS)
+        self._data: dict[str, Any] = dict(DEFAULT_SETTINGS)
         self.load()
 
-    def load(self) -> Dict[str, Any]:
+    def load(self) -> dict[str, Any]:
         with self._lock:
             self._data = dict(DEFAULT_SETTINGS)
             if self.path.exists():
@@ -252,7 +257,7 @@ class RuntimeConfigStore:
                     logger.warning("Failed to load runtime_config.json (%s); using defaults.", exc)
             return dict(self._data)
 
-    def get_all(self) -> Dict[str, Any]:
+    def get_all(self) -> dict[str, Any]:
         with self._lock:
             return dict(self._data)
 
@@ -260,13 +265,13 @@ class RuntimeConfigStore:
         with self._lock:
             return self._data.get(key, default)
 
-    def update(self, patch: Dict[str, Any]) -> Dict[str, Any]:
+    def update(self, patch: dict[str, Any]) -> dict[str, Any]:
         with self._lock:
             self._data.update(patch)
             self._save_unlocked()
             return dict(self._data)
 
-    def reset(self) -> Dict[str, Any]:
+    def reset(self) -> dict[str, Any]:
         with self._lock:
             self._data = dict(DEFAULT_SETTINGS)
             self._save_unlocked()
