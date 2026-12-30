@@ -11,6 +11,7 @@ import secrets
 import shutil
 import stat
 import subprocess
+import sys
 import threading
 import time
 import uuid
@@ -477,10 +478,13 @@ class KaggleTrainingBackend:
 
     def _has_credentials(self) -> bool:
         config_dir = Path(os.environ.get("KAGGLE_CONFIG_DIR", str(Path.home() / ".kaggle")))
-        if (config_dir / "kaggle.json").is_file():
+        if (config_dir / "kaggle.json").is_file() or (config_dir / "access_token").is_file():
             return True
-        return bool(os.environ.get("KAGGLE_USERNAME") and os.environ.get("KAGGLE_KEY"))
-
+        return bool(
+            os.environ.get("KAGGLE_API_TOKEN")
+            or (os.environ.get("KAGGLE_USERNAME") and os.environ.get("KAGGLE_KEY"))
+        )
+    
     def is_available(self) -> bool:
         url = self.public_url
         has_valid_url = url.startswith("http://") or url.startswith("https://")
@@ -510,6 +514,9 @@ class KaggleTrainingBackend:
 
     def run_cli(self, args: List[str], timeout: float = 300.0) -> subprocess.CompletedProcess:
         cmd = ["kaggle", *args]
+        env = os.environ.copy()
+        venv_bin = str(Path(sys.executable).parent)
+        env["PATH"] = f"{venv_bin}{os.pathsep}{env.get('PATH', '')}"
         logger.info("Running Kaggle CLI: %s", " ".join(cmd))
         return subprocess.run(
             cmd,
@@ -517,6 +524,7 @@ class KaggleTrainingBackend:
             text=True,
             timeout=timeout,
             check=False,
+            env=env,
         )
 
     def push_dataset(self, staging_dir: Path, message: str) -> None:

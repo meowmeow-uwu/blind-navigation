@@ -170,7 +170,7 @@ def _post_openrouter(
             }
         ],
     }
-    resp = requests.post(endpoint, headers=headers, json=payload, timeout=(4.0, float(timeout_s)))
+    resp = requests.post(endpoint, headers=headers, json=payload, timeout=(10.0, float(timeout_s)))
     if resp.status_code == 429:
         raise RuntimeError("Quá giới hạn lượt miễn phí OpenRouter (429), vui lòng thử lại sau")
     if resp.status_code in (401, 403):
