@@ -112,14 +112,14 @@ except Exception as exc:
 
 SOS_EVENTS_DIR: Path = BLIND_NAV_ROOT / "logs" / "sos_events"
 
-# Soft gentle beep (Task 2): 700 Hz sine, 130 ms, 15 ms fade-in/out, amp=6500 (~20% full-scale)
-BEEP_WAV_PATH = "/tmp/blind_nav_beep_soft.wav"
-_OLD_BEEP_WAV_PATHS = ("/tmp/blindnav_short_beep.wav", "/tmp/blind_nav_beep_v2.wav")
+# Crisp proximity beep: 880 Hz sine, 70 ms, 10 ms fade-in/out so rapid 0.14s beeps stay sharply separated
+BEEP_WAV_PATH = "/tmp/blind_nav_beep_fast.wav"
+_OLD_BEEP_WAV_PATHS = ("/tmp/blindnav_short_beep.wav", "/tmp/blind_nav_beep_v2.wav", "/tmp/blind_nav_beep_soft.wav")
 
 
-def _soft_beep_interval(dist_m: Optional[float]) -> float:
-    """Emergency <1.0m beep cadence: 0.50s (very close) .. 1.00s (near 1.0m)."""
-    return emergency_beep_interval(dist_m)
+def _soft_beep_interval(dist_m: Optional[float], max_dist_m: float = 1.0) -> float:
+    """Emergency beep cadence: 0.14s (very close) .. 1.15s (edge of warning zone)."""
+    return emergency_beep_interval(dist_m, max_dist_m=max_dist_m)
 
 
 def _ensure_beep_wav() -> None:
@@ -133,11 +133,11 @@ def _ensure_beep_wav() -> None:
         return
     try:
         sr = 16000
-        dur = 0.130
+        dur = 0.070
         n = int(sr * dur)
-        fade = max(1, int(sr * 0.015))
-        amp = 6500.0
-        freq = 700.0
+        fade = max(1, int(sr * 0.010))
+        amp = 10000.0
+        freq = 880.0
         with wave.open(BEEP_WAV_PATH, "wb") as f:
             f.setnchannels(1)
             f.setsampwidth(2)
@@ -610,6 +610,8 @@ class EdgePipelineEngine:
         self._audio_mode: str = "safe"  # "safe" | "guidance" | "emergency"
         self._beep_interval_s: float = 0.0
         self._last_beep_ts: float = 0.0
+        self._last_emg_dist_m: Optional[float] = None
+        self._beep_thread: Optional[threading.Thread] = None
         self._last_auto_tts_ts: float = 0.0
         # 3-layer track-independent anti-spam state (fix_audio.md + task_2.md)
         self._motion_gate = MotionChangeGate()
@@ -873,6 +875,8 @@ class EdgePipelineEngine:
         self._running = True
         self._thread = threading.Thread(target=self._loop, name="InferenceEngine", daemon=True)
         self._thread.start()
+        self._beep_thread = threading.Thread(target=self._beep_loop, name="BeepTicker", daemon=True)
+        self._beep_thread.start()
         self.events.log("SYSTEM", "INFO", "Pipeline AI & phần cứng đã sẵn sàng.")
 
     def _start_mpu(self) -> None:
@@ -1728,6 +1732,7 @@ class EdgePipelineEngine:
         with self._state_lock:
             self._emergency = True
             self._ultrasonic_emergency_active = True
+            self._last_emg_dist_m = float(distance_m)
             self._emergency_reason = f"Cảnh báo siêu âm tức thời: vật cản {distance_m:.2f} m"
         self._interrupt_non_emergency_speech()
 
@@ -1949,9 +1954,36 @@ class EdgePipelineEngine:
                     pass
                 self._tts_proc = None
 
+    def _beep_loop(self) -> None:
+        while self._running:
+            if not self._ultrasonic_emergency_active or self._distance_mode == "camera_only":
+                time.sleep(0.08)
+                continue
+            fall_state_now = self._fall_detector.state if self._fall_detector is not None else "NORMAL"
+            if (fall_state_now in (STATE_COUNTDOWN_SOS, STATE_SOS_TRIGGERED)) and not self._sos_silenced:
+                time.sleep(0.08)
+                continue
+            if not bool(self.config_store.get("tts_enabled", True)):
+                time.sleep(0.10)
+                continue
+            emg_max = float(self.config_store.get("emergency_distance_m", 1.0))
+            d_now = self._last_emg_dist_m
+            emg_act = self._audio_arbiter.update_emergency_zone(True, d_now, max_dist_m=emg_max)
+            self._audio_mode = "emergency"
+            self._beep_interval_s = emg_act["beep_interval_s"]
+            if emg_act["speak_stop"]:
+                self._interrupt_non_emergency_speech()
+                self.speak_tts("Dừng lại", priority="stop", auto=True, source="emergency_stop")
+            elif emg_act["play_beep"]:
+                self._last_beep_ts = time.time()
+                self._play_local_beep()
+            time.sleep(0.03)
+
     def _play_local_beep(self) -> None:
         # Mutual exclusion via AudioArbitrator: never overlap beep with active TTS speech.
         if not self._audio_arbiter.can_play_beep():
+            return
+        if self._beep_proc is not None and self._beep_proc.poll() is None:
             return
         if not os.path.exists(BEEP_WAV_PATH):
             return
@@ -2271,7 +2303,8 @@ class EdgePipelineEngine:
         )
         if any_emg and sonar_emergency_distance is not None:
             d = sonar_emergency_distance
-            interval = _soft_beep_interval(d)
+            interval = _soft_beep_interval(d, max_dist_m=emg_thresh)
+            self._last_emg_dist_m = d
             self._audio_mode = "emergency"
             self._beep_interval_s = interval
             if self._motion_gate.should_beep(True, d):
@@ -2281,6 +2314,7 @@ class EdgePipelineEngine:
                     self._play_local_beep()
             return
 
+        self._last_emg_dist_m = None
         self._beep_interval_s = 0.0
         # Global guidance cooldown (>= 2.5s) & never overlap ongoing speech
         guidance_cd = max(2.5, float(self.config_store.get("tts_cooldown_s", 2.8)))
@@ -2931,7 +2965,8 @@ class EdgePipelineEngine:
                         if bool(self.config_store.get("tts_enabled", True)):
                             if cue.priority == "P0" and ultrasonic_emergency:
                                 d_emg = float(held_us_dist if held_us_dist is not None else us_for_fp)
-                                emg_act = self._audio_arbiter.update_emergency_zone(True, d_emg)
+                                self._last_emg_dist_m = d_emg
+                                emg_act = self._audio_arbiter.update_emergency_zone(True, d_emg, max_dist_m=emg_thresh)
                                 self._audio_mode = "emergency"
                                 self._beep_interval_s = emg_act["beep_interval_s"]
                                 if emg_act["speak_stop"]:
@@ -2941,6 +2976,7 @@ class EdgePipelineEngine:
                                     self._last_beep_ts = time.time()
                                     self._play_local_beep()
                             elif cue.priority in ("P0", "P1", "P2"):
+                                self._last_emg_dist_m = None
                                 self._audio_arbiter.update_emergency_zone(False)
                                 self._motion_gate.should_beep(False, None)
                                 self._beep_interval_s = 0.0
@@ -2958,6 +2994,7 @@ class EdgePipelineEngine:
                                     else:
                                         self._audio_mode = "safe"
                             else:
+                                self._last_emg_dist_m = None
                                 self._audio_arbiter.update_emergency_zone(False)
                                 self._motion_gate.should_beep(False, None)
                                 self._motion_gate.prune_absent(time.monotonic())

@@ -70,14 +70,17 @@ def resolve_audio_class(priority: str | AudioClass) -> AudioClass:
     return PRIORITY_TO_CLASS.get(str(priority or "").strip().lower(), AudioClass.C_SUPPORT)
 
 
-def emergency_beep_interval(distance_m: Optional[float]) -> float:
-    """Return 0.50s..1.00s beep interval for <1.0m obstacles (closer = faster)."""
+def emergency_beep_interval(distance_m: Optional[float], max_dist_m: float = 1.0) -> float:
+    """Return 0.14s..1.15s beep interval across warning zone (sharply faster as distance drops)."""
+    hi_d = max(0.35, float(max_dist_m or 1.0))
+    lo_d = 0.12
+    hi_i = 1.15
+    lo_i = 0.14
     if distance_m is None:
-        return 0.75
-    d = max(0.05, min(1.0, float(distance_m)))
-    # Linear map: 0.1m -> 0.50s, 1.0m -> 1.00s
-    interval = 0.50 + ((d - 0.10) / 0.90) * 0.50
-    return round(max(0.50, min(1.00, interval)), 2)
+        return 0.60
+    norm = max(0.0, min(1.0, (float(distance_m) - lo_d) / max(0.10, hi_d - lo_d)))
+    interval = lo_i + (hi_i - lo_i) * (norm ** 1.8)
+    return round(max(lo_i, min(hi_i, interval)), 2)
 
 
 @dataclass
@@ -357,13 +360,18 @@ class AudioArbitrator:
                 return nxt, self._generation
             return None, self._generation
 
-    def update_emergency_zone(self, active: bool, distance_m: Optional[float] = None) -> Dict[str, Any]:
-        """Manage Priority 2 (<1.0m): speak 'Dừng lại' once, then beep every 0.5-1.0s.
+    def update_emergency_zone(
+        self,
+        active: bool,
+        distance_m: Optional[float] = None,
+        max_dist_m: float = 1.0,
+    ) -> Dict[str, Any]:
+        """Manage Priority 2 (<warning_dist): speak 'Dừng lại' once, then beep faster as obstacle nears.
 
         Returns dict: {speak_stop: bool, play_beep: bool, beep_interval_s: float}
         """
         now = self._clock()
-        interval = emergency_beep_interval(distance_m) if active else 0.0
+        interval = emergency_beep_interval(distance_m, max_dist_m=max_dist_m) if active else 0.0
         with self._lock:
             if not active:
                 self._emergency_zone_active = False

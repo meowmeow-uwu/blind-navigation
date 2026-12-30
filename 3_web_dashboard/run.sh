@@ -33,6 +33,17 @@ else
   PYTHON="$(command -v python3)"
 fi
 
+if command -v amixer >/dev/null 2>&1; then
+  amixer -q sset Master 100% unmute >/dev/null 2>&1 || true
+fi
+if command -v wpctl >/dev/null 2>&1; then
+  wpctl set-mute @DEFAULT_AUDIO_SINK@ 0 >/dev/null 2>&1 || true
+  wpctl set-volume @DEFAULT_AUDIO_SINK@ 1.0 >/dev/null 2>&1 || true
+elif command -v pactl >/dev/null 2>&1; then
+  pactl set-sink-mute @DEFAULT_SINK@ 0 >/dev/null 2>&1 || true
+  pactl set-sink-volume @DEFAULT_SINK@ 100% >/dev/null 2>&1 || true
+fi
+
 echo "=================================================="
 echo " BlindNav Edge Dashboard (FastAPI + AI Pipeline)"
 echo " URL: http://${HOST}:${PORT}"
