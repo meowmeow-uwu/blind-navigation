@@ -86,7 +86,7 @@
   "vlm_timeout_s": 90.0,
   "vlm_keep_alive": "30m",
   "vlm_button_pin": 12,
-  "speaker_volume": 75,
+  "speaker_volume": 100,
   "tts_enabled": true,
   "tts_cooldown_s": 4.0,
   "semantic_cooldown_s": 10.0,
