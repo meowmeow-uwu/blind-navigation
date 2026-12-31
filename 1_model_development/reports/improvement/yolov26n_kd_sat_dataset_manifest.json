@@ -1,0 +1,21 @@
+{
+  "generated_at": "2026-11-25T22:16:48.192319+00:00",
+  "dataset": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/datasets/processed/rod_clean_v1",
+  "splits": {
+    "train": {
+      "image_count": 19186,
+      "label_count": 19186,
+      "images_sha256": "4f1c76b965bda46fd9c78e5334bb6df6eec4aa10aad7e8a9513ae802b789e42f"
+    },
+    "valid": {
+      "image_count": 3448,
+      "label_count": 3448,
+      "images_sha256": "4f1c76b965bda46fd9c78e5334bb6df6eec4aa10aad7e8a9513ae802b789e42f"
+    },
+    "test": {
+      "image_count": 1615,
+      "label_count": 1615,
+      "images_sha256": "4f1c76b965bda46fd9c78e5334bb6df6eec4aa10aad7e8a9513ae802b789e42f"
+    }
+  }
+}

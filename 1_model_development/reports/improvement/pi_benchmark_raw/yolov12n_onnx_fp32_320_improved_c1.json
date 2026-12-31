@@ -1,0 +1,236 @@
+{
+  "id": "yolov12n_onnx_fp32_320_improved_c1",
+  "group": "yolo12n_onnx_fp32_320",
+  "role": "improved",
+  "model": "yolov12n",
+  "variant": "yolov12n_winner_confirm_full_20261219T163205Z",
+  "backend": "onnx",
+  "precision": "fp32",
+  "artifact_path": "blind-navigation/1_model_development/weights/improved/yolov12n/yolov12n_winner_confirm_full_20261219T163205Z/yolov12n_yolov12n_winner_confirm_full_20261219T163205Z_320_fp32.onnx",
+  "artifact_sha256": {
+    "yolov12n_yolov12n_winner_confirm_full_20261219T163205Z_320_fp32.onnx": "404633c1c4124afe8702dee4b9dc01f96dccf538e9e2e6fd5ce832db1b4b8fa4"
+  },
+  "model_size_bytes": 10457923,
+  "model_size_mb": 9.973,
+  "status": "valid",
+  "summary": {
+    "runtime_only": {
+      "mean": 140.131,
+      "p50": 120.962,
+      "p95": 251.098,
+      "p99": 415.767,
+      "min": 114.434,
+      "max": 755.672
+    },
+    "total_model": {
+      "mean": 144.183,
+      "p50": 124.735,
+      "p95": 255.119,
+      "p99": 420.439,
+      "min": 118.184,
+      "max": 774.677
+    },
+    "repeat_median_runtime_p50_ms": 121.957,
+    "repeat_median_total_p50_ms": 125.691,
+    "peak_process_rss_mb": 120.67,
+    "process_cpu_mean_percent": 377.12,
+    "process_cpu_p95_percent": 394.03,
+    "system_cpu_mean_percent": 99.8,
+    "system_cpu_p95_percent": 100.0,
+    "temperature_start_c": 61.84,
+    "temperature_end_c": 61.84,
+    "temperature_max_c": 63.3,
+    "any_throttling_or_undervoltage": false,
+    "any_nan_or_inf": false,
+    "output_shapes": [
+      [
+        1,
+        29,
+        2100
+      ]
+    ],
+    "output_format": "raw"
+  },
+  "repeats": [
+    {
+      "repeat": 1,
+      "status": "valid",
+      "invalid_reasons": [],
+      "measured_runs": 1000,
+      "latency_ms": {
+        "runtime_only": {
+          "mean": 124.092,
+          "p50": 118.876,
+          "p95": 147.465,
+          "p99": 196.385,
+          "min": 114.759,
+          "max": 280.03
+        },
+        "total_model": {
+          "mean": 127.914,
+          "p50": 122.696,
+          "p95": 151.211,
+          "p99": 200.264,
+          "min": 118.514,
+          "max": 284.029
+        }
+      },
+      "resources": {
+        "peak_process_rss_mb": 120.66,
+        "process_cpu_mean_percent": 389.83,
+        "process_cpu_p95_percent": 394.8,
+        "system_cpu_mean_percent": 99.82,
+        "system_cpu_p95_percent": 100.0,
+        "temperature_start_c": 61.84,
+        "temperature_end_c": 62.32,
+        "arm_clock_start_mhz": 1800.4,
+        "arm_clock_end_mhz": 1800.46,
+        "throttling_start": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "freq_capped_current": false,
+          "throttled_current": false,
+          "soft_temp_limit_current": false,
+          "undervoltage_since_boot": false,
+          "freq_capped_since_boot": false,
+          "throttled_since_boot": false,
+          "soft_temp_limit_since_boot": false
+        },
+        "throttling_end": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "freq_capped_current": false,
+          "throttled_current": false,
+          "soft_temp_limit_current": false,
+          "undervoltage_since_boot": false,
+          "freq_capped_since_boot": false,
+          "throttled_since_boot": false,
+          "soft_temp_limit_since_boot": false
+        }
+      },
+      "raw_csv": "reports/improvement/pi_benchmark_raw/yolov12n_onnx_fp32_320_improved_c1_rep1_raw.csv"
+    },
+    {
+      "repeat": 2,
+      "status": "valid",
+      "invalid_reasons": [],
+      "measured_runs": 1000,
+      "latency_ms": {
+        "runtime_only": {
+          "mean": 144.581,
+          "p50": 121.957,
+          "p95": 276.344,
+          "p99": 392.288,
+          "min": 114.434,
+          "max": 557.199
+        },
+        "total_model": {
+          "mean": 148.616,
+          "p50": 125.691,
+          "p95": 282.302,
+          "p99": 401.081,
+          "min": 118.184,
+          "max": 566.251
+        }
+      },
+      "resources": {
+        "peak_process_rss_mb": 120.66,
+        "process_cpu_mean_percent": 373.27,
+        "process_cpu_p95_percent": 394.4,
+        "system_cpu_mean_percent": 99.76,
+        "system_cpu_p95_percent": 100.0,
+        "temperature_start_c": 60.86,
+        "temperature_end_c": 61.84,
+        "arm_clock_start_mhz": 1800.46,
+        "arm_clock_end_mhz": 1800.46,
+        "throttling_start": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "freq_capped_current": false,
+          "throttled_current": false,
+          "soft_temp_limit_current": false,
+          "undervoltage_since_boot": false,
+          "freq_capped_since_boot": false,
+          "throttled_since_boot": false,
+          "soft_temp_limit_since_boot": false
+        },
+        "throttling_end": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "freq_capped_current": false,
+          "throttled_current": false,
+          "soft_temp_limit_current": false,
+          "undervoltage_since_boot": false,
+          "freq_capped_since_boot": false,
+          "throttled_since_boot": false,
+          "soft_temp_limit_since_boot": false
+        }
+      },
+      "raw_csv": "reports/improvement/pi_benchmark_raw/yolov12n_onnx_fp32_320_improved_c1_rep2_raw.csv"
+    },
+    {
+      "repeat": 3,
+      "status": "valid",
+      "invalid_reasons": [],
+      "measured_runs": 1000,
+      "latency_ms": {
+        "runtime_only": {
+          "mean": 151.722,
+          "p50": 123.966,
+          "p95": 310.252,
+          "p99": 475.596,
+          "min": 115.141,
+          "max": 755.672
+        },
+        "total_model": {
+          "mean": 156.019,
+          "p50": 127.775,
+          "p95": 314.284,
+          "p99": 484.923,
+          "min": 118.915,
+          "max": 774.677
+        }
+      },
+      "resources": {
+        "peak_process_rss_mb": 120.67,
+        "process_cpu_mean_percent": 368.27,
+        "process_cpu_p95_percent": 392.9,
+        "system_cpu_mean_percent": 99.83,
+        "system_cpu_p95_percent": 100.0,
+        "temperature_start_c": 63.3,
+        "temperature_end_c": 61.84,
+        "arm_clock_start_mhz": 1800.4,
+        "arm_clock_end_mhz": 1800.46,
+        "throttling_start": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "freq_capped_current": false,
+          "throttled_current": false,
+          "soft_temp_limit_current": false,
+          "undervoltage_since_boot": false,
+          "freq_capped_since_boot": false,
+          "throttled_since_boot": false,
+          "soft_temp_limit_since_boot": false
+        },
+        "throttling_end": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "freq_capped_current": false,
+          "throttled_current": false,
+          "soft_temp_limit_current": false,
+          "undervoltage_since_boot": false,
+          "freq_capped_since_boot": false,
+          "throttled_since_boot": false,
+          "soft_temp_limit_since_boot": false
+        }
+      },
+      "raw_csv": "reports/improvement/pi_benchmark_raw/yolov12n_onnx_fp32_320_improved_c1_rep3_raw.csv"
+    }
+  ]
+}

@@ -1,0 +1,236 @@
+{
+  "id": "yolov26n_ncnn_fp32_320_improved_kd_sat",
+  "group": "yolo26n_ncnn_fp32_320",
+  "role": "improved",
+  "model": "yolov26n",
+  "variant": "yolov26n_kd_sat_full_20261126T031347Z",
+  "backend": "ncnn",
+  "precision": "fp32",
+  "artifact_path": "blind-navigation/1_model_development/weights/improved/yolov26n/yolov26n_kd_sat_full_20261126T031347Z/yolov26n_yolov26n_kd_sat_full_20261126T031347Z_320_ncnn_fp32",
+  "artifact_sha256": {
+    "model.ncnn.param": "95113dec2b64eb03a0c9d4db6842ed249eea44866073eb3c0754c6d198e6c7df",
+    "model.ncnn.bin": "a249af34114ca5b8489ef7fbb9f6a9baf71a97b4d72705e0546f4074434fc5c8"
+  },
+  "model_size_bytes": 9570853,
+  "model_size_mb": 9.127,
+  "status": "valid",
+  "summary": {
+    "runtime_only": {
+      "mean": 90.312,
+      "p50": 82.568,
+      "p95": 120.193,
+      "p99": 187.143,
+      "min": 79.569,
+      "max": 619.015
+    },
+    "total_model": {
+      "mean": 93.685,
+      "p50": 85.93,
+      "p95": 123.62,
+      "p99": 190.603,
+      "min": 82.902,
+      "max": 623.755
+    },
+    "repeat_median_runtime_p50_ms": 82.517,
+    "repeat_median_total_p50_ms": 85.881,
+    "peak_process_rss_mb": 122.42,
+    "process_cpu_mean_percent": 356.93,
+    "process_cpu_p95_percent": 369.13,
+    "system_cpu_mean_percent": 92.5,
+    "system_cpu_p95_percent": 93.9,
+    "temperature_start_c": 48.2,
+    "temperature_end_c": 55.99,
+    "temperature_max_c": 55.99,
+    "any_throttling_or_undervoltage": false,
+    "any_nan_or_inf": false,
+    "output_shapes": [
+      [
+        29,
+        2100
+      ]
+    ],
+    "output_format": "ncnn_raw"
+  },
+  "repeats": [
+    {
+      "repeat": 1,
+      "status": "valid",
+      "invalid_reasons": [],
+      "measured_runs": 1000,
+      "latency_ms": {
+        "runtime_only": {
+          "mean": 91.507,
+          "p50": 82.866,
+          "p95": 120.284,
+          "p99": 177.808,
+          "min": 79.71,
+          "max": 619.015
+        },
+        "total_model": {
+          "mean": 94.879,
+          "p50": 86.302,
+          "p95": 123.63,
+          "p99": 181.189,
+          "min": 83.042,
+          "max": 623.755
+        }
+      },
+      "resources": {
+        "peak_process_rss_mb": 121.84,
+        "process_cpu_mean_percent": 354.65,
+        "process_cpu_p95_percent": 368.8,
+        "system_cpu_mean_percent": 92.23,
+        "system_cpu_p95_percent": 93.9,
+        "temperature_start_c": 48.2,
+        "temperature_end_c": 55.02,
+        "arm_clock_start_mhz": 1800.46,
+        "arm_clock_end_mhz": 1800.4,
+        "throttling_start": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "freq_capped_current": false,
+          "throttled_current": false,
+          "soft_temp_limit_current": false,
+          "undervoltage_since_boot": false,
+          "freq_capped_since_boot": false,
+          "throttled_since_boot": false,
+          "soft_temp_limit_since_boot": false
+        },
+        "throttling_end": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "freq_capped_current": false,
+          "throttled_current": false,
+          "soft_temp_limit_current": false,
+          "undervoltage_since_boot": false,
+          "freq_capped_since_boot": false,
+          "throttled_since_boot": false,
+          "soft_temp_limit_since_boot": false
+        }
+      },
+      "raw_csv": "reports/improvement/pi_benchmark_raw/yolov26n_ncnn_fp32_320_improved_kd_sat_rep1_raw.csv"
+    },
+    {
+      "repeat": 2,
+      "status": "valid",
+      "invalid_reasons": [],
+      "measured_runs": 1000,
+      "latency_ms": {
+        "runtime_only": {
+          "mean": 90.412,
+          "p50": 82.385,
+          "p95": 123.82,
+          "p99": 218.749,
+          "min": 79.829,
+          "max": 438.107
+        },
+        "total_model": {
+          "mean": 93.791,
+          "p50": 85.753,
+          "p95": 127.526,
+          "p99": 222.095,
+          "min": 83.136,
+          "max": 441.68
+        }
+      },
+      "resources": {
+        "peak_process_rss_mb": 122.35,
+        "process_cpu_mean_percent": 356.99,
+        "process_cpu_p95_percent": 369.0,
+        "system_cpu_mean_percent": 92.56,
+        "system_cpu_p95_percent": 93.8,
+        "temperature_start_c": 53.56,
+        "temperature_end_c": 55.99,
+        "arm_clock_start_mhz": 1800.4,
+        "arm_clock_end_mhz": 1800.46,
+        "throttling_start": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "freq_capped_current": false,
+          "throttled_current": false,
+          "soft_temp_limit_current": false,
+          "undervoltage_since_boot": false,
+          "freq_capped_since_boot": false,
+          "throttled_since_boot": false,
+          "soft_temp_limit_since_boot": false
+        },
+        "throttling_end": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "freq_capped_current": false,
+          "throttled_current": false,
+          "soft_temp_limit_current": false,
+          "undervoltage_since_boot": false,
+          "freq_capped_since_boot": false,
+          "throttled_since_boot": false,
+          "soft_temp_limit_since_boot": false
+        }
+      },
+      "raw_csv": "reports/improvement/pi_benchmark_raw/yolov26n_ncnn_fp32_320_improved_kd_sat_rep2_raw.csv"
+    },
+    {
+      "repeat": 3,
+      "status": "valid",
+      "invalid_reasons": [],
+      "measured_runs": 1000,
+      "latency_ms": {
+        "runtime_only": {
+          "mean": 89.018,
+          "p50": 82.517,
+          "p95": 117.733,
+          "p99": 175.733,
+          "min": 79.569,
+          "max": 405.996
+        },
+        "total_model": {
+          "mean": 92.386,
+          "p50": 85.881,
+          "p95": 120.993,
+          "p99": 179.066,
+          "min": 82.902,
+          "max": 409.759
+        }
+      },
+      "resources": {
+        "peak_process_rss_mb": 122.42,
+        "process_cpu_mean_percent": 359.16,
+        "process_cpu_p95_percent": 369.6,
+        "system_cpu_mean_percent": 92.71,
+        "system_cpu_p95_percent": 94.0,
+        "temperature_start_c": 55.02,
+        "temperature_end_c": 55.99,
+        "arm_clock_start_mhz": 1800.46,
+        "arm_clock_end_mhz": 1800.46,
+        "throttling_start": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "freq_capped_current": false,
+          "throttled_current": false,
+          "soft_temp_limit_current": false,
+          "undervoltage_since_boot": false,
+          "freq_capped_since_boot": false,
+          "throttled_since_boot": false,
+          "soft_temp_limit_since_boot": false
+        },
+        "throttling_end": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "freq_capped_current": false,
+          "throttled_current": false,
+          "soft_temp_limit_current": false,
+          "undervoltage_since_boot": false,
+          "freq_capped_since_boot": false,
+          "throttled_since_boot": false,
+          "soft_temp_limit_since_boot": false
+        }
+      },
+      "raw_csv": "reports/improvement/pi_benchmark_raw/yolov26n_ncnn_fp32_320_improved_kd_sat_rep3_raw.csv"
+    }
+  ]
+}

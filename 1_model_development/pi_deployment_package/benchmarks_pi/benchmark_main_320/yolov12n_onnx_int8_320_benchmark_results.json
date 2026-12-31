@@ -1,0 +1,156 @@
+{
+  "config": "yolov12n_onnx_int8_320",
+  "model": "yolov12n",
+  "backend": "onnx",
+  "precision": "int8",
+  "input_size": 320,
+  "threads": 4,
+  "warmup": 50,
+  "runs_per_repeat": 1000,
+  "repeats_count": 3,
+  "timing_scope": "runtime_only_and_total_model_preprocess_inference_postprocess_excluding_image_decode",
+  "model_size_bytes": 3255227,
+  "model_size_mb": 3.104,
+  "status": "valid",
+  "repeats": [
+    {
+      "repeat": 1,
+      "status": "valid",
+      "invalid_reasons": [],
+      "measured_runs": 1000,
+      "latency_ms": {
+        "runtime_only": {
+          "mean": 118.802,
+          "p50": 114.903,
+          "p95": 136.538,
+          "p99": 164.088
+        },
+        "total_model": {
+          "mean": 122.91,
+          "p50": 118.949,
+          "p95": 140.638,
+          "p99": 168.373
+        }
+      },
+      "resources": {
+        "peak_process_rss_mb": 117.39,
+        "process_cpu_mean_percent": 391.23,
+        "process_cpu_p95_percent": 396.4,
+        "system_cpu_mean_percent": 99.76,
+        "system_cpu_p95_percent": 100.0,
+        "temperature_start_c": 60.37,
+        "temperature_end_c": 60.37,
+        "throttling_start": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "throttled_current": false,
+          "undervoltage_since_boot": false,
+          "throttled_since_boot": false
+        },
+        "throttling_end": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "throttled_current": false,
+          "undervoltage_since_boot": false,
+          "throttled_since_boot": false
+        }
+      },
+      "raw_csv": "yolov12n_onnx_int8_320_rep1_raw.csv"
+    },
+    {
+      "repeat": 2,
+      "status": "valid",
+      "invalid_reasons": [],
+      "measured_runs": 1000,
+      "latency_ms": {
+        "runtime_only": {
+          "mean": 119.113,
+          "p50": 114.881,
+          "p95": 138.939,
+          "p99": 167.174
+        },
+        "total_model": {
+          "mean": 123.25,
+          "p50": 118.907,
+          "p95": 142.969,
+          "p99": 171.419
+        }
+      },
+      "resources": {
+        "peak_process_rss_mb": 117.88,
+        "process_cpu_mean_percent": 390.96,
+        "process_cpu_p95_percent": 396.2,
+        "system_cpu_mean_percent": 99.81,
+        "system_cpu_p95_percent": 100.0,
+        "temperature_start_c": 60.37,
+        "temperature_end_c": 60.37,
+        "throttling_start": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "throttled_current": false,
+          "undervoltage_since_boot": false,
+          "throttled_since_boot": false
+        },
+        "throttling_end": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "throttled_current": false,
+          "undervoltage_since_boot": false,
+          "throttled_since_boot": false
+        }
+      },
+      "raw_csv": "yolov12n_onnx_int8_320_rep2_raw.csv"
+    },
+    {
+      "repeat": 3,
+      "status": "valid",
+      "invalid_reasons": [],
+      "measured_runs": 1000,
+      "latency_ms": {
+        "runtime_only": {
+          "mean": 119.739,
+          "p50": 114.951,
+          "p95": 140.188,
+          "p99": 192.125
+        },
+        "total_model": {
+          "mean": 123.885,
+          "p50": 119.045,
+          "p95": 144.493,
+          "p99": 199.39
+        }
+      },
+      "resources": {
+        "peak_process_rss_mb": 117.9,
+        "process_cpu_mean_percent": 390.27,
+        "process_cpu_p95_percent": 396.0,
+        "system_cpu_mean_percent": 99.81,
+        "system_cpu_p95_percent": 100.0,
+        "temperature_start_c": 59.4,
+        "temperature_end_c": 59.4,
+        "throttling_start": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "throttled_current": false,
+          "undervoltage_since_boot": false,
+          "throttled_since_boot": false
+        },
+        "throttling_end": {
+          "available": true,
+          "code": "0x0",
+          "undervoltage_current": false,
+          "throttled_current": false,
+          "undervoltage_since_boot": false,
+          "throttled_since_boot": false
+        }
+      },
+      "raw_csv": "yolov12n_onnx_int8_320_rep3_raw.csv"
+    }
+  ],
+  "created_at": "2026-11-11T18:35:15.815802+00:00"
+}

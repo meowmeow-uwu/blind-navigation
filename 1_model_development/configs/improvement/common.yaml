@@ -1,0 +1,20 @@
+seed: 42
+imgsz: 320
+batch: 16
+epochs: 50
+patience: 10
+optimizer: AdamW
+lr0: 0.001
+weight_decay: 0.0005
+cos_lr: true
+amp: true
+workers: 8
+data: datasets/processed/rod_clean_v1/data.yaml
+critical_class_weight: 2.0
+critical_weight_clip: [0.5, 3.0]
+max_sampling_multiplier: 3.0
+selection:
+  dangerous_recall: 0.50
+  critical_min_recall: 0.30
+  map50_95: 0.20
+  precision_constraint: 0.70

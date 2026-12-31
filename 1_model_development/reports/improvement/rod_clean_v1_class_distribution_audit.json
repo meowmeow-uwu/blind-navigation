@@ -1,0 +1,497 @@
+{
+  "dataset": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/datasets/processed/rod_clean_v1",
+  "num_classes": 25,
+  "critical_classes": [
+    "Bike",
+    "Bus",
+    "Car",
+    "Electrical Pole",
+    "Manhole",
+    "Motorcycle",
+    "Person",
+    "Stairs",
+    "Truck"
+  ],
+  "splits": {
+    "train": {
+      "images": 19186,
+      "label_files": 19186,
+      "empty_label_files": 83,
+      "critical_images": 9489,
+      "non_critical_images": 9697,
+      "total_instances": 32251,
+      "per_class": {
+        "Bike": {
+          "critical": true,
+          "images": 303,
+          "instances": 323,
+          "instance_share_pct": 1.002
+        },
+        "Building": {
+          "critical": false,
+          "images": 850,
+          "instances": 886,
+          "instance_share_pct": 2.747
+        },
+        "Car": {
+          "critical": true,
+          "images": 2597,
+          "instances": 4328,
+          "instance_share_pct": 13.42
+        },
+        "Person": {
+          "critical": true,
+          "images": 2377,
+          "instances": 7609,
+          "instance_share_pct": 23.593
+        },
+        "Stairs": {
+          "critical": true,
+          "images": 743,
+          "instances": 1125,
+          "instance_share_pct": 3.488
+        },
+        "Traffic sign": {
+          "critical": false,
+          "images": 542,
+          "instances": 689,
+          "instance_share_pct": 2.136
+        },
+        "Electrical Pole": {
+          "critical": true,
+          "images": 470,
+          "instances": 491,
+          "instance_share_pct": 1.522
+        },
+        "Road": {
+          "critical": false,
+          "images": 527,
+          "instances": 561,
+          "instance_share_pct": 1.739
+        },
+        "Motorcycle": {
+          "critical": true,
+          "images": 614,
+          "instances": 888,
+          "instance_share_pct": 2.753
+        },
+        "Dustbin": {
+          "critical": false,
+          "images": 967,
+          "instances": 1351,
+          "instance_share_pct": 4.189
+        },
+        "Dog": {
+          "critical": false,
+          "images": 606,
+          "instances": 633,
+          "instance_share_pct": 1.963
+        },
+        "Manhole": {
+          "critical": true,
+          "images": 1687,
+          "instances": 1779,
+          "instance_share_pct": 5.516
+        },
+        "Tree": {
+          "critical": false,
+          "images": 1075,
+          "instances": 1632,
+          "instance_share_pct": 5.06
+        },
+        "Guard rail": {
+          "critical": false,
+          "images": 1072,
+          "instances": 1385,
+          "instance_share_pct": 4.294
+        },
+        "Pedestrian crosswalk": {
+          "critical": false,
+          "images": 1473,
+          "instances": 1875,
+          "instance_share_pct": 5.814
+        },
+        "Truck": {
+          "critical": true,
+          "images": 536,
+          "instances": 621,
+          "instance_share_pct": 1.926
+        },
+        "Bus": {
+          "critical": true,
+          "images": 521,
+          "instances": 1009,
+          "instance_share_pct": 3.129
+        },
+        "Bench": {
+          "critical": false,
+          "images": 634,
+          "instances": 706,
+          "instance_share_pct": 2.189
+        },
+        "Traffic Cone": {
+          "critical": false,
+          "images": 527,
+          "instances": 678,
+          "instance_share_pct": 2.102
+        },
+        "Fire hydrant": {
+          "critical": false,
+          "images": 205,
+          "instances": 205,
+          "instance_share_pct": 0.636
+        },
+        "Teraffic Barrel": {
+          "critical": false,
+          "images": 339,
+          "instances": 540,
+          "instance_share_pct": 1.674
+        },
+        "Plant Pot": {
+          "critical": false,
+          "images": 425,
+          "instances": 560,
+          "instance_share_pct": 1.736
+        },
+        "Electrical Box": {
+          "critical": false,
+          "images": 378,
+          "instances": 450,
+          "instance_share_pct": 1.395
+        },
+        "Chair": {
+          "critical": false,
+          "images": 1070,
+          "instances": 1757,
+          "instance_share_pct": 5.448
+        },
+        "Bicycle Rack": {
+          "critical": false,
+          "images": 119,
+          "instances": 170,
+          "instance_share_pct": 0.527
+        }
+      }
+    },
+    "valid": {
+      "images": 3448,
+      "label_files": 3448,
+      "empty_label_files": 11,
+      "critical_images": 1957,
+      "non_critical_images": 1491,
+      "total_instances": 5506,
+      "per_class": {
+        "Bike": {
+          "critical": true,
+          "images": 88,
+          "instances": 95,
+          "instance_share_pct": 1.725
+        },
+        "Building": {
+          "critical": false,
+          "images": 95,
+          "instances": 101,
+          "instance_share_pct": 1.834
+        },
+        "Car": {
+          "critical": true,
+          "images": 546,
+          "instances": 992,
+          "instance_share_pct": 18.017
+        },
+        "Person": {
+          "critical": true,
+          "images": 347,
+          "instances": 1033,
+          "instance_share_pct": 18.761
+        },
+        "Stairs": {
+          "critical": true,
+          "images": 236,
+          "instances": 338,
+          "instance_share_pct": 6.139
+        },
+        "Traffic sign": {
+          "critical": false,
+          "images": 84,
+          "instances": 114,
+          "instance_share_pct": 2.07
+        },
+        "Electrical Pole": {
+          "critical": true,
+          "images": 71,
+          "instances": 85,
+          "instance_share_pct": 1.544
+        },
+        "Road": {
+          "critical": false,
+          "images": 82,
+          "instances": 84,
+          "instance_share_pct": 1.526
+        },
+        "Motorcycle": {
+          "critical": true,
+          "images": 51,
+          "instances": 82,
+          "instance_share_pct": 1.489
+        },
+        "Dustbin": {
+          "critical": false,
+          "images": 99,
+          "instances": 153,
+          "instance_share_pct": 2.779
+        },
+        "Dog": {
+          "critical": false,
+          "images": 56,
+          "instances": 65,
+          "instance_share_pct": 1.181
+        },
+        "Manhole": {
+          "critical": true,
+          "images": 455,
+          "instances": 480,
+          "instance_share_pct": 8.718
+        },
+        "Tree": {
+          "critical": false,
+          "images": 225,
+          "instances": 293,
+          "instance_share_pct": 5.321
+        },
+        "Guard rail": {
+          "critical": false,
+          "images": 104,
+          "instances": 130,
+          "instance_share_pct": 2.361
+        },
+        "Pedestrian crosswalk": {
+          "critical": false,
+          "images": 317,
+          "instances": 429,
+          "instance_share_pct": 7.792
+        },
+        "Truck": {
+          "critical": true,
+          "images": 134,
+          "instances": 159,
+          "instance_share_pct": 2.888
+        },
+        "Bus": {
+          "critical": true,
+          "images": 100,
+          "instances": 150,
+          "instance_share_pct": 2.724
+        },
+        "Bench": {
+          "critical": false,
+          "images": 38,
+          "instances": 40,
+          "instance_share_pct": 0.726
+        },
+        "Traffic Cone": {
+          "critical": false,
+          "images": 123,
+          "instances": 171,
+          "instance_share_pct": 3.106
+        },
+        "Fire hydrant": {
+          "critical": false,
+          "images": 25,
+          "instances": 25,
+          "instance_share_pct": 0.454
+        },
+        "Teraffic Barrel": {
+          "critical": false,
+          "images": 13,
+          "instances": 17,
+          "instance_share_pct": 0.309
+        },
+        "Plant Pot": {
+          "critical": false,
+          "images": 25,
+          "instances": 37,
+          "instance_share_pct": 0.672
+        },
+        "Electrical Box": {
+          "critical": false,
+          "images": 27,
+          "instances": 29,
+          "instance_share_pct": 0.527
+        },
+        "Chair": {
+          "critical": false,
+          "images": 267,
+          "instances": 366,
+          "instance_share_pct": 6.647
+        },
+        "Bicycle Rack": {
+          "critical": false,
+          "images": 32,
+          "instances": 38,
+          "instance_share_pct": 0.69
+        }
+      }
+    },
+    "test": {
+      "images": 1615,
+      "label_files": 1615,
+      "empty_label_files": 5,
+      "critical_images": 772,
+      "non_critical_images": 843,
+      "total_instances": 2358,
+      "per_class": {
+        "Bike": {
+          "critical": true,
+          "images": 45,
+          "instances": 49,
+          "instance_share_pct": 2.078
+        },
+        "Building": {
+          "critical": false,
+          "images": 54,
+          "instances": 54,
+          "instance_share_pct": 2.29
+        },
+        "Car": {
+          "critical": true,
+          "images": 145,
+          "instances": 243,
+          "instance_share_pct": 10.305
+        },
+        "Person": {
+          "critical": true,
+          "images": 88,
+          "instances": 320,
+          "instance_share_pct": 13.571
+        },
+        "Stairs": {
+          "critical": true,
+          "images": 151,
+          "instances": 222,
+          "instance_share_pct": 9.415
+        },
+        "Traffic sign": {
+          "critical": false,
+          "images": 84,
+          "instances": 104,
+          "instance_share_pct": 4.411
+        },
+        "Electrical Pole": {
+          "critical": true,
+          "images": 41,
+          "instances": 42,
+          "instance_share_pct": 1.781
+        },
+        "Road": {
+          "critical": false,
+          "images": 36,
+          "instances": 37,
+          "instance_share_pct": 1.569
+        },
+        "Motorcycle": {
+          "critical": true,
+          "images": 24,
+          "instances": 37,
+          "instance_share_pct": 1.569
+        },
+        "Dustbin": {
+          "critical": false,
+          "images": 27,
+          "instances": 45,
+          "instance_share_pct": 1.908
+        },
+        "Dog": {
+          "critical": false,
+          "images": 29,
+          "instances": 30,
+          "instance_share_pct": 1.272
+        },
+        "Manhole": {
+          "critical": true,
+          "images": 231,
+          "instances": 242,
+          "instance_share_pct": 10.263
+        },
+        "Tree": {
+          "critical": false,
+          "images": 114,
+          "instances": 150,
+          "instance_share_pct": 6.361
+        },
+        "Guard rail": {
+          "critical": false,
+          "images": 65,
+          "instances": 69,
+          "instance_share_pct": 2.926
+        },
+        "Pedestrian crosswalk": {
+          "critical": false,
+          "images": 153,
+          "instances": 189,
+          "instance_share_pct": 8.015
+        },
+        "Truck": {
+          "critical": true,
+          "images": 38,
+          "instances": 43,
+          "instance_share_pct": 1.824
+        },
+        "Bus": {
+          "critical": true,
+          "images": 35,
+          "instances": 55,
+          "instance_share_pct": 2.332
+        },
+        "Bench": {
+          "critical": false,
+          "images": 28,
+          "instances": 28,
+          "instance_share_pct": 1.187
+        },
+        "Traffic Cone": {
+          "critical": false,
+          "images": 71,
+          "instances": 92,
+          "instance_share_pct": 3.902
+        },
+        "Fire hydrant": {
+          "critical": false,
+          "images": 25,
+          "instances": 25,
+          "instance_share_pct": 1.06
+        },
+        "Teraffic Barrel": {
+          "critical": false,
+          "images": 13,
+          "instances": 19,
+          "instance_share_pct": 0.806
+        },
+        "Plant Pot": {
+          "critical": false,
+          "images": 24,
+          "instances": 34,
+          "instance_share_pct": 1.442
+        },
+        "Electrical Box": {
+          "critical": false,
+          "images": 27,
+          "instances": 34,
+          "instance_share_pct": 1.442
+        },
+        "Chair": {
+          "critical": false,
+          "images": 119,
+          "instances": 159,
+          "instance_share_pct": 6.743
+        },
+        "Bicycle Rack": {
+          "critical": false,
+          "images": 26,
+          "instances": 36,
+          "instance_share_pct": 1.527
+        }
+      }
+    }
+  }
+}

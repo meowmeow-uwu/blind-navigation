@@ -1,0 +1,263 @@
+{
+  "yolov9t_onnx_fp32_320": {
+    "model": "yolov9t_onnx_fp32_320",
+    "status": "valid",
+    "stability_warning": null,
+    "preflight": {
+      "status": "passed",
+      "errors": [],
+      "warnings": [],
+      "platform": "Linux-6.18.50+rpt-rpi-v8-aarch64-with-glibc2.41",
+      "machine": "aarch64",
+      "is_64bit": true,
+      "is_raspberry_pi": true,
+      "cpu_governor": "ondemand",
+      "threads_configured": 4,
+      "initial_temperature_c": 41.38,
+      "free_disk_gb": 39.05,
+      "model_sha256": "66bbc5719bd664dcbc17ba9a619b423485a392a3bd8e05624b53cffdac13169d",
+      "available_providers": [
+        "AzureExecutionProvider",
+        "CPUExecutionProvider"
+      ]
+    },
+    "git_commit": "HEAD",
+    "timing_scope": "onnx_runtime_inference_only",
+    "repeats": [
+      {
+        "repeat": 1,
+        "status": "valid",
+        "invalid_reasons": [],
+        "measured_runs": 300,
+        "latency": {
+          "mean_ms": 141.366,
+          "p50_ms": 128.025,
+          "p95_ms": 197.971,
+          "p99_ms": 336.207
+        },
+        "environment_sample": {
+          "cpu_util_avg": 99.5,
+          "ram_peak_mb": 131.7,
+          "start_temperature_c": 46.74,
+          "end_temperature_c": 52.58,
+          "throttling_code": 0
+        },
+        "raw_csv": "yolov9t_onnx_fp32_320_pi_rep1_raw.csv"
+      },
+      {
+        "repeat": 2,
+        "status": "valid",
+        "invalid_reasons": [],
+        "measured_runs": 300,
+        "latency": {
+          "mean_ms": 138.598,
+          "p50_ms": 127.484,
+          "p95_ms": 184.226,
+          "p99_ms": 300.75
+        },
+        "environment_sample": {
+          "cpu_util_avg": 99.9,
+          "ram_peak_mb": 132.6,
+          "start_temperature_c": 52.58,
+          "end_temperature_c": 53.56,
+          "throttling_code": 0
+        },
+        "raw_csv": "yolov9t_onnx_fp32_320_pi_rep2_raw.csv"
+      },
+      {
+        "repeat": 3,
+        "status": "valid",
+        "invalid_reasons": [],
+        "measured_runs": 300,
+        "latency": {
+          "mean_ms": 131.501,
+          "p50_ms": 126.92,
+          "p95_ms": 151.975,
+          "p99_ms": 178.653
+        },
+        "environment_sample": {
+          "cpu_util_avg": 99.9,
+          "ram_peak_mb": 132.6,
+          "start_temperature_c": 53.56,
+          "end_temperature_c": 55.02,
+          "throttling_code": 0
+        },
+        "raw_csv": "yolov9t_onnx_fp32_320_pi_rep3_raw.csv"
+      }
+    ]
+  },
+  "yolov12n_onnx_fp32_320": {
+    "model": "yolov12n_onnx_fp32_320",
+    "status": "valid",
+    "stability_warning": null,
+    "preflight": {
+      "status": "passed",
+      "errors": [],
+      "warnings": [],
+      "platform": "Linux-6.18.50+rpt-rpi-v8-aarch64-with-glibc2.41",
+      "machine": "aarch64",
+      "is_64bit": true,
+      "is_raspberry_pi": true,
+      "cpu_governor": "ondemand",
+      "threads_configured": 4,
+      "initial_temperature_c": 54.53,
+      "free_disk_gb": 39.05,
+      "model_sha256": "e045a111a126e04d11695d051e05e2aa2eae24dded649760fdfbb539e1009753",
+      "available_providers": [
+        "AzureExecutionProvider",
+        "CPUExecutionProvider"
+      ]
+    },
+    "git_commit": "HEAD",
+    "timing_scope": "onnx_runtime_inference_only",
+    "repeats": [
+      {
+        "repeat": 1,
+        "status": "valid",
+        "invalid_reasons": [],
+        "measured_runs": 300,
+        "latency": {
+          "mean_ms": 123.563,
+          "p50_ms": 117.959,
+          "p95_ms": 143.843,
+          "p99_ms": 209.137
+        },
+        "environment_sample": {
+          "cpu_util_avg": 99.7,
+          "ram_peak_mb": 137.2,
+          "start_temperature_c": 54.04,
+          "end_temperature_c": 55.02,
+          "throttling_code": 0
+        },
+        "raw_csv": "yolov12n_onnx_fp32_320_pi_rep1_raw.csv"
+      },
+      {
+        "repeat": 2,
+        "status": "valid",
+        "invalid_reasons": [],
+        "measured_runs": 300,
+        "latency": {
+          "mean_ms": 122.016,
+          "p50_ms": 117.754,
+          "p95_ms": 142.756,
+          "p99_ms": 165.302
+        },
+        "environment_sample": {
+          "cpu_util_avg": 99.9,
+          "ram_peak_mb": 137.2,
+          "start_temperature_c": 55.02,
+          "end_temperature_c": 56.48,
+          "throttling_code": 0
+        },
+        "raw_csv": "yolov12n_onnx_fp32_320_pi_rep2_raw.csv"
+      },
+      {
+        "repeat": 3,
+        "status": "valid",
+        "invalid_reasons": [],
+        "measured_runs": 300,
+        "latency": {
+          "mean_ms": 121.834,
+          "p50_ms": 117.751,
+          "p95_ms": 142.973,
+          "p99_ms": 167.302
+        },
+        "environment_sample": {
+          "cpu_util_avg": 100.0,
+          "ram_peak_mb": 137.2,
+          "start_temperature_c": 55.99,
+          "end_temperature_c": 55.99,
+          "throttling_code": 0
+        },
+        "raw_csv": "yolov12n_onnx_fp32_320_pi_rep3_raw.csv"
+      }
+    ]
+  },
+  "yolov26n_onnx_fp32_320": {
+    "model": "yolov26n_onnx_fp32_320",
+    "status": "valid",
+    "stability_warning": null,
+    "preflight": {
+      "status": "passed",
+      "errors": [],
+      "warnings": [],
+      "platform": "Linux-6.18.50+rpt-rpi-v8-aarch64-with-glibc2.41",
+      "machine": "aarch64",
+      "is_64bit": true,
+      "is_raspberry_pi": true,
+      "cpu_governor": "ondemand",
+      "threads_configured": 4,
+      "initial_temperature_c": 55.99,
+      "free_disk_gb": 39.05,
+      "model_sha256": "198e70d734623e910c79bd46e58b4e5f315b5ac9edb6d13270f6df969837108a",
+      "available_providers": [
+        "AzureExecutionProvider",
+        "CPUExecutionProvider"
+      ]
+    },
+    "git_commit": "HEAD",
+    "timing_scope": "onnx_runtime_inference_only",
+    "repeats": [
+      {
+        "repeat": 1,
+        "status": "valid",
+        "invalid_reasons": [],
+        "measured_runs": 300,
+        "latency": {
+          "mean_ms": 97.005,
+          "p50_ms": 93.525,
+          "p95_ms": 117.037,
+          "p99_ms": 140.332
+        },
+        "environment_sample": {
+          "cpu_util_avg": 99.7,
+          "ram_peak_mb": 146.6,
+          "start_temperature_c": 56.48,
+          "end_temperature_c": 56.97,
+          "throttling_code": 0
+        },
+        "raw_csv": "yolov26n_onnx_fp32_320_pi_rep1_raw.csv"
+      },
+      {
+        "repeat": 2,
+        "status": "valid",
+        "invalid_reasons": [],
+        "measured_runs": 300,
+        "latency": {
+          "mean_ms": 96.777,
+          "p50_ms": 93.213,
+          "p95_ms": 118.226,
+          "p99_ms": 132.75
+        },
+        "environment_sample": {
+          "cpu_util_avg": 100.0,
+          "ram_peak_mb": 146.6,
+          "start_temperature_c": 56.97,
+          "end_temperature_c": 57.45,
+          "throttling_code": 0
+        },
+        "raw_csv": "yolov26n_onnx_fp32_320_pi_rep2_raw.csv"
+      },
+      {
+        "repeat": 3,
+        "status": "valid",
+        "invalid_reasons": [],
+        "measured_runs": 300,
+        "latency": {
+          "mean_ms": 99.093,
+          "p50_ms": 93.552,
+          "p95_ms": 127.883,
+          "p99_ms": 184.721
+        },
+        "environment_sample": {
+          "cpu_util_avg": 99.9,
+          "ram_peak_mb": 146.6,
+          "start_temperature_c": 56.48,
+          "end_temperature_c": 56.97,
+          "throttling_code": 0
+        },
+        "raw_csv": "yolov26n_onnx_fp32_320_pi_rep3_raw.csv"
+      }
+    ]
+  }
+}

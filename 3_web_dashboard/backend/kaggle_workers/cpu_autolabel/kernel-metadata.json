@@ -1,0 +1,18 @@
+{
+  "id": "meowmeow2012/blindnav-autolabel-cpu",
+  "title": "blindnav-autolabel-cpu",
+  "code_file": "autolabel_worker.py",
+  "language": "python",
+  "kernel_type": "script",
+  "is_private": "true",
+  "enable_gpu": "false",
+  "enable_tpu": "false",
+  "enable_internet": "true",
+  "dataset_sources": [
+    "meowmeow2012/model-pbl6-blindnav",
+    "meowmeow2012/blindnav-job-input"
+  ],
+  "competition_sources": [],
+  "kernel_sources": [],
+  "model_sources": []
+}

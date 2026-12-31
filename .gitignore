@@ -218,3 +218,47 @@ __marimo__/
 .streamlit/secrets.toml
 
 datasets/
+
+# ---- 1_model_development (Phase A) ----
+# Model artifacts
+1_model_development/weights/**/*.pt
+1_model_development/weights/**/*.onnx
+1_model_development/weights/**/*.bin
+1_model_development/weights/**/*.param
+1_model_development/artifacts/**/*.onnx
+1_model_development/artifacts/**/*.tar.gz
+
+# Dataset
+1_model_development/datasets/raw/
+1_model_development/datasets/processed/
+
+# Experiment outputs
+runs/
+1_model_development/benchmarks/raw/
+
+# Ignore large scenario videos
+*.mp4
+Kịch bản /
+.DS_Store
+*.zip
+# Archives, logs & TTS cache
+*.tar.gz
+logs/
+audio_cache/lazy/
+
+# Calibration backups
+*.bak.json
+
+# Chỉ chặn file nặng/nhị phân; giữ lại csv/json/png báo cáo trong fall_detection_out/
+*.onnx
+*.pt
+*.pth
+*.pkl
+*.bin
+*.param
+1_model_development/fall_detection_out/checkpoints/
+
+# Gói deploy trùng lặp & symlink trên Pi
+#1_model_development/pi_deployment_package/
+3_web_dashboard/fall_onnx
+3_web_dashboard/backend/users.json

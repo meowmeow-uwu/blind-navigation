@@ -1,0 +1,132 @@
+{
+  "generated_at": "2026-11-26T05:18:52.555937+00:00",
+  "model": "yolov26n",
+  "variant": "yolov26n_kd_sat_full_20261126T031347Z",
+  "checkpoint": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/runs/improvement/yolov26n_kd_sat_full_20261126T031347Z/weights/best.pt",
+  "checkpoint_sha256": "b9be73164999cfe4c87fbae35d11370f73543185695b8d5619e6c3d5712302c5",
+  "dataset_selection": "rod_clean_v1/valid",
+  "test_used_for_tuning": false,
+  "imgsz": 320,
+  "operational_threshold": {
+    "confidence_threshold": 0.1,
+    "precision": 0.700901,
+    "recall": 0.922165,
+    "dangerous_class_recall": 0.907042,
+    "critical_min_recall": 0.768293,
+    "false_negatives": 533,
+    "false_positives": 3060,
+    "false_positives_per_image": 0.887471,
+    "per_class_recall": {
+      "Bike": 0.926316,
+      "Building": 0.970297,
+      "Car": 0.904234,
+      "Person": 0.854792,
+      "Stairs": 0.964497,
+      "Traffic sign": 0.789474,
+      "Electrical Pole": 0.964706,
+      "Road": 0.964286,
+      "Motorcycle": 0.768293,
+      "Dustbin": 0.908497,
+      "Dog": 0.969231,
+      "Manhole": 0.960417,
+      "Tree": 0.911263,
+      "Guard rail": 0.838462,
+      "Pedestrian crosswalk": 0.815851,
+      "Truck": 0.886792,
+      "Bus": 0.933333,
+      "Bench": 0.975,
+      "Traffic Cone": 0.994152,
+      "Fire hydrant": 1.0,
+      "Teraffic Barrel": 0.941176,
+      "Plant Pot": 0.972973,
+      "Electrical Box": 1.0,
+      "Chair": 0.945355,
+      "Bicycle Rack": 0.894737
+    },
+    "per_class_false_negatives": {
+      "Bike": 7,
+      "Building": 3,
+      "Car": 95,
+      "Person": 150,
+      "Stairs": 12,
+      "Traffic sign": 24,
+      "Electrical Pole": 3,
+      "Road": 3,
+      "Motorcycle": 19,
+      "Dustbin": 14,
+      "Dog": 2,
+      "Manhole": 19,
+      "Tree": 26,
+      "Guard rail": 21,
+      "Pedestrian crosswalk": 79,
+      "Truck": 18,
+      "Bus": 10,
+      "Bench": 1,
+      "Traffic Cone": 1,
+      "Fire hydrant": 0,
+      "Teraffic Barrel": 1,
+      "Plant Pot": 1,
+      "Electrical Box": 0,
+      "Chair": 20,
+      "Bicycle Rack": 4
+    }
+  },
+  "nms_iou_threshold": 0.7,
+  "artifacts": {
+    "onnx_fp32": {
+      "runtime": "onnx_fp32",
+      "path": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/weights/improved/yolov26n/yolov26n_kd_sat_full_20261126T031347Z/yolov26n_yolov26n_kd_sat_full_20261126T031347Z_320_fp32.onnx",
+      "files": [
+        {
+          "path": "yolov26n_yolov26n_kd_sat_full_20261126T031347Z_320_fp32.onnx",
+          "size_bytes": 9697852,
+          "sha256": "c59956c455a9793df1c065de88f9a1a4173767351350d3dfa8543282b952e758"
+        }
+      ]
+    },
+    "onnx_int8": {
+      "runtime": "onnx_int8_ptq",
+      "path": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/weights/improved/yolov26n/yolov26n_kd_sat_full_20261126T031347Z/yolov26n_yolov26n_kd_sat_full_20261126T031347Z_320_int8.onnx",
+      "files": [
+        {
+          "path": "yolov26n_yolov26n_kd_sat_full_20261126T031347Z_320_int8.onnx",
+          "size_bytes": 2904961,
+          "sha256": "4dad3eb4f6e49c3f8f72d81098f36b1ecf467ad85f8b9c2e1c407e9e0e214fce"
+        }
+      ]
+    },
+    "ncnn_fp32": {
+      "runtime": "ncnn_fp32",
+      "path": "/home/dutai/pbl6-blind-navigation/blind-navigation/1_model_development/weights/improved/yolov26n/yolov26n_kd_sat_full_20261126T031347Z/yolov26n_yolov26n_kd_sat_full_20261126T031347Z_320_ncnn_fp32",
+      "files": [
+        {
+          "path": "__pycache__/model_pnnx.cpython-310.pyc",
+          "size_bytes": 30700,
+          "sha256": "2ff8fe60b7e48d4d9739388f7d194bbf6310e2d3e28f14a5dd7962f56b859458"
+        },
+        {
+          "path": "metadata.yaml",
+          "size_bytes": 847,
+          "sha256": "698c24b731ecbe05d073a02fb228b8d784a0f143a7cc5a1f4500e154c325e744"
+        },
+        {
+          "path": "model.ncnn.bin",
+          "size_bytes": 9544452,
+          "sha256": "a249af34114ca5b8489ef7fbb9f6a9baf71a97b4d72705e0546f4074434fc5c8"
+        },
+        {
+          "path": "model.ncnn.param",
+          "size_bytes": 26401,
+          "sha256": "95113dec2b64eb03a0c9d4db6842ed249eea44866073eb3c0754c6d198e6c7df"
+        },
+        {
+          "path": "model_ncnn.py",
+          "size_bytes": 937,
+          "sha256": "627b21942dddf78e5748ec3f4c90c752a209c0dfcbd2a17393f694edbf88636a"
+        }
+      ]
+    }
+  },
+  "accuracy_status": "exported_pending_native_full_test",
+  "pi_benchmark_status": "not_run_on_gpu_host"
+}

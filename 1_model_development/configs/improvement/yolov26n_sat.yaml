@@ -1,0 +1,8 @@
+variant: sat
+model_name: yolov26n
+model: ../../rod-paper/yolov26n/yolo26n_best.pt
+teacher: null
+distill: false
+dis: 0.0
+safety_sampling: true
+critical_class_weight: 2.0

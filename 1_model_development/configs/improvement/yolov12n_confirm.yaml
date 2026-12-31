@@ -1,0 +1,8 @@
+variant: winner_confirm
+model_name: yolov12n
+model: ../../rod-paper/yolov12n/yolov12n_best.pt
+teacher: ../../rod-paper/yolov12n/yolov12n_best.pt
+distill: false
+dis: 0.0
+safety_sampling: false
+critical_class_weight: 2.0

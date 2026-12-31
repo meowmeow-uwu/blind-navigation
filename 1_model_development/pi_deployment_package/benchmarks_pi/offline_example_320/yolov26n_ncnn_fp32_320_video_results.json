@@ -1,0 +1,67 @@
+{
+  "config": "yolov26n_ncnn_fp32_320",
+  "video": "/home/admin/Documents/pbl6/example.mp4",
+  "video_info": {
+    "width": 576,
+    "height": 1024,
+    "fps": 25.0,
+    "duration_seconds": 23.64,
+    "expected_frames": 591
+  },
+  "schedule": {
+    "warmup_frames": 30,
+    "threads": 4
+  },
+  "timing_scope": "video_decode_plus_preprocess_inference_postprocess_sequential_offline",
+  "processing": {
+    "decoded_frames": 591,
+    "processed_frames": 591,
+    "dropped_frames": 0,
+    "decode_failures": 0,
+    "pipeline_failures": 0,
+    "processing_wall_seconds": 59.192,
+    "processing_fps": 9.984,
+    "real_time_factor": 0.3994,
+    "real_time_factor_definition": "video_duration_seconds / processing_wall_seconds; >1 means faster than real time",
+    "latency": {
+      "decode_ms": {
+        "mean_ms": 2.627,
+        "p50_ms": 2.135,
+        "p95_ms": 5.79,
+        "p99_ms": 6.382
+      },
+      "preprocess_ms": {
+        "mean_ms": 3.17,
+        "p50_ms": 3.154,
+        "p95_ms": 3.363,
+        "p99_ms": 3.554
+      },
+      "inference_ms": {
+        "mean_ms": 93.077,
+        "p50_ms": 84.929,
+        "p95_ms": 129.69,
+        "p99_ms": 174.634
+      },
+      "postprocess_ms": {
+        "mean_ms": 1.102,
+        "p50_ms": 1.188,
+        "p95_ms": 1.37,
+        "p99_ms": 1.479
+      },
+      "total_model_ms": {
+        "mean_ms": 97.349,
+        "p50_ms": 89.165,
+        "p95_ms": 134.035,
+        "p99_ms": 178.408
+      },
+      "total_frame_ms": {
+        "mean_ms": 99.976,
+        "p50_ms": 91.854,
+        "p95_ms": 136.171,
+        "p99_ms": 180.547
+      }
+    }
+  },
+  "raw_csv": "yolov26n_ncnn_fp32_320_frames.csv",
+  "created_at": "2026-11-11T18:38:23.848712+00:00"
+}
