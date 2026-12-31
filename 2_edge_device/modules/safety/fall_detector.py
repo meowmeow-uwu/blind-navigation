@@ -45,16 +45,16 @@ class FallDetector:
         on_sos_cancelled: Optional[Callable[[str], None]] = None,
     ) -> None:
         cfg = config or {}
-        self.free_fall_g = float(cfg.get("free_fall_g", 0.52))
-        self.free_fall_s = float(cfg.get("free_fall_ms", 50)) / 1000.0
-        self.impact_g = float(cfg.get("impact_g", 1.8))
-        self.strong_impact_g = float(cfg.get("strong_impact_g", 2.3))
-        self.free_fall_window_s = float(cfg.get("free_fall_window_ms", 800)) / 1000.0
-        self.tilt_change_deg = float(cfg.get("tilt_change_deg", 38.0))
-        self.still_acc_tol_g = float(cfg.get("still_acc_tol_g", 0.35))
-        self.still_gyro_dps = float(cfg.get("still_gyro_dps", 40.0))
-        self.still_confirm_s = float(cfg.get("still_confirm_s", 0.75))
-        self.post_fall_window_s = float(cfg.get("post_fall_window_s", 4.5))
+        self.free_fall_g = float(cfg.get("free_fall_g", 0.58))
+        self.free_fall_s = float(cfg.get("free_fall_ms", 40)) / 1000.0
+        self.impact_g = float(cfg.get("impact_g", 1.65))
+        self.strong_impact_g = float(cfg.get("strong_impact_g", 2.0))
+        self.free_fall_window_s = float(cfg.get("free_fall_window_ms", 900)) / 1000.0
+        self.tilt_change_deg = float(cfg.get("tilt_change_deg", 30.0))
+        self.still_acc_tol_g = float(cfg.get("still_acc_tol_g", 0.38))
+        self.still_gyro_dps = float(cfg.get("still_gyro_dps", 45.0))
+        self.still_confirm_s = float(cfg.get("still_confirm_s", 0.55))
+        self.post_fall_window_s = float(cfg.get("post_fall_window_s", 5.0))
         self.sos_countdown_s = float(cfg.get("sos_countdown_sec", cfg.get("sos_countdown_s", 10.0)))
 
         self.on_state_change = on_state_change

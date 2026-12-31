@@ -809,8 +809,8 @@ class EdgePipelineEngine:
         self._ens_fall = OnnxFallAdapter(
             fall_onnx_dir,
             model_key="primary_model",
-            thr=float(cfg.get("fall_ml_threshold", fall_ml_cfg.get("threshold", 0.55))),
-            tilt_trigger_deg=30.0,
+            thr=float(cfg.get("fall_ml_threshold", fall_ml_cfg.get("threshold", 0.50))),
+            tilt_trigger_deg=float(cfg.get("fall_onnx_tilt_deg", 25.0)),
             cooldown_s=min(float(fall_ml_cfg.get("cooldown_s", 5.0)), 5.0),
             num_threads=1,
             on_fl=self._on_ml_fall,
