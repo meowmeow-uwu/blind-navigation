@@ -654,6 +654,7 @@ class EdgePipelineEngine:
         # Reuse real 2_edge_device decision & fusion engines
         self._edge_fusion_cfg = _load_edge_fusion_config()
         self._edge_fusion_cfg.setdefault("ultrasonic", {})["emergency_distance_m"] = float(cfg["emergency_distance_m"])
+        self._edge_fusion_cfg.setdefault("free_path", {})["p0_us_dist_m"] = float(cfg["emergency_distance_m"])
         self._fusion_engine = SensorFusionEngine(self._edge_fusion_cfg) if HAS_EDGE_DECISION else None
         self._track_state_mgr = (
             TrackStateManager(
@@ -2169,7 +2170,8 @@ class EdgePipelineEngine:
         prev = self._spoken_phrases.get((label_vi, lane_vi))
         if prev is not None:
             last_ts, last_dist = prev
-            if (now - last_ts < sem_cd) and (last_dist - curr_dist < 1.0) and curr_dist >= 1.0:
+            emg_thresh = float(self.config_store.get("emergency_distance_m", 1.0))
+            if (now - last_ts < sem_cd) and (last_dist - curr_dist < 1.0) and curr_dist >= emg_thresh:
                 return False
 
         self._spoken_phrases[(label_vi, lane_vi)] = (now, curr_dist)
@@ -2412,9 +2414,15 @@ class EdgePipelineEngine:
             self._lazy_tts.edge_rate = str(updated.get("tts_edge_rate", "+5%"))
             self._lazy_tts.enabled = bool(updated.get("tts_lazy_cache_enabled", True))
         if "emergency_distance_m" in clean:
-            self.ultrasonic.set_emergency_distance(float(clean["emergency_distance_m"]))
+            emg_val = float(clean["emergency_distance_m"])
+            self.ultrasonic.set_emergency_distance(emg_val)
+            self._edge_fusion_cfg.setdefault("ultrasonic", {})["emergency_distance_m"] = emg_val
+            self._edge_fusion_cfg.setdefault("free_path", {})["p0_us_dist_m"] = emg_val
             if self._fusion_engine is not None:
-                self._fusion_engine.emergency_distance_m = float(clean["emergency_distance_m"])
+                self._fusion_engine.emergency_distance_m = emg_val
+                if getattr(self._fusion_engine, "free_path_advisor", None) is not None:
+                    self._fusion_engine.free_path_advisor.p0_us_dist_m = emg_val
+            self.events.log("CONFIG", "INFO", f"Đã cập nhật khoảng cách cảnh báo: {emg_val:.2f} m")
         if "distance_mode" in clean:
             self.set_distance_mode(str(clean["distance_mode"]))
         if any(k in clean for k in ("ultrasonic_trig_pin", "ultrasonic_echo_pin", "ultrasonic_poll_rate_hz")):

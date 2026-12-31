@@ -1046,7 +1046,7 @@ async def update_settings(req: SettingsUpdateRequest, request: Request):
         if forbidden:
             raise HTTPException(
                 status_code=403,
-                detail="Tài khoản người thân chỉ được chỉnh âm lượng loa và giọng nói.",
+                detail="Tài khoản người thân chỉ được chỉnh âm lượng loa, giọng nói và khoảng cách cảnh báo.",
             )
     updated = engine.update_settings(patch)
     return {

@@ -21,10 +21,12 @@ USER_READ_SETTINGS_KEYS = frozenset({
     "device_name",
     "speaker_volume",
     "tts_enabled",
+    "emergency_distance_m",
 })
 USER_WRITE_SETTINGS_KEYS = frozenset({
     "speaker_volume",
     "tts_enabled",
+    "emergency_distance_m",
 })
 
 

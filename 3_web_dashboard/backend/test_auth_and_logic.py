@@ -145,10 +145,22 @@ def test_rbac_auth_user_and_admin(client: TestClient):
     assert us.status_code == 200
     s_keys = set(us.json()["settings"].keys())
     assert "speaker_volume" in s_keys
+    assert "emergency_distance_m" in s_keys
     assert "ultrasonic_trig_pin" not in s_keys
     assert "vlm_url" not in s_keys
 
     assert client.put("/api/settings", json={"speaker_volume": 75}).status_code == 200
+    r_emg = client.put("/api/settings", json={"emergency_distance_m": 1.65})
+    assert r_emg.status_code == 200
+    assert r_emg.json()["settings"]["emergency_distance_m"] == 1.65
+    assert client.put("/api/settings", json={"emergency_distance_m": 0.1}).status_code == 422
+    assert client.put("/api/settings", json={"emergency_distance_m": 4.0}).status_code == 422
+    from backend import app as app_mod
+    assert app_mod.engine.ultrasonic.emergency_distance_m == 1.65
+    if app_mod.engine._fusion_engine is not None:
+        assert app_mod.engine._fusion_engine.emergency_distance_m == 1.65
+        if getattr(app_mod.engine._fusion_engine, "free_path_advisor", None) is not None:
+            assert app_mod.engine._fusion_engine.free_path_advisor.p0_us_dist_m == 1.65
     assert client.put("/api/settings", json={"ultrasonic_trig_pin": 18}).status_code == 403
     assert client.put("/api/settings", json={"conf_threshold": 0.4}).status_code == 403
 

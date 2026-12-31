@@ -510,12 +510,40 @@ async function saveSpeakerVolume(value) {
 	}
 }
 
+function setEmergencyDistance(value) {
+	const num = Number(value);
+	const clamped = Number.isFinite(num) ? num : 1.0;
+	const dist = Math.max(0.2, Math.min(3.5, Math.round(clamped * 20) / 20));
+	if (el("u_emergency_distance_m")) el("u_emergency_distance_m").value = dist.toFixed(2);
+	setText("u_emergency_distance_m_val", `${dist.toFixed(2)} m`);
+	if (el("cfg_emg")) el("cfg_emg").value = dist.toFixed(2);
+	setText("u_thr", `${dist.toFixed(2)}m`);
+}
+
+async function saveEmergencyDistance(value) {
+	const num = Number(value);
+	const clamped = Number.isFinite(num) ? num : 1.0;
+	const dist = Math.max(0.2, Math.min(3.5, Math.round(clamped * 20) / 20));
+	try {
+		await apiFetch("/api/settings", {
+			method: "PUT",
+			body: JSON.stringify({ emergency_distance_m: dist }),
+		});
+		setEmergencyDistance(dist);
+		toast(`Đã lưu khoảng cách cảnh báo: ${dist.toFixed(2)} m.`, "ok");
+	} catch (err) {
+		toast("Không lưu được khoảng cách cảnh báo: " + err.message, "err");
+		await loadSettings();
+	}
+}
+
 async function loadSettings() {
 	if (!St.user) return;
 	try {
 		const res = await apiFetch("/api/settings");
 		const s = res.settings || {};
 		setSpeakerVolume(s.speaker_volume ?? 100);
+		setEmergencyDistance(s.emergency_distance_m ?? 1.0);
 		if (el("u_tts_enabled")) el("u_tts_enabled").checked = s.tts_enabled !== false;
 		if (!isAdmin()) return;
 
@@ -556,6 +584,7 @@ async function saveHwConnSettings() {
 	};
 	try {
 		await apiFetch("/api/settings", { method: "PUT", body: JSON.stringify(payload) });
+		setEmergencyDistance(payload.emergency_distance_m);
 		toast("Đã lưu cấu hình cảm biến và kết nối.", "ok");
 	} catch (err) {
 		toast("Lỗi lưu cấu hình: " + err.message, "err");
@@ -744,7 +773,8 @@ function syncVoiceOutput(d, emg) {
 	if (el("p_st_audio")) el("p_st_audio").className = stCls;
 
 	if (tts.mode === "emergency") {
-		setText("tts_last", `Chế độ khẩn cấp (<1.0m): Dừng lại + bíp 700Hz (${fmt(tts.beep_interval_s, 2)}s/lần)`);
+		const emgDistTxt = fmt((d.ultrasonic && d.ultrasonic.emergency_distance_m != null) ? d.ultrasonic.emergency_distance_m : 1.0, 2);
+		setText("tts_last", `Chế độ khẩn cấp (<${emgDistTxt}m): Dừng lại + bíp 700Hz (${fmt(tts.beep_interval_s, 2)}s/lần)`);
 		setText("u_tts_last", "Cảnh báo: Có vật cản rất gần phía trước.");
 		if (hasNewTtsId && St.lastSpokenTtsId !== 0 && isUrgentVoice && tts.last_text && !tts.hardware_played) {
 			speakBrowser(tts.last_text, tts.last_priority);
@@ -2073,6 +2103,8 @@ async function init() {
 	document.querySelectorAll("[data-care-msg]").forEach((b) => b.addEventListener("click", () => sendCaregiverMsg(b.dataset.careMsg)));
 	el("u_speaker_volume")?.addEventListener("input", (e) => setSpeakerVolume(e.target.value));
 	el("u_speaker_volume")?.addEventListener("change", (e) => saveSpeakerVolume(e.target.value));
+	el("u_emergency_distance_m")?.addEventListener("input", (e) => setEmergencyDistance(e.target.value));
+	el("u_emergency_distance_m")?.addEventListener("change", (e) => saveEmergencyDistance(e.target.value));
 	el("u_tts_enabled")?.addEventListener("change", async (e) => {
 		try {
 			await apiFetch("/api/settings", { method: "PUT", body: JSON.stringify({ tts_enabled: Boolean(e.target.checked) }) });
